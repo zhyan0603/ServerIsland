@@ -106,6 +106,8 @@ enum SelfTestMonitor {
         var a1 = HostConfig(alias: "a1"); a1.displayName = "A"
         cur.hosts = [a1]
         cur.islandScreen = "Studio Display"
+        cur.displayMode = .pet
+        cur.macPetPosition = CGPoint(x: 100, y: 200)
         var imp = AppSettings()
         let jump = HostConfig(alias: "jump")
         var b1 = HostConfig(alias: "b1", kind: .slurm); b1.jumpHostID = jump.id
@@ -117,12 +119,17 @@ enum SelfTestMonitor {
         imp.starredJobs = [StarredJob(hostID: b1.id, jobID: "1"), StarredJob(hostID: UUID(), jobID: "2")]
         let data = (try? ConfigTransfer.exportData(imp)) ?? Data()
         let back = try? ConfigTransfer.read(data)
-        check(back?.hosts.count == 4 && back?.defaultInterval == 300, "导入导出：导出的文件可以读回")
+        check(back?.hosts.count == 4 && back?.defaultInterval == 300 && back?.displayMode == .island, "导入导出：导出的文件可以读回")
+        let petSettings = (try? ConfigTransfer.exportData(cur)).flatMap { try? ConfigTransfer.read($0) }
+        let oldSettings = try? ConfigTransfer.read(Data(#"{"hosts":[]}"#.utf8))
+        check(petSettings?.displayMode == .pet && petSettings?.macPetPosition == cur.macPetPosition
+              && oldSettings?.displayMode == .island, "显示方式：保存桌宠和位置，旧配置默认使用灵动岛")
         check((try? ConfigTransfer.read(Data(#"{"name":"x"}"#.utf8))) == nil && (try? ConfigTransfer.read(Data("not json".utf8))) == nil,
               "导入导出：不是设置文件时拒绝")
         let replaced = ConfigTransfer.apply(current: cur, imported: imp, mode: .replace)
-        check(replaced.hosts.count == 4 && replaced.defaultInterval == 300 && replaced.islandScreen == "Studio Display",
-              "导入导出：替换全部设置，保留本机的显示器选择")
+        check(replaced.hosts.count == 4 && replaced.defaultInterval == 300 && replaced.islandScreen == "Studio Display"
+              && replaced.displayMode == .pet && replaced.macPetPosition == cur.macPetPosition,
+              "导入导出：替换全部设置，保留本机的显示方式和位置")
         check(replaced.hosts.first { $0.alias == "b1" }?.jumpHostID == jump.id && replaced.hosts.first { $0.alias == "c1" }?.jumpHostID == nil
               && replaced.starredJobs.map(\.jobID) == ["1"], "导入导出：去掉指向不存在服务器的跳板机和关注")
         let added = ConfigTransfer.apply(current: cur, imported: imp, mode: .addHosts)

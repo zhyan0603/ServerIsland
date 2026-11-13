@@ -446,9 +446,15 @@ struct GeneralSettingsView: View {
             } header: { SettingsHeader(title: L("轮询", "Refresh"), symbol: "arrow.triangle.2.circlepath", tint: .blue) }
 
             Section {
+                Picker(L("显示为", "Show as"), selection: $store.settings.displayMode) {
+                    Text(L("灵动岛", "Island")).tag(DisplayMode.island)
+                    Text(L("桌面小章鱼", "Desktop Pet")).tag(DisplayMode.pet)
+                }
+                .pickerStyle(.segmented)
                 Picker(L("收起时", "When Collapsed"), selection: $store.settings.collapsedStyle) {
                     ForEach(CollapsedStyle.allCases) { Text($0.label).tag($0) }
                 }
+                .disabled(store.settings.displayMode == .pet)
                 Picker(selection: $store.settings.islandScreen) {
                     ForEach(screenChoices, id: \.value) { Text($0.label).tag($0.value) }
                 } label: {
@@ -456,15 +462,16 @@ struct GeneralSettingsView: View {
                               help: L("灵动岛放在哪块屏幕上。自动：有刘海的屏幕优先，其次是内建屏幕，再其次是主屏幕（菜单栏所在的那块）。选了某块显示器但它没连接时，按自动处理。",
                                       "Which screen the island lives on. Automatic: the screen with a notch, then the built-in screen, then the main screen (the one with the menu bar). If the chosen display isn't connected, Automatic is used."))
                 }
+                .disabled(store.settings.displayMode == .pet)
                 Toggle(isOn: $store.settings.foldIdleHosts) {
                     HelpLabel(L("合并空闲的服务器", "Group Idle Servers"),
                               help: L("展开面板里，没有任务的服务器合并成一行，点击可以展开。全部空闲时照常显示。",
                                       "Servers with no jobs are grouped into one line you can click to expand. All cards show when everything is idle."))
                 }
-            } header: { SettingsHeader(title: L("刘海", "Island"), symbol: "rectangle.topthird.inset.filled", tint: .indigo) }
+            } header: { SettingsHeader(title: L("显示方式", "Display Mode"), symbol: "rectangle.topthird.inset.filled", tint: .indigo) }
 
             Section {
-                Toggle(L("在刘海弹出提示", "Island Pop-ups"), isOn: $store.settings.islandAlerts)
+                Toggle(L("在面板弹出提示", "Panel Pop-ups"), isOn: $store.settings.islandAlerts)
                 Toggle(L("系统通知", "System Notifications"), isOn: $store.settings.systemNotifications)
                 Picker(selection: $store.settings.alertScope) {
                     ForEach(AlertScope.allCases) { Text($0.label).tag($0) }

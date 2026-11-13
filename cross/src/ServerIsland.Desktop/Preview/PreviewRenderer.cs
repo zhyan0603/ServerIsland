@@ -272,14 +272,10 @@ public static class PreviewRenderer
             surface.HorizontalAlignment = HorizontalAlignment.Left;
             surface.VerticalAlignment = VerticalAlignment.Top;
             surface.Margin = new Thickness(0, -40, 0, 0);
-            var pet = new Border
+            var pet = new PetView(PetMood.Working, PetWindow.SpriteSize)
             {
-                Width = 52, Height = 52, CornerRadius = new CornerRadius(18), Background = Brushes.Black,
-                BorderBrush = Hue.W(0.14).B(), BorderThickness = new Thickness(1),
-                BoxShadow = new BoxShadows(new BoxShadow { Blur = 10, OffsetY = 3, Color = Colors.Black.WithAlpha(0.45) }),
-                Child = new PetView(PetMood.Working, 30) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
                 HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(panelSize.Width / 2 - 26, panelSize.Height - 40 - IslandSurface.ShadowMargin + 10, 0, 0),
+                Margin = new Thickness(panelSize.Width / 2 - PetWindow.SpriteSize / 2, panelSize.Height - 40 - IslandSurface.ShadowMargin + 14, 0, 0),
             };
             var badge = new Border
             {
@@ -298,7 +294,7 @@ public static class PreviewRenderer
         }
         var pets = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 18, Margin = new Thickness(20) };
         foreach (var mood in Enum.GetValues<PetMood>())
-            pets.Children.Add(new Border { Width = 52, Height = 52, CornerRadius = new CornerRadius(18), Background = Brushes.Black, Child = new PetView(mood, 30) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } });
+            pets.Children.Add(new PetView(mood, PetWindow.SpriteSize) { VerticalAlignment = VerticalAlignment.Center });
         var pw = new Window { Width = 460, Height = 100, Content = new Grid { Background = Wallpaper(), Children = { pets } } };
         pw.Show();
         Save(pw, "pet-moods");

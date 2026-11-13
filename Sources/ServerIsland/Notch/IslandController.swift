@@ -21,6 +21,8 @@ final class IslandController {
     private let engine: MonitorEngine
     private let store: ConfigStore
     private var panel: IslandPanel?
+    private var pet: IslandPanel?
+    private var petView: DesktopPetHostingView? { pet?.contentView as? DesktopPetHostingView }
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
     private var expandWork: DispatchWorkItem?
@@ -55,8 +57,7 @@ final class IslandController {
             return false
         }
         self.panel = panel
-        reposition()
-        panel.orderFrontRegardless()
+        applyDisplayMode(store.settings.displayMode)
 
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleMouse() }
@@ -68,11 +69,17 @@ final class IslandController {
 
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reposition() }
+            MainActor.assumeIsolated {
+                if self?.vm.floating == true { self?.placePet() }
+                self?.reposition()
+            }
         })
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.panel?.orderFrontRegardless() }
+            MainActor.assumeIsolated {
+                self?.panel?.orderFrontRegardless()
+                if self?.vm.floating == true { self?.pet?.orderFrontRegardless() }
+            }
         })
         // 菜单（轮询间隔等）打开期间，鼠标会移到形状外，此时不要收起面板。
         observers.append(NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
@@ -91,6 +98,9 @@ final class IslandController {
                 self?.reposition()
             }
         }.store(in: &cancellables)
+        store.$settings.map(\.displayMode).removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { [weak self] mode in
+            MainActor.assumeIsolated { self?.applyDisplayMode(mode) }
+        }.store(in: &cancellables)
         // 事件提示出现时，刘海区域变大，也要能悬停展开。
         engine.$currentEvent.sink { [weak self] _ in
             DispatchQueue.main.async { self?.handleMouse() }
@@ -100,9 +110,98 @@ final class IslandController {
     /// 取消固定后，如果鼠标已经不在面板上就收起。
     func unpinned() { handleMouse() }
 
+    private func applyDisplayMode(_ mode: DisplayMode) {
+        setHovering(false)
+        vm.floating = mode == .pet
+        panel?.level = vm.floating ? .floating : .statusBar + 8
+        if vm.floating {
+            if pet == nil { makePet() }
+            placePet()
+        } else {
+            pet?.orderOut(nil)
+            pet = nil
+        }
+        reposition()
+        panel?.orderFrontRegardless()
+        if vm.floating { pet?.orderFrontRegardless() }
+        handleMouse()
+    }
+
+    private func makePet() {
+        let size = DesktopPetView.size
+        let pet = IslandPanel(contentRect: NSRect(x: 0, y: 0, width: size, height: size),
+                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        pet.isOpaque = false
+        pet.backgroundColor = .clear
+        pet.hasShadow = false
+        pet.level = .floating + 1
+        pet.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        pet.isMovable = false
+        pet.acceptsMouseMovedEvents = true
+        let view = DesktopPetHostingView(rootView: DesktopPetView(engine: engine))
+        view.toolTip = L("拖动可以移动；点一下固定面板", "Drag to move; click to pin the panel")
+        view.onClick = { [weak self] in
+            guard let self else { return }
+            if self.vm.pinned {
+                self.setHovering(false)
+            } else {
+                self.setHovering(true)
+                self.vm.pinned = true
+            }
+        }
+        view.onMove = { [weak self] in
+            self?.setHovering(false)
+            self?.reposition()
+        }
+        view.onDrop = { [weak self] in
+            guard let self, let pet = self.pet else { return }
+            self.placePet(near: pet.frame.origin)
+            self.store.settings.macPetPosition = pet.frame.origin
+            self.reposition()
+        }
+        pet.contentView = view
+        self.pet = pet
+    }
+
+    private func placePet(near position: NSPoint? = nil) {
+        guard let pet, let primary = NSScreen.screens.first else { return }
+        let size = DesktopPetView.size
+        let saved = position ?? store.settings.macPetPosition
+        let screen = saved.flatMap { origin in
+            NSScreen.screens.first { $0.frame.contains(NSPoint(x: origin.x + size / 2, y: origin.y + size / 2)) }
+        }
+        let work = (screen ?? primary).visibleFrame
+        let origin = screen != nil ? (saved ?? .zero) : NSPoint(x: work.maxX - size - 36, y: work.minY + 36)
+        pet.setFrameOrigin(NSPoint(x: min(max(origin.x, work.minX), work.maxX - size),
+                                   y: min(max(origin.y, work.minY), work.maxY - size)))
+    }
+
     func reposition() {
         guard let panel else { return }
+        if vm.floating, let pet, let screen = pet.screen ?? NSScreen.screens.first {
+            let work = screen.visibleFrame
+            let g = NotchGeometry(notchWidth: 0, notchHeight: 32, hasNotch: false, screenFrame: work)
+            let size = IslandLayout.panelSize(g)
+            let anchorBottom = work.maxY - pet.frame.maxY >= pet.frame.minY - work.minY
+            let shapeWidth = IslandLayout.spec(mode: .expanded, geometry: g, contentHeight: 0).size.width
+            let above = work.maxY - pet.frame.maxY, below = pet.frame.minY - work.minY
+            let left = pet.frame.minX - work.minX, right = work.maxX - pet.frame.maxX
+            var preferredCenter = pet.frame.midX
+            if max(above, below) < size.height && max(left, right) >= shapeWidth + 4 {
+                preferredCenter = left >= right ? pet.frame.minX - 4 - shapeWidth / 2
+                                                : pet.frame.maxX + 4 + shapeWidth / 2
+            }
+            let center = min(max(preferredCenter, work.minX + shapeWidth / 2), work.maxX - shapeWidth / 2)
+            let proposedY = anchorBottom ? pet.frame.maxY + 4 : pet.frame.minY - size.height - 4
+            let y = min(max(proposedY, work.minY), max(work.minY, work.maxY - size.height))
+            vm.geometry = g
+            vm.anchorBottom = anchorBottom
+            panel.setFrame(NSRect(x: center - size.width / 2, y: y,
+                                  width: size.width, height: size.height), display: true)
+            return
+        }
         let g = NotchGeometry.current()
+        vm.anchorBottom = false
         vm.geometry = g
         let size = IslandLayout.panelSize(g)
         panel.setFrame(NSRect(x: g.midX - size.width / 2, y: g.screenFrame.maxY - size.height,
@@ -113,18 +212,25 @@ final class IslandController {
     private func shapeRect(for mode: IslandMode) -> NSRect {
         let g = vm.geometry
         let spec = IslandLayout.spec(mode: mode, geometry: g, contentHeight: vm.contentHeight(engine.orderedHosts, fold: store.settings.foldIdleHosts))
+        if vm.floating, let frame = panel?.frame {
+            return NSRect(x: frame.midX - spec.size.width / 2,
+                          y: vm.anchorBottom ? frame.minY : frame.maxY - spec.size.height,
+                          width: spec.size.width, height: spec.size.height)
+        }
         return NSRect(x: g.midX - spec.size.width / 2, y: g.screenFrame.maxY - spec.size.height,
                       width: spec.size.width, height: spec.size.height)
     }
 
     private func handleMouse() {
         let p = NSEvent.mouseLocation
+        let petRect = vm.floating ? pet?.frame : nil
+        if petView?.isDragging == true { return }
         if vm.hovering {
             let shape = shapeRect(for: .expanded)
             // 面板比形状大：只有鼠标在形状里时才接收点击，形状外的透明区域让点击穿透到下面的窗口。
             panel?.ignoresMouseEvents = !shape.insetBy(dx: -2, dy: -2).contains(p)
             let rect = shape.insetBy(dx: -12, dy: -12)
-            if rect.contains(p) || vm.pinned || menuTracking {
+            if rect.contains(p) || petRect?.insetBy(dx: -6, dy: -6).contains(p) == true || vm.pinned || menuTracking {
                 collapseWork?.cancel(); collapseWork = nil
             } else if collapseWork == nil {
                 let work = DispatchWorkItem { [weak self] in self?.setHovering(false) }
@@ -134,9 +240,12 @@ final class IslandController {
             }
         } else {
             let mode = IslandLayout.mode(hovering: false, engine: engine, style: store.settings.collapsedStyle)
-            var rect = shapeRect(for: mode)
+            var rect = petRect ?? shapeRect(for: mode)
+            if petRect != nil && engine.currentEvent != nil {
+                rect = rect.union(shapeRect(for: .toast))
+            }
             // 没有刘海或隐藏状态时，给一个合理的最小触发区域。
-            if rect.width < 160 {
+            if petRect == nil && rect.width < 160 {
                 rect = rect.insetBy(dx: -(160 - rect.width) / 2, dy: 0)
             }
             rect = rect.insetBy(dx: -2, dy: -2)
@@ -162,7 +271,7 @@ final class IslandController {
         guard vm.hovering != on else { return }
         vm.hovering = on
         if !on { vm.page = .list; vm.pinned = false; vm.showIdle = false }
-        panel?.ignoresMouseEvents = !on
+        panel?.ignoresMouseEvents = !on || (vm.floating && !shapeRect(for: .expanded).contains(NSEvent.mouseLocation))
         if on {
             engine.dismissEvent()
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)

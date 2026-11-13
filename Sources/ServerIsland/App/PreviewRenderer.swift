@@ -32,13 +32,26 @@ enum PreviewRenderer {
                                      screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982))
 
         /// bare：不画桌面，只留黑色的岛（透明背景），README 截图用，之后裁掉透明边。
-        func shot(_ name: String, hovering: Bool, width: CGFloat = 820, height: CGFloat, bare: Bool = false) {
+        func shot(_ name: String, hovering: Bool, width: CGFloat = 820, height: CGFloat,
+                  bare: Bool = false, floating: Bool = false) {
             let vm = IslandViewModel()
-            vm.geometry = geometry
+            vm.geometry = floating
+                ? NotchGeometry(notchWidth: 0, notchHeight: 32, hasNotch: false, screenFrame: geometry.screenFrame)
+                : geometry
+            vm.floating = floating
             vm.hovering = hovering
-            let view = ZStack(alignment: .top) {
-                if !(bare || bareAll) { Desktop(notchWidth: geometry.notchWidth, notchHeight: geometry.notchHeight) }
-                IslandRootView(vm: vm, engine: engine, store: store)
+            let view = ZStack {
+                if !(bare || bareAll) {
+                    Desktop(notchWidth: floating ? 0 : geometry.notchWidth, notchHeight: geometry.notchHeight)
+                }
+                VStack(spacing: 4) {
+                    if floating && hovering { Spacer().frame(height: 45) }
+                    if !floating || hovering || engine.currentEvent != nil {
+                        IslandRootView(vm: vm, engine: engine, store: store)
+                    }
+                    if floating { DesktopPetView(engine: engine) }
+                    if floating && hovering { Spacer().frame(height: 24) }
+                }
             }
             .frame(width: width, height: height)
             .transaction { $0.disablesAnimations = true }
@@ -78,6 +91,8 @@ enum PreviewRenderer {
         shot("toast-failed", hovering: false, height: 150)
         engine.currentEvent = nil
         shot("expanded", hovering: true, height: 560)
+        shot("desktop-pet", hovering: false, width: 64, height: 64, bare: true, floating: true)
+        shot("desktop-pet-panel", hovering: true, height: 700, floating: true)
 
         // README 动图用的三帧：同一尺寸的 收起 → 完成提示 → 展开（scripts/readme_gif.sh 拼成 GIF）
         shot("gif-1-collapsed", hovering: false, height: 560)

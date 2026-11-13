@@ -83,6 +83,10 @@ enum KeepAlive: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 收起状态下刘海两侧"小翅膀"的显示策略。
+enum DisplayMode: String, Codable {
+    case island, pet
+}
+
 enum CollapsedStyle: String, Codable, CaseIterable, Identifiable {
     case auto
     case always
@@ -302,6 +306,9 @@ struct AppSettings: Codable, Equatable {
     var autoCheckUpdates = true
     /// 灵动岛显示在哪块屏幕：""=自动（有刘海的屏幕 → 内建屏幕 → 主屏幕），"primary"=主屏幕，其它=屏幕名称。
     var islandScreen = ""
+    var displayMode: DisplayMode = .island
+    /// 桌宠窗口在 macOS 桌面坐标中的位置。
+    var macPetPosition: CGPoint?
     /// 关注的任务（跨服务器）。任务从完整的列表里消失后自动移除。
     var starredJobs: [StarredJob] = []
     /// 任务提醒的范围：全部任务 / 只提醒关注的任务。磁盘等服务器级提醒不受影响。
@@ -355,6 +362,8 @@ struct AppSettings: Codable, Equatable {
         logRetentionDays = try c.decodeIfPresent(Int.self, forKey: .logRetentionDays) ?? 7
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
         islandScreen = try c.decodeIfPresent(String.self, forKey: .islandScreen) ?? ""
+        displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? .island
+        macPetPosition = try c.decodeIfPresent(CGPoint.self, forKey: .macPetPosition)
         starredJobs = try c.decodeIfPresent([StarredJob].self, forKey: .starredJobs) ?? []
         alertScope = try c.decodeIfPresent(AlertScope.self, forKey: .alertScope) ?? .all
         alertStarted = try c.decodeIfPresent(Bool.self, forKey: .alertStarted) ?? true

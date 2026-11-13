@@ -4,6 +4,8 @@ import SwiftUI
 final class IslandViewModel: ObservableObject {
     @Published var hovering = false
     @Published var geometry = NotchGeometry.current()
+    @Published var floating = false
+    @Published var anchorBottom = false
     @Published var page: IslandPage = .list
     /// 固定：鼠标移开也不收起。
     @Published var pinned = false
@@ -35,7 +37,8 @@ struct IslandRootView: View {
     @ObservedObject var store: ConfigStore
 
     private var mode: IslandMode {
-        IslandLayout.mode(hovering: vm.hovering, engine: engine, style: store.settings.collapsedStyle)
+        IslandLayout.mode(hovering: vm.hovering, engine: engine,
+                          style: vm.floating ? .never : store.settings.collapsedStyle)
     }
 
     var body: some View {
@@ -43,7 +46,7 @@ struct IslandRootView: View {
         let hosts = engine.orderedHosts
         let contentHeight = vm.contentHeight(hosts, fold: store.settings.foldIdleHosts)
         let spec = IslandLayout.spec(mode: mode, geometry: vm.geometry, contentHeight: contentHeight)
-        let shape = NotchShape(topRadius: spec.topRadius, bottomRadius: spec.bottomRadius)
+        let shape = IslandShape(floating: vm.floating, topRadius: spec.topRadius, bottomRadius: spec.bottomRadius)
 
         ZStack(alignment: .top) {
             shape
@@ -86,10 +89,26 @@ struct IslandRootView: View {
         }
         .frame(width: spec.size.width, height: spec.size.height)
         .opacity(mode == .hidden ? 0 : 1)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: vm.anchorBottom ? .bottom : .top)
         .animation(.spring(response: 0.44, dampingFraction: 0.78), value: spec)
         .animation(.easeOut(duration: 0.2), value: mode)
         .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct IslandShape: Shape {
+    var floating: Bool
+    var topRadius: CGFloat
+    var bottomRadius: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { .init(topRadius, bottomRadius) }
+        set { topRadius = newValue.first; bottomRadius = newValue.second }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        if floating { return RoundedRectangle(cornerRadius: bottomRadius).path(in: rect) }
+        return NotchShape(topRadius: topRadius, bottomRadius: bottomRadius).path(in: rect)
     }
 }
 

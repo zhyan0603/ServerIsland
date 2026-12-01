@@ -67,7 +67,7 @@ public static class PreviewRenderer
             LiveScope.Begin();
             Control? content = mode switch
             {
-                IslandMode.Collapsed => views.Collapsed(),
+                IslandMode.Collapsed => views.Collapsed(st.IsAgentMode),
                 IslandMode.Toast => views.Toast(new IslandEvent(EventKind.Finished, L("relax_LiCoO2_hse 已完成", "relax_LiCoO2_hse finished"),
                     L("VASP 结构优化 23 离子步 · 用时 6:41:10", "VASP relaxation 23 ionic steps · took 6:41:10"), L("HPC 集群", "HPC Cluster"))),
                 IslandMode.Expanded => views.Expanded(Math.Min(ch, IslandLayout.MaxContentHeight), spec.Scrolls, spec.Width),
@@ -255,6 +255,12 @@ public static class PreviewRenderer
         st = new IslandState { Hovering = true, Floating = true };
         Save(IslandScene(IslandMode.Expanded, st), "pet-panel");
 
+        // Agent 看板（点击小章鱼进入）
+        st = new IslandState { Hovering = true };
+        st.ToggleAgentMode();
+        Save(IslandScene(IslandMode.Expanded, st), "page-agents");
+        Save(IslandScene(IslandMode.Collapsed, st, 760, 120), "agents-collapsed");
+
         // 官网用：桌面上的小章鱼 + 它旁边展开的面板（Windows / Linux 版）
         {
             var stp = new IslandState { Hovering = true, Floating = true };
@@ -416,6 +422,11 @@ public static class PreviewRenderer
                 dw.Show();
                 Save(dw, "settings-display" + (variant == ThemeVariant.Dark ? "-dark" : ""));
                 dw.Close();
+                var aw = new SettingsWindow(store, engine, prompter, SettingsPageKind.Agents)
+                    { RequestedThemeVariant = variant, Width = 900, Height = 900 };
+                aw.Show();
+                Save(aw, "settings-agents" + (variant == ThemeVariant.Dark ? "-dark" : ""));
+                aw.Close();
             }
             store.Settings.UsbDisplay = false;
             store.Settings.WeatherCity = "";

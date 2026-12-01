@@ -6,24 +6,68 @@ using static ServerIsland.Core.Lang;
 
 namespace ServerIsland.Core;
 
-/// AI 编程工具（Claude Code、Codex、OpenCode）的会话状态，给副屏的 Agents 页面和提醒用（和 Mac 版 AgentMonitor.swift 对应）。
-/// - Claude Code / OpenCode：装了钩子 / 插件后，每个事件会运行 `ServerIsland --agent-event <工具>`，
+/// AI 编程工具（Claude Code、Codex、OpenCode、Antigravity）的会话状态，给副屏的 Agents 页面和提醒用（和 Mac 版 AgentMonitor.swift 对应）。
+/// - Claude Code / OpenCode / Antigravity：装了钩子 / 插件后，每个事件会运行 `ServerIsland --agent-event <工具>`，
 ///   往 `agent-events.jsonl` 追加一行（`AgentEvents.Record`）；App 读这个文件。
 /// - Codex：它的 notify 只能设一个程序（常被别的工具占用），所以不装东西，直接读 ~/.codex/sessions 里最近的会话记录。
-/// 只读这些工具的记录，不改它们的行为；钩子都是异步的，不会拖慢它们，也从不替用户批准或拒绝权限请求。
+/// 只读这些工具的记录，不改它们的行为；钩子不干预运行，也不替用户批准或拒绝权限请求。
 public static class AgentEvents
 {
     public static string FilePath => Path.Combine(AppPaths.ConfigDirectory, "agent-events.jsonl");
 
     /// 命令行入口：钩子把事件 JSON 从标准输入（OpenCode 插件放在参数里）传进来。整理成一行写进事件文件。
     /// 不往标准输出打印任何东西（对 Claude 的 PermissionRequest 来说，有输出就可能被当成决定）。
-    public static void Record(string tool, string? argument)
+    public static void Record(string tool, string? argument, string? hook = null, string? path = null)
     {
         string raw;
         try { raw = argument ?? Console.In.ReadToEnd(); } catch { return; }
         JsonObject? obj;
         try { obj = JsonNode.Parse(raw) as JsonObject; } catch { return; }
         if (obj == null) return;
+        if (tool == "antigravity")
+        {
+            if (Str(obj, "conversationId") is not { Length: > 0 } sid) return;
+            string ev;
+            string? toolName = null;
+            if (hook == "PreInvocation") ev = hook;
+            else if (hook == "PreToolUse")
+            {
+                if (obj["toolCall"] is not JsonObject toolCall || Str(toolCall, "name") != "ask_question") return;
+                ev = "PreToolUse";
+                toolName = "AskUserQuestion";
+            }
+            else if (hook == "Stop")
+            {
+                if (obj["fullyIdle"] is not JsonValue idle || !idle.TryGetValue<bool>(out var finished) || !finished) return;
+                ev = Str(obj, "terminationReason") switch
+                {
+                    "NO_TOOL_CALL" or "INJECTED_RESPONSE" or "TERMINAL_STEP_TYPE" or "model_stop" => "Stop",
+                    "ERROR" or "MAX_INVOCATIONS" or "MAX_FORCED_INVOCATIONS" or "MAX_TOKEN_BUDGET_EXCEEDED"
+                        or "error" or "max_steps_exceeded" => "StopFailure",
+                    _ => "Stopped",
+                };
+            }
+            else return;
+            var workspace = Str(obj, "cwd") is { Length: > 0 } cwd ? cwd
+                : obj["workspacePaths"] is JsonArray { Count: > 0 } paths && paths[0] is JsonValue entry
+                && entry.TryGetValue<string>(out var dir) ? dir : "";
+            var mapped = new JsonObject { ["session_id"] = sid, ["cwd"] = workspace, ["hook_event_name"] = ev };
+            if (Str(obj, "lastUserInput") is { Length: > 0 } prompt) mapped["prompt"] = prompt;
+            if (toolName != null) mapped["tool_name"] = toolName;
+            obj = mapped;
+        }
+        if (tool is "dsh" or "kimi" or "workbuddy")
+        {
+            // 这些工具共用 Claude 风格的 stdin 字段。没有会话 ID 时不能安全匹配开始和结束。
+            var ev = Str(obj, "hook_event_name");
+            if (Str(obj, "session_id") is not { Length: > 0 } sid ||
+                ev is not ("UserPromptSubmit" or "Stop" or "StopFailure" or "Interrupt")) return;
+            obj = new JsonObject
+            {
+                ["session_id"] = sid, ["cwd"] = Str(obj, "cwd") ?? "",
+                ["hook_event_name"] = ev == "Interrupt" ? "Stopped" : ev,
+            };
+        }
         var line = new JsonObject
         {
             ["tool"] = tool,
@@ -47,9 +91,10 @@ public static class AgentEvents
             line["prompt"] = Prefix(p.Split('\n', '\r').FirstOrDefault() ?? "", 60);
         try
         {
-            Directory.CreateDirectory(AppPaths.ConfigDirectory);
+            path ??= FilePath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             // 追加写：多个钩子同时写也不会交错（单次写入很小）。
-            using var f = new FileStream(FilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            using var f = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
             var bytes = Encoding.UTF8.GetBytes(line.ToJsonString() + "\n");
             f.Write(bytes);
         }
@@ -198,7 +243,8 @@ public sealed class AgentMonitor
                 _sessions.Remove(key);
                 return;
             case ("claude", "UserPromptSubmit" or "PostToolUse" or "PostToolUseFailure" or "SessionStart" or "ElicitationResult")
-                or ("opencode", "question.replied" or "question.rejected" or "permission.replied"):
+                or ("dsh" or "kimi" or "workbuddy", "UserPromptSubmit")
+                or ("antigravity", "PreInvocation") or ("opencode", "question.replied" or "question.rejected" or "permission.replied"):
                 s = s with { State = ev == "SessionStart" ? AgentState.Done : AgentState.Working, Message = "" };
                 break;
             case ("opencode", "session.status"):
@@ -207,7 +253,7 @@ public sealed class AgentMonitor
                 else if (status is "busy" or "retry") s = s with { State = AgentState.Working, Message = "" };
                 else return;
                 break;
-            case ("claude", "PreToolUse"):
+            case ("claude" or "antigravity", "PreToolUse"):
                 if (toolName is not ("AskUserQuestion" or "ExitPlanMode")) return;
                 s = s with { State = AgentState.Attention, Message = message ?? L("有问题等你回答", "Waiting for your answer") };
                 break;
@@ -226,10 +272,12 @@ public sealed class AgentMonitor
                 else if (kind == "idle_prompt")
                     s = s with { State = AgentState.Done };
                 break;
-            case ("claude", "Stop") or ("opencode", "session.idle"):
+            case ("claude", "Stop") or ("opencode", "session.idle") or ("antigravity", "Stop" or "Stopped")
+                or ("dsh" or "kimi" or "workbuddy", "Stop") or ("kimi" or "workbuddy", "Stopped"):
                 s = s with { State = AgentState.Done, Message = "" };
                 break;
-            case ("claude", "StopFailure") or ("opencode", "session.error"):
+            case ("claude", "StopFailure") or ("opencode", "session.error") or ("antigravity", "StopFailure")
+                or ("kimi" or "workbuddy", "StopFailure"):
                 s = s with { State = AgentState.Error, Message = L("出错了", "Error") };
                 break;
             default:
@@ -239,7 +287,7 @@ public sealed class AgentMonitor
         _sessions[key] = s;
         _activity[key] = _activity.GetValueOrDefault(key) > at ? _activity[key] : at;
         // 提醒：变成"需要你确认"，或者从"工作中"变成"完成 / 出错"。
-        if (alert && s.State != old && (s.State == AgentState.Attention || (old == AgentState.Working && s.State is AgentState.Done or AgentState.Error)))
+        if (alert && ev != "Stopped" && s.State != old && (s.State == AgentState.Attention || (old == AgentState.Working && s.State is AgentState.Done or AgentState.Error)))
             OnAlert?.Invoke(s);
     }
 
@@ -578,6 +626,96 @@ public static class AgentHooks
         JsonArray a => new JsonArray(a.Select(x => SortKeys(x?.DeepClone())).ToArray()),
         _ => n?.DeepClone(),
     };
+
+    public static string AntigravitySettings => Path.Combine(AppPaths.Home, ".gemini", "config", "hooks.json");
+    const string AntigravityKey = "serverisland-agent-alerts";
+    static readonly string[] AntigravityEvents = ["PreInvocation", "Stop"];
+
+    public static bool AntigravityAvailable =>
+        new[] { "antigravity", "antigravity-ide", "antigravity-cli" }
+            .Any(name => Directory.Exists(Path.Combine(AppPaths.Home, ".gemini", name))) || AntigravityPresent();
+
+    static string AntigravityCommand(string ev, string executable)
+    {
+        var quoted = OperatingSystem.IsWindows() ? $"\"{executable}\"" : "'" + executable.Replace("'", "'\"'\"'") + "'";
+        return $"{quoted} --agent-event antigravity {ev}";
+    }
+
+    static JsonObject? AntigravityGroup(string? path)
+    {
+        try { return (JsonNode.Parse(File.ReadAllText(path ?? AntigravitySettings)) as JsonObject)?[AntigravityKey] as JsonObject; }
+        catch { return null; }
+    }
+
+    public static bool AntigravityPresent(string? path = null) => AntigravityGroup(path) != null;
+
+    public static bool AntigravityCurrent(string? path = null, string? executable = null) =>
+        AntigravityGroup(path) is { } group &&
+        !(group["enabled"] is JsonValue b && b.TryGetValue<bool>(out var enabled) && !enabled) &&
+        AntigravityEvents.All(ev => group[ev] is JsonArray a && a.OfType<JsonObject>()
+            .Any(h => AgentEvents.Str(h, "command") == AntigravityCommand(ev, executable ?? Executable))) &&
+        group["PreToolUse"] is JsonArray pre && pre.OfType<JsonObject>().Any(entry =>
+            AgentEvents.Str(entry, "matcher") == "ask_question" &&
+            entry["hooks"] is JsonArray hs && hs.OfType<JsonObject>()
+                .Any(h => AgentEvents.Str(h, "command") == AntigravityCommand("PreToolUse", executable ?? Executable)));
+
+    public static string? SetAntigravity(bool installed, string? path = null, string? executable = null)
+    {
+        path ??= AntigravitySettings;
+        try
+        {
+            var obj = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject : new JsonObject();
+            if (obj == null) return L("hooks.json 不是 JSON 对象，未修改", "hooks.json isn't a JSON object; left unchanged");
+            if (installed)
+            {
+                var group = new JsonObject();
+                foreach (var ev in AntigravityEvents)
+                    group[ev] = new JsonArray(new JsonObject
+                    {
+                        ["type"] = "command", ["command"] = AntigravityCommand(ev, executable ?? Executable), ["timeout"] = 5,
+                    });
+                group["PreToolUse"] = new JsonArray(new JsonObject
+                {
+                    ["matcher"] = "ask_question",
+                    ["hooks"] = new JsonArray(new JsonObject
+                    {
+                        ["type"] = "command", ["command"] = AntigravityCommand("PreToolUse", executable ?? Executable), ["timeout"] = 5,
+                    }),
+                });
+                obj[AntigravityKey] = group;
+            }
+            else if (!obj.Remove(AntigravityKey)) return null;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(tmp, obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                File.Move(tmp, path, overwrite: true);
+            }
+            finally { File.Delete(tmp); }
+            return null;
+        }
+        catch (Exception e) { return e.Message; }
+    }
+
+    public static string ManualConfig(string tool)
+    {
+        var exe = Executable;
+        var quoted = OperatingSystem.IsWindows() ? $"\"{exe}\"" : "'" + exe.Replace("'", "'\"'\"'") + "'";
+        var command = $"{quoted} --agent-event {tool}";
+        var events = new[] { "UserPromptSubmit", "Stop" };
+        if (tool == "kimi")
+        {
+            var literal = JsonSerializer.Serialize(command, new JsonSerializerOptions
+            {
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            });
+            return string.Join("\n", events.Concat(["StopFailure", "Interrupt"]).Select(ev =>
+                $"[[hooks]]\nevent = \"{ev}\"\ncommand = {literal}\ntimeout = 5\n"));
+        }
+        var hooks = events.ToDictionary(ev => ev, _ => new[] { new { hooks = new[] { new { type = "command", command, timeout = 5 } } } });
+        return JsonSerializer.Serialize(new { hooks }, new JsonSerializerOptions { WriteIndented = true });
+    }
 
     public static bool OpenCodeInstalled => File.Exists(OpenCodePlugin);
     public static bool OpenCodeCurrent

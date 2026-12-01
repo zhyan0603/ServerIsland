@@ -229,6 +229,7 @@ public enum EventKind { Finished, Failed, Started, Info, Warning }
 /// 刘海弹出提示。
 public sealed class IslandEvent(EventKind kind, string title, string subtitle, string hostName, Guid? hostID = null, string? jobID = null, PushInfo? push = null)
 {
+    public bool IsAgent { get; init; }
     public Guid Id { get; } = Guid.NewGuid();
     public EventKind Kind { get; } = kind;
     public Guid? HostID { get; } = hostID;

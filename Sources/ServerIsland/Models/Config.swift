@@ -341,6 +341,7 @@ struct AppSettings: Codable, Equatable {
     var currency = "¥"
     /// 手机推送（企业微信群机器人）。key 只存钥匙串，不在这里。
     var phonePush = PhonePushSettings()
+    var agentDesktopAlerts = false
 
     init() {}
 
@@ -382,6 +383,7 @@ struct AppSettings: Codable, Equatable {
         billingEnabled = try c.decodeIfPresent(Bool.self, forKey: .billingEnabled) ?? false
         currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "¥"
         phonePush = try c.decodeIfPresent(PhonePushSettings.self, forKey: .phonePush) ?? PhonePushSettings()
+        agentDesktopAlerts = try c.decodeIfPresent(Bool.self, forKey: .agentDesktopAlerts) ?? false
     }
 
     /// 现在是否在勿扰时段里。起点等于终点时不算勿扰。

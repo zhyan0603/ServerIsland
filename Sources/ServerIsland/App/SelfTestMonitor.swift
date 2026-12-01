@@ -3,6 +3,11 @@ import Foundation
 /// 自检：异常情况下不误报（队列查询失败、结果未知、通知合并）、配置文件损坏时不被覆盖。
 enum SelfTestMonitor {
     static func run(_ check: (Bool, String) -> Void) {
+        check(!IslandLayout.prefersAgentMode(running: 1, states: [.working, .attention])
+              && IslandLayout.prefersAgentMode(running: 0, states: [.working])
+              && IslandLayout.prefersAgentMode(running: 0, states: [.attention])
+              && !IslandLayout.prefersAgentMode(running: 0, states: [.done, .error]),
+              "刘海默认页：有服务器任务时优先服务器，空闲时显示正在工作或待处理的 Agent")
         // —— 队列查询失败：沿用上一份任务列表，不当成任务结束 ——
         let host = HostConfig(alias: "x", kind: .slurm)
         let before = [RemoteJob(id: "101", name: "relax", state: .running, source: .slurm)]
@@ -179,6 +184,69 @@ enum SelfTestMonitor {
         AgentHooks.setClaude(installed: false, at: hookFile)
         let kept = (try? String(contentsOf: hookFile, encoding: .utf8)) ?? ""
         check(kept.contains("keep-me") && kept.contains("matcher") && !kept.contains("--agent-event"), "Agent 钩子：同组的其他命令和匹配条件不删除")
+
+        let agHooks = dir.appendingPathComponent("hooks.json")
+        let agOriginal = #"{"other":{"Stop":[{"command":"echo keep-me"}]}}"#
+        try? Data(agOriginal.utf8).write(to: agHooks)
+        check(AgentHooks.setAntigravity(installed: true, at: agHooks, executable: "/Apps/SI") == nil
+              && AgentHooks.antigravityCurrent(at: agHooks, executable: "/Apps/SI"),
+              "Antigravity：安装运行和结束钩子")
+        let uninstall = AgentHooks.setAntigravity(installed: false, at: agHooks)
+        let agRestored = (try? JSONSerialization.jsonObject(with: Data(contentsOf: agHooks))) as? NSDictionary
+        check(uninstall == nil && agRestored == (try? JSONSerialization.jsonObject(with: Data(agOriginal.utf8))) as? NSDictionary,
+              "Antigravity：卸载保留其他钩子")
+
+        let agEvents = dir.appendingPathComponent("ag.jsonl")
+        let agReader = AgentReader(eventsURL: agEvents, codexRoot: dir.appendingPathComponent("empty"))
+        var agAlerts: [AgentSession.State] = []
+        agReader.onAlert = { agAlerts.append($0.state) }
+        func ag(_ hook: String, _ input: String) {
+            AgentEvents.record(tool: "antigravity", argument: input, hook: hook, at: agEvents)
+            agReader.poll()
+        }
+        let agStart = #"{"conversationId":"demo","workspacePaths":["/demo/project"],"lastUserInput":"Fix failing test"}"#
+        let agDone = #"{"conversationId":"demo","terminationReason":"NO_TOOL_CALL","fullyIdle":true}"#
+        ag("PreInvocation", agStart)
+        ag("Stop", #"{"conversationId":"demo","terminationReason":"NO_TOOL_CALL","fullyIdle":false}"#)
+        check(agReader.sessions["antigravity|demo"]?.state == .working && agAlerts.isEmpty
+              && agReader.sessions["antigravity|demo"]?.title == "Fix failing test",
+              "Antigravity：后台任务还在运行时不提醒")
+        ag("PreToolUse", #"{"conversationId":"demo","toolCall":{"name":"ask_question"}}"#)
+        check(agReader.sessions["antigravity|demo"]?.state == .attention && agAlerts == [.attention],
+              "Antigravity：ask_question 进入等待确认并提醒")
+        ag("PreInvocation", agStart)
+        ag("Stop", agDone)
+        ag("Stop", agDone)
+        check(agReader.sessions["antigravity|demo"]?.state == .done && agAlerts == [.attention, .done],
+              "Antigravity：同一轮结束只提醒一次")
+        ag("PreInvocation", agStart)
+        ag("Stop", #"{"conversationId":"demo","terminationReason":"ERROR","fullyIdle":true}"#)
+        check(agReader.sessions["antigravity|demo"]?.state == .error && agAlerts == [.attention, .done, .error],
+              "Antigravity：出错时提醒")
+
+        agAlerts.removeAll()
+        for tool in ["dsh", "kimi", "workbuddy"] {
+            func deliver(_ event: String, id: String = "test") {
+                let input = #"{"session_id":"\#(id)","hook_event_name":"\#(event)","prompt":"don't persist","cwd":"/demo"}"#
+                AgentEvents.record(tool: tool, argument: input, at: agEvents)
+                agReader.poll()
+            }
+            let count = agAlerts.count
+            deliver("UserPromptSubmit")
+            deliver("Stop", id: "")
+            deliver("Stop", id: "another")
+            let working = agReader.sessions["\(tool)|test"]?.state == .working && agAlerts.count == count
+            deliver("Stop")
+            deliver("Stop")
+            check(working && agAlerts.count == count + 1 && agAlerts.last == .done,
+                  "\(tool)：只在同一条已开始的会话结束时提醒一次")
+        }
+        AgentEvents.record(tool: "kimi", argument: #"{"session_id":"test","hook_event_name":"UserPromptSubmit"}"#, at: agEvents)
+        AgentEvents.record(tool: "kimi", argument: #"{"session_id":"test","hook_event_name":"Interrupt"}"#, at: agEvents)
+        agReader.poll()
+        check(agAlerts.count == 3 && agReader.sessions["kimi|test"]?.state == .done &&
+              (try? String(contentsOf: agEvents, encoding: .utf8).contains("don't persist")) == false,
+              "Agent：中断不报完成，钩子不记录提问正文")
 
         // 用临时会话重现中间消息、错轮次和内部辅助会话导致的完成误报。
         MainActor.assumeIsolated {

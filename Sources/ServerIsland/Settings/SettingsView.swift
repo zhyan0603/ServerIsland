@@ -41,6 +41,7 @@ enum SettingsPage: Hashable {
     case rules
     case billing
     case push
+    case agents
     case display
     case local
     case host(UUID)
@@ -108,6 +109,9 @@ struct SettingsView: View {
                                    : L("任务结束推送到微信", "Job alerts to WeChat / WeCom"),
                                symbol: "iphone.radiowaves.left.and.right", tint: .green)
                         .tag(SettingsPage.push)
+                    SidebarRow(title: L("Agent", "Agents"), subtitle: L("会话、钩子、桌面提醒", "Sessions, hooks, desktop alerts"),
+                               symbol: "terminal.fill", tint: .orange)
+                        .tag(SettingsPage.agents)
                     // 外接副屏：只有在通用页底部打开以后才出现。
                     if store.settings.usbDisplay {
                         SidebarRow(title: L("副屏", "Display"),
@@ -194,6 +198,8 @@ struct SettingsView: View {
                     BillingSettingsView(store: store, engine: engine)
                 case .push:
                     PhonePushSettingsView(store: store, push: engine.phonePush)
+                case .agents:
+                    AgentSettingsView(store: store, link: engine.displayLink)
                 case .display:
                     if store.settings.usbDisplay {
                         DisplaySettingsView(store: store, link: engine.displayLink)
@@ -623,7 +629,8 @@ struct GeneralSettingsView: View {
                                 DebugLog.clear { logCleared = true }
                             }
                         } message: {
-                            Text(L("当前 \(Format.bytes(Double(DebugLog.size)))。不影响设置和任务历史。", "Currently \(Format.bytes(Double(DebugLog.size))). Settings and job history are kept."))
+                            let size = ByteCountFormatter.string(fromByteCount: Int64(DebugLog.size), countStyle: .file)
+                            Text(L("当前 \(size)。不影响设置和任务历史。", "Currently \(size). Settings and job history are kept."))
                         }
                     if logCleared { Text(L("已清除", "Cleared")).font(.caption).foregroundStyle(.secondary) }
                     Button(L("清除历史记录…", "Clear History…")) { confirmClearHistory = true }

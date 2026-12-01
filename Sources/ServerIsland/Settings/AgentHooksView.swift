@@ -1,13 +1,76 @@
+import AppKit
 import SwiftUI
 
-/// 设置 → 通用 → 刘海：USB 副屏下面的"Agent 提醒"几行。一键安装 / 卸载 Claude Code 的钩子和 OpenCode 的插件；
-/// Codex 不用装（直接读它的会话记录）。
+struct AgentSettingsView: View {
+    @ObservedObject var store: ConfigStore
+    let link: DisplayLink?
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: $store.settings.agentDesktopAlerts) {
+                    HelpLabel(L("本机提醒", "Desktop Alerts"),
+                              help: L("会话需要确认、回答结束或出错时，按通用设置在电脑上显示弹窗、发系统通知或播放提示音。",
+                                      "Use your General settings to show a pop-up, post a system notification, or play a sound when a session needs your OK, finishes, or fails."))
+                }
+            } header: { SettingsHeader(title: L("提醒", "Alerts"), symbol: "bell.fill", tint: .orange) }
+            Section {
+                if let link { AgentSessionRows(monitor: link.agents) }
+            } header: { SettingsHeader(title: L("近期会话", "Recent Sessions"), symbol: "bubble.left.and.bubble.right.fill", tint: .blue) }
+            Section {
+                AgentHooksRows()
+            } header: { SettingsHeader(title: L("工具接入", "Tool Integrations"), symbol: "terminal.fill", tint: .orange) }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(L("Agent", "Agents"))
+        .onAppear { link?.setAgentPageVisible(true) }
+        .onDisappear { link?.setAgentPageVisible(false) }
+    }
+}
+
+private struct AgentSessionRows: View {
+    @ObservedObject var monitor: AgentMonitor
+
+    var body: some View {
+        if monitor.list.isEmpty {
+            Text(L("还没有近期会话。配置下方的工具后，开始一轮对话。", "No recent sessions. Start a conversation after connecting a tool below."))
+                .foregroundStyle(.secondary)
+        }
+        ForEach(monitor.list, id: \.sessionKey) { s in
+            LabeledContent {
+                Text(status(s.state)).foregroundStyle(s.state == .attention ? Color.orange : .secondary)
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(DisplayLink.toolName(s.tool))
+                    let project = (s.cwd as NSString).lastPathComponent
+                    let detail = [project, s.title, s.message].filter { !$0.isEmpty }.joined(separator: " · ")
+                    if !detail.isEmpty {
+                        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(detail)
+                    }
+                }
+            }
+        }
+    }
+
+    private func status(_ state: AgentSession.State) -> String {
+        switch state {
+        case .working: return L("运行中", "Working")
+        case .attention: return L("等待确认", "Needs your OK")
+        case .done: return L("已结束", "Done")
+        case .error: return L("出错", "Error")
+        }
+    }
+}
+
 struct AgentHooksRows: View {
     @State private var claude = AgentHooks.claudePresent()
     @State private var claudeCurrent = AgentHooks.claudeInstalled()
     @State private var opencode = AgentHooks.opencodeInstalled
     @State private var opencodeCurrent = AgentHooks.opencodeCurrent
+    @State private var antigravity = AgentHooks.antigravityPresent()
+    @State private var antigravityCurrent = AgentHooks.antigravityCurrent()
     @State private var error: String?
+    @State private var copiedTool: String?
 
     var body: some View {
         row("Claude Code", available: AgentHooks.claudeAvailable, installed: claude, current: claudeCurrent, update: {
@@ -15,8 +78,8 @@ struct AgentHooksRows: View {
             claude = AgentHooks.claudePresent()
             claudeCurrent = AgentHooks.claudeInstalled()
         },
-            help: L("在 ~/.claude/settings.json 里追加几条异步钩子（原有的配置不动，改之前备份为 settings.json.serverisland-backup）。对话回答完、需要你确认时，副屏会提醒。钩子从不替你批准或拒绝权限请求。",
-                    "Adds a few async hooks to ~/.claude/settings.json (existing hooks are kept; a backup is saved as settings.json.serverisland-backup). The display then tells you when a reply is done or Claude needs your OK. The hooks never approve or deny anything.")) {
+            help: L("在 ~/.claude/settings.json 里追加几条异步钩子（原有的配置不动，改之前备份为 settings.json.serverisland-backup）。对话回答完、需要你确认时，ServerIsland 会提醒。钩子从不替你批准或拒绝权限请求。",
+                    "Adds a few async hooks to ~/.claude/settings.json (existing hooks are kept; a backup is saved as settings.json.serverisland-backup). ServerIsland then tells you when a reply is done or Claude needs your OK. The hooks never approve or deny anything.")) {
             error = AgentHooks.setClaude(installed: !claude)
             claude = AgentHooks.claudePresent()
             claudeCurrent = AgentHooks.claudeInstalled()
@@ -26,23 +89,51 @@ struct AgentHooksRows: View {
             opencode = AgentHooks.opencodeInstalled
             opencodeCurrent = AgentHooks.opencodeCurrent
         },
-            help: L("在 ~/.config/opencode/plugins/ 里放一个小插件，会话空闲、需要确认时通知副屏。卸载会删除这个文件。",
-                    "Puts a small plugin in ~/.config/opencode/plugins/ that tells the display when a session is idle or needs your OK. Uninstall deletes it.")) {
+            help: L("在 ~/.config/opencode/plugins/ 里放一个小插件，会话空闲、需要确认时通知 ServerIsland。卸载会删除这个文件。",
+                    "Puts a small plugin in ~/.config/opencode/plugins/ that tells ServerIsland when a session is idle or needs your OK. Uninstall deletes it.")) {
             error = AgentHooks.setOpenCode(installed: !opencode)
             opencode = AgentHooks.opencodeInstalled
             opencodeCurrent = AgentHooks.opencodeCurrent
         }
-        if AgentHooks.codexAvailable {
-            LabeledContent {
-                Text(L("自动读取会话记录，无需安装", "Read automatically, nothing to install")).foregroundStyle(.secondary)
-            } label: {
-                HelpLabel("Codex", help: L("Codex 的提醒程序只能设一个（常被别的工具占用），所以直接读 ~/.codex/sessions 里的会话记录，只读。",
-                                            "Codex allows only one notify program, so ServerIsland reads ~/.codex/sessions instead (read-only)."))
-            }
+        row("Antigravity", available: AgentHooks.antigravityAvailable, installed: antigravity, current: antigravityCurrent, update: {
+            setAntigravity(true)
+        },
+            help: L("安装后，ServerIsland 会显示运行状态，并在整轮结束时提醒。请在 Antigravity 里确认钩子已启用。",
+                    "Shows running status and alerts when the turn finishes. Check that the hooks are enabled in Antigravity.")) {
+            setAntigravity(!antigravity)
         }
+        LabeledContent {
+            Text(AgentHooks.codexAvailable ? L("自动读取会话记录", "Reads sessions automatically") : L("未找到会话记录", "No session logs found"))
+                .foregroundStyle(.secondary)
+        } label: {
+            HelpLabel("Codex", help: L("直接读取 ~/.codex/sessions 里的会话记录。", "Reads ~/.codex/sessions."))
+        }
+        manualRow("DeepSeek Harness", tool: "dsh",
+                  help: L("保存为 JSON，并在 dsh-hooks-claude-code 桥接插件中把 configPath 指向该文件。", "Save as JSON, then set configPath in the dsh-hooks-claude-code bridge to that file."))
+        manualRow("Kimi Code CLI", tool: "kimi",
+                  help: L("将配置追加到 ~/.kimi-code/config.toml，然后新开会话。", "Append to ~/.kimi-code/config.toml, then start a new session."))
+        manualRow("WorkBuddy", tool: "workbuddy",
+                  help: L("将配置合并到 ~/.workbuddy/settings.json 的 hooks，再完全退出并重开 WorkBuddy。", "Merge into hooks in ~/.workbuddy/settings.json, then quit and reopen WorkBuddy."))
         if let error {
             Text(error).font(.caption).foregroundStyle(.red)
         }
+    }
+
+    private func manualRow(_ name: String, tool: String, help: String) -> some View {
+        LabeledContent {
+            Button(copiedTool == tool ? L("已复制", "Copied") : L("复制钩子配置", "Copy Hook Config")) {
+                NSPasteboard.general.clearContents()
+                if NSPasteboard.general.setString(AgentHooks.manualConfig(tool), forType: .string) { copiedTool = tool }
+            }
+        } label: {
+            HelpLabel(name, help: help)
+        }
+    }
+
+    private func setAntigravity(_ installed: Bool) {
+        error = AgentHooks.setAntigravity(installed: installed)
+        antigravity = AgentHooks.antigravityPresent()
+        antigravityCurrent = AgentHooks.antigravityCurrent()
     }
 
     @ViewBuilder

@@ -43,6 +43,63 @@ ssh-keygen -q -t ed25519 -N '' -f hostkey; ssh-keygen -q -t ed25519 -N '' -f use
 - **测不了**：非 root 的 sshd 不能做密码验证（macOS 上没有 PAM / bsdauth），密码、密钥 + 密码的真实登录要在真实服务器上由用户确认。
 - 钥匙串：`security add-generic-password -s ServerIsland -a <UUID> -w <测试密码> -A` 加一条测试项，用 `SERVERISLAND_ASKPASS=1 SERVERISLAND_ASKPASS_SILENT=1 SERVERISLAND_ASKPASS_HOSTID=<UUID> SERVERISLAND_ASKPASS_SESSION=<目录> ServerIsland "Password: "` 直接调 askpass；测完删掉。
 
+## DeepSeek Harness、Kimi Code 和 WorkBuddy 的副屏提醒
+
+这三个接入由工具自己的钩子启动。先运行新版 ServerIsland、连上副屏，再给实际使用的工具配置以下钩子。示例里的 `/Applications/ServerIsland.app/Contents/MacOS/ServerIsland` 是 Mac 版程序路径。Windows 或 Linux 请换成对应的可执行文件绝对路径，并按钩子使用的 shell 引用该路径。
+
+**Kimi Code CLI**：把以下几段加入用户配置 `~/.kimi-code/config.toml`（用自定义配置目录时，修改 CLI 实际加载的文件），再开一个新会话。失败会报错，用户主动中断会结束运行状态。
+
+```toml
+[[hooks]]
+event = "UserPromptSubmit"
+command = "'/Applications/ServerIsland.app/Contents/MacOS/ServerIsland' --agent-event kimi"
+timeout = 5
+
+[[hooks]]
+event = "Stop"
+command = "'/Applications/ServerIsland.app/Contents/MacOS/ServerIsland' --agent-event kimi"
+timeout = 5
+
+[[hooks]]
+event = "StopFailure"
+command = "'/Applications/ServerIsland.app/Contents/MacOS/ServerIsland' --agent-event kimi"
+timeout = 5
+
+[[hooks]]
+event = "Interrupt"
+command = "'/Applications/ServerIsland.app/Contents/MacOS/ServerIsland' --agent-event kimi"
+timeout = 5
+```
+
+[Kimi Code CLI Hooks](https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/customization/hooks.md)
+
+**WorkBuddy 桌面版**：将以下条目合并到用户配置 `~/.workbuddy/settings.json` 的 `hooks` 字段。如果事件已有命令，把新条目追加到对应数组。完全退出并重开 WorkBuddy。接入要求版本给这两个钩子传入带 `session_id` 的 JSON。
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "'/Applications/ServerIsland.app/Contents/MacOS/ServerIsland' --agent-event workbuddy", "timeout": 5}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "'/Applications/ServerIsland.app/Contents/MacOS/ServerIsland' --agent-event workbuddy", "timeout": 5}]}]
+  }
+}
+```
+
+[WorkBuddy 桌面版钩子探针记录](https://developer.cloud.tencent.com/article/2713175)
+
+**DeepSeek Harness**：把上面的 JSON 另存为 `serverisland-hooks.json`，将两处 `workbuddy` 换成 `dsh`。给实际使用的 profile 安装与 DSH 版本匹配的 `@deepseek-ai/dsh-hooks-claude-code` 和它要求的依赖，再把这一项加到该 profile 的 `cordis.patch.yml`。将 `configPath` 换成 JSON 文件的绝对路径，重启该 profile。
+
+```yaml
+- insert:
+    - id: serverisland-hooks
+      name: '@deepseek-ai/dsh-hooks-claude-code'
+      config:
+        configPath: /absolute/path/to/serverisland-hooks.json
+```
+
+如果 profile 已经启用了 Claude 钩子桥接，把这两个命令追加到它现有配置里的对应事件即可。这里的 `Stop` 是主 Agent 回复的停止钩子。另一个 `Stop` 钩子如果要求继续，提醒可能先于最终结束。
+
+[DeepSeek Harness 官方桥接说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/experimental/hooks-claude-code/README.md)
+
 ## 日志与文件
 
 - 诊断日志：`~/Library/Logs/ServerIsland/serverisland.log`（超过 512KB 轮转成 `serverisland.1.log`；早于"日志保留"天数的行在启动时和每 6 小时删除；时间戳是 `yyyy-MM-dd HH:mm:ss`，旧版本是 `MM-dd HH:mm:ss`，清理时按今年算）。记录每次轮询的结果（任务 id、名称、已运行秒数）、任务结束、被忽略的短进程、每条提醒是否发出、暂停、睡眠、登录。

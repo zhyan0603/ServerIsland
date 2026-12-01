@@ -105,6 +105,7 @@ public sealed class DisplayLink
         _ = Every(TimeSpan.FromSeconds(5), PollAgents);
         _ = Every(TimeSpan.FromSeconds(3), PollLock);
         Scan();
+        PollAgents();
     }
 
     async Task Every(TimeSpan interval, Action action)
@@ -141,13 +142,38 @@ public sealed class DisplayLink
     }
     FileSystemWatcher? _watcher;
 
-    /// Agent 状态只给副屏用：连着才读；刚连上时先安静地读一遍（不把以前的提醒再发一遍）。
-    /// 副屏连着，或手机推送要 Agent 提醒（副屏没连也要读）。
-    bool AgentsWanted => Connected || _store.Settings.PhonePush.WantsAgents;
+    /// 有页面或提醒使用时才读，启动时先静默加载现有会话。
+    bool AgentsWanted => !_engine.Demo && (Connected || _agentPageVisible || _agentIslandActive || _store.Settings.AgentDesktopAlerts || _store.Settings.PhonePush.WantsAgents);
+    bool _agentPageVisible;
+    bool _agentIslandActive;
+
+    public void SetAgentIslandActive(bool active)
+    {
+        _agentIslandActive = active;
+        if (_started) PollAgents();
+    }
+    public IReadOnlyList<AgentSession> AgentList => _agentList;
+    public event Action? AgentListChanged;
+
+    public void SetAgentPageVisible(bool visible)
+    {
+        _agentPageVisible = visible;
+        if (_started) PollAgents();
+    }
+
+    void StopAgentsIfIdle()
+    {
+        if (AgentsWanted) return;
+        if (_agentsLive || _agentsReading) _agentsGeneration++;
+        _agentsLive = false;
+        if (_agentList.Count == 0) return;
+        _agentList = [];
+        AgentListChanged?.Invoke();
+    }
 
     async void PollAgents()
     {
-        if (!AgentsWanted) { _agentsLive = false; _agentList = []; return; }
+        if (!AgentsWanted) { StopAgentsIfIdle(); return; }
         if (_agentsReading) return;
         _agentsReading = true;
         var generation = _agentsGeneration;
@@ -170,6 +196,7 @@ public sealed class DisplayLink
                 _agentsLive = true;
                 var changed = !_agentList.SequenceEqual(result.List);
                 _agentList = result.List;
+                if (changed) AgentListChanged?.Invoke();
                 if (silent || changed) SendAgents();
                 foreach (var alert in result.Alerts)
                 {
@@ -193,7 +220,7 @@ public sealed class DisplayLink
     /// 引擎发出的提醒（静音的服务器在那之前就被过滤掉了）。
     void Send(IslandEvent ev)
     {
-        if (!Connected) return;
+        if (!Connected || ev.IsAgent) return;
         var kind = ev.Kind switch
         {
             EventKind.Finished => "finished",
@@ -318,8 +345,7 @@ public sealed class DisplayLink
         if (wasConnected != Connected) _agentsGeneration++;
         if (now == null)
         {
-            // 手机推送还要 Agent 提醒时接着读（不重新安静地读一遍）。
-            if (!AgentsWanted) { _agentsLive = false; _agentList = []; }
+            StopAgentsIfIdle();
             DebugLog.Log("副屏：断开");
             Firmware = null;
             Board = [];
@@ -463,6 +489,7 @@ public sealed class DisplayLink
         }
         if (!_store.Settings.UsbDisplay && _port != null) Disconnect("设置里关闭了副屏");
         UpdateBluetooth();
+        if (AgentsWanted != _agentsLive) PollAgents();
     }
 
     public void SendExtras(bool forceWeather)
@@ -513,10 +540,14 @@ public sealed class DisplayLink
         "claude" => "Claude Code",
         "codex" => "Codex",
         "opencode" => "OpenCode",
+        "antigravity" => "Antigravity",
+        "dsh" => "DeepSeek Harness",
+        "kimi" => "Kimi Code",
+        "workbuddy" => "WorkBuddy",
         _ => tool,
     };
 
-    static string Project(string cwd) =>
+    public static string Project(string cwd) =>
         cwd.Length == 0 ? "" : Path.GetFileName(cwd.TrimEnd('/', '\\')) is { Length: > 0 } n ? n : cwd;
 
     static string StateRaw(AgentState s) => s.ToString().ToLowerInvariant();
@@ -543,8 +574,7 @@ public sealed class DisplayLink
 
     void SendAgentAlert(AgentSession s)
     {
-        if (!Connected) return;
-        DebugLog.Log($"副屏 Agent：{s.Tool} {StateRaw(s.State)}");
+
         var name = ToolName(s.Tool);
         var (kind, title, detail) = s.State switch
         {
@@ -553,8 +583,18 @@ public sealed class DisplayLink
             _ => ("agent_done", L($"{name} 回答完了", $"{name} is done"), s.Title),
         };
         var sub = string.Join(" · ", new[] { Project(s.Cwd), detail }.Where(x => x.Length > 0));
-        Write(new JsonObject { ["t"] = "event", ["kind"] = kind, ["title"] = title, ["sub"] = sub, ["host"] = "", ["tool"] = s.Tool });
-        SendAgents();
+        if (_store.Settings.AgentDesktopAlerts)
+        {
+            var desktopKind = s.State == AgentState.Attention ? EventKind.Warning :
+                s.State == AgentState.Error ? EventKind.Failed : EventKind.Finished;
+            _engine.Emit(new IslandEvent(desktopKind, title, sub, "Agent") { IsAgent = true });
+        }
+        if (Connected)
+        {
+            DebugLog.Log($"副屏 Agent：{s.Tool} {StateRaw(s.State)}");
+            Write(new JsonObject { ["t"] = "event", ["kind"] = kind, ["title"] = title, ["sub"] = sub, ["host"] = "", ["tool"] = s.Tool });
+            SendAgents();
+        }
     }
 
     /// 最近结束的任务（所有服务器合在一起，新的在前）。

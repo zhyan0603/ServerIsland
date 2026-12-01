@@ -15,7 +15,7 @@ using static ServerIsland.Core.Lang;
 
 namespace ServerIsland.Desktop.Settings;
 
-public enum SettingsPageKind { General, Rules, Billing, Push, Host, Display }
+public enum SettingsPageKind { General, Rules, Billing, Push, Host, Display, Agents }
 
 /// 设置窗口：左侧栏是"通用""进度识别"和服务器列表，右侧是详情。（与 Swift 版 SettingsView.swift 对应）
 public sealed class SettingsWindow : Window
@@ -131,6 +131,8 @@ public sealed class SettingsWindow : Window
             push.Enabled && _engine.PhonePush.HasKey ? L("已开启 · ", "On · ") + push.Scope.ShortLabel() : L("任务结束推送到微信", "Job alerts to WeChat / WeCom"),
             "phone", PhonePushPage.Tint, _kind == SettingsPageKind.Push, () => Select(SettingsPageKind.Push)));
         // 外接副屏：只有在通用页底部打开以后才出现。
+        list.Children.Add(SidebarRow(k, L("Agent", "Agents"), L("会话、钩子、桌面提醒", "Sessions, hooks, desktop alerts"),
+            "terminal", Color.Parse("#FF9500"), _kind == SettingsPageKind.Agents, () => Select(SettingsPageKind.Agents)));
         if (_store.Settings.UsbDisplay)
             list.Children.Add(SidebarRow(k, L("副屏", "Display"), display?.Connected == true ? L("已连接", "Connected") : L("ESP32 小屏幕", "ESP32 screen"),
                 "display", Color.Parse("#14B8A6"), _kind == SettingsPageKind.Display, () => Select(SettingsPageKind.Display)));
@@ -306,6 +308,11 @@ public sealed class SettingsWindow : Window
         if (_kind == SettingsPageKind.Display && !_store.Settings.UsbDisplay) _kind = SettingsPageKind.General;
         switch (_kind)
         {
+            case SettingsPageKind.Agents:
+                var ap = new AgentPage(this, k, _store, _engine.DisplayLink);
+                page = ap.Build();
+                _pageDetach = ap.Attach();
+                break;
             case SettingsPageKind.Display:
                 var dp = new DisplayPage(this, k, _store, _engine);
                 page = dp.Build();

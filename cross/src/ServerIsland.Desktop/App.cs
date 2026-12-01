@@ -83,6 +83,8 @@ public sealed class App : Application
         _engine.DisplayLink.BleFactory = () => new WinBle(() => Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
             PromptDialog.Ask(L("ServerIsland 副屏", "ServerIsland Display"), L("输入副屏上显示的 6 位配对码", "Enter the 6-digit code shown on the display"), false)));
 #endif
+        _engine.DisplayLink.AgentListChanged += _island.RequestRebuild;
+        _engine.DisplayLink.SetAgentIslandActive(true);
         _engine.DisplayLink.Start();
         _engine.Start();
         desktop.Exit += (_, _) => _store.SaveNow();
@@ -209,6 +211,12 @@ public sealed class App : Application
         _settings.Activate();
     }
 
+    public void ShowAgentSettings()
+    {
+        ShowSettings();
+        _settings?.Select(SettingsPageKind.Agents);
+    }
+
     public void TogglePanel() => _island.TogglePinned();
 
     public PetWindow? PetWindow => _pet;
@@ -303,6 +311,7 @@ public sealed class TrayController
             mode.Menu.Items.Add(it);
         }
         menu.Items.Add(mode);
+        menu.Items.Add(Item(L("Agent 会话…", "Agent Sessions…"), _app.ShowAgentSettings));
         menu.Items.Add(Item(L("设置…", "Settings…"), _app.ShowSettings));
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(Item(L("退出 ServerIsland", "Quit ServerIsland"), _app.Quit));

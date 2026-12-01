@@ -33,13 +33,14 @@ enum PreviewRenderer {
 
         /// bare：不画桌面，只留黑色的岛（透明背景），README 截图用，之后裁掉透明边。
         func shot(_ name: String, hovering: Bool, width: CGFloat = 820, height: CGFloat,
-                  bare: Bool = false, floating: Bool = false) {
+                  bare: Bool = false, floating: Bool = false, agentMode: Bool = false) {
             let vm = IslandViewModel()
             vm.geometry = floating
                 ? NotchGeometry(notchWidth: 0, notchHeight: 32, hasNotch: false, screenFrame: geometry.screenFrame)
                 : geometry
             vm.floating = floating
             vm.hovering = hovering
+            vm.isAgentMode = agentMode
             let view = ZStack {
                 if !(bare || bareAll) {
                     Desktop(notchWidth: floating ? 0 : geometry.notchWidth, notchHeight: geometry.notchHeight)
@@ -168,6 +169,9 @@ enum PreviewRenderer {
                                          onBack: {}, onOpen: { _, _ in }))
         page("jobs-empty", AllJobsPage(engine: engine, store: store, filter: .constant(JobsFilter(query: "zzz", host: slurmHost.id)),
                                        onBack: {}, onOpen: { _, _ in }))
+        shot("agents", hovering: true, height: 560, agentMode: true)
+        shot("agents-collapsed", hovering: false, height: 120, agentMode: true)
+        shot("agents-pet", hovering: true, height: 620, floating: true, agentMode: true)
         if let starredJob = engine.snapshots[slurmHost.id]?.jobs.first(where: { engine.isStarred(slurmHost.id, $0.id) }) {
             page("detail-starred", JobDetailPage(host: slurmHost, job: starredJob, sampledAt: Date(), stillListed: true, engine: engine,
                                                  onBack: {}, openSettings: {}, preloaded: detail))
@@ -219,6 +223,7 @@ enum PreviewRenderer {
         settingsShot("settings-display", .display, dark: true, height: 2600)
         settingsShot("settings-campus", .display, dark: true, height: 1000, campusOnly: true)
         store.settings.usbDisplay = false
+        settingsShot("settings-agents", .agents, dark: true, height: 830)
         store.settings.hosts[0].pathFilter = "~/projects/LiCoO2"
         settingsShot("settings-host-full", .host(store.settings.hosts[0].id), dark: true, height: 3600)
         store.settings.hosts[0].pathFilter = ""

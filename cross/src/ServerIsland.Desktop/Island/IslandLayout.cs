@@ -48,6 +48,7 @@ public static class IslandLayout
     public const int MaxJobs = 5;
     public const double EmptyState = 104;
     /// 二级页面（详情 / 历史 / 监听）的固定高度。
+    public const double AgentHeight = 356;
     public const double PageHeight = 420;
     /// 没有任务时留在屏幕顶端的把手（Windows / Linux 上没有硬件刘海可以藏）。
     public const double HandleWidth = 96, HandleHeight = 7;
@@ -121,11 +122,21 @@ public static class IslandLayout
         _ => engine.TotalRunning + engine.TotalPending > 0 || engine.HasProblem,
     };
 
+    public static bool PrefersAgentMode(int running, IEnumerable<AgentState> states) =>
+        running == 0 && states.Any(s => s is AgentState.Working or AgentState.Attention);
+
+    public static bool PrefersAgentMode(MonitorEngine engine)
+    {
+        var sessions = engine.Demo ? DemoData.AgentSessions : engine.DisplayLink?.AgentList ?? [];
+        return PrefersAgentMode(engine.TotalRunning, sessions.Select(s => s.State));
+    }
+
     public static IslandMode Mode(bool hovering, MonitorEngine engine, CollapsedStyle style)
     {
         if (hovering) return IslandMode.Expanded;
         if (engine.CurrentEvent != null) return IslandMode.Toast;
-        return WingsVisible(engine, style) ? IslandMode.Collapsed : IslandMode.Hidden;
+        bool visible = PrefersAgentMode(engine) ? style != CollapsedStyle.Never : WingsVisible(engine, style);
+        return visible ? IslandMode.Collapsed : IslandMode.Hidden;
     }
 
     public sealed record ShapeSpec(double Width, double Height, double TopRadius, double BottomRadius, bool Scrolls = false);

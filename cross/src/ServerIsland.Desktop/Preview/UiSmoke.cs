@@ -46,6 +46,32 @@ public static class UiSmoke
                 if (!store.Settings.StarredJobs.Any()) Errors.Add("4b-all-jobs-starred: star was not saved");
                 return island;
             }),
+            (0.2, "4c-agent-expanded", () => island.State.ToggleAgentMode(), () =>
+            {
+                if (island.State.Page.Kind != PageKind.List ||
+                    !island.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "AgentIsland"))
+                    Errors.Add("AgentIsland did not replace the server page");
+                return island;
+            }),
+            (0.2, "4d-agent-collapsed", () => island.SetHovering(false), () =>
+            {
+                if (IslandLayout.PrefersAgentMode(1, [AgentState.Working, AgentState.Attention])
+                    || !IslandLayout.PrefersAgentMode(0, [AgentState.Working])
+                    || !IslandLayout.PrefersAgentMode(0, [AgentState.Attention])
+                    || IslandLayout.PrefersAgentMode(0, [AgentState.Done, AgentState.Error]))
+                    Errors.Add("AgentIsland priority does not match server and agent activity");
+                return island;
+            }),
+            (0.2, "4e-server-reopened", () =>
+            {
+                island.State.Pinned = true;
+                island.SetHovering(true);
+            }, () =>
+            {
+                if (!island.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "ServerIsland"))
+                    Errors.Add("ServerIsland did not reopen while server jobs were running");
+                return island;
+            }),
             (0.2, "5-toast", () =>
             {
                 island.State.Pinned = false;

@@ -1262,6 +1262,23 @@ public sealed partial class MonitorEngine
         }
     }
 
+    /// 根据当前 Agent 会话状态决定 Agent 模式下 Tako 的心情。
+    public PetMood AgentPetMood
+    {
+        get
+        {
+            if (Demo) return PetMood.Working;
+            var list = DisplayLink?.AgentList;
+            if (list == null || list.Count == 0) return PetMood.Idle;
+            if (list.Any(x => x.State == AgentState.Attention)) return PetMood.Worried;
+            if (list.Any(x => x.State == AgentState.Working)) return PetMood.Working;
+            if (list.Any(x => x.State == AgentState.Error)) return PetMood.Sad;
+            if (list.FirstOrDefault() is { State: AgentState.Done } first && (DateTime.UtcNow - first.ChangedAt).TotalSeconds < 60)
+                return PetMood.Happy;
+            return PetMood.Idle;
+        }
+    }
+
     // MARK: - 诊断
 
     /// 设置页的"测试连接"：返回原始输出，方便核对命令是否符合预期。

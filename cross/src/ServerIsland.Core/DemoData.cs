@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using static ServerIsland.Core.Lang;
 
 namespace ServerIsland.Core;
@@ -66,6 +67,70 @@ public static class DemoData
     public static bool IsDemoHost(HostConfig h) => Aliases.Contains(h.Alias);
 
     /// 演示用的工作目录前缀。
+    public static IReadOnlyList<AgentSession> AgentSessions =>
+    [
+        new("codex", "build", Home + "/ServerIsland", L("验证刘海布局", "Verify island layout"), AgentState.Working, "", DateTime.UtcNow)
+        {
+            Plan = new AgentPlan([
+                new(L("构建应用", "Build app"), "completed"),
+                new(L("渲染中英文预览", "Render Chinese and English previews"), "in_progress"),
+                new(L("检查收起状态", "Check collapsed state"), "pending"),
+            ]),
+        },
+        new("claude", "phonon", Home + "/LiCoO2", L("验证声子谱", "Validate phonon spectrum"), AgentState.Attention,
+            L("等待确认运行结构优化脚本", "Approve running the relaxation script"), DateTime.UtcNow.AddMinutes(-3)),
+        new("opencode", "nep", Home + "/nep-training", L("训练 NEP 势函数", "Train NEP potential"), AgentState.Done,
+            L("已保存训练结果", "Training results saved"), DateTime.UtcNow.AddMinutes(-12)),
+    ];
+
+    public static JsonObject AgentUsage { get; } = (JsonObject)JsonNode.Parse("""
+        {
+          "today": { "tokens": 8400000, "calls": 136, "cost": 4.72, "cache": 788 },
+          "week": { "tokens": 37600000 },
+          "days": [2300000, 5100000, 4400000, 7900000, 6000000, 3500000, 8400000],
+          "dashboard": {
+            "mix": [1500000, 400000, 6300000, 200000],
+            "tps": 94,
+            "models": [
+              { "model": "gpt-5.4", "tokens": 5300000, "calls": 77 },
+              { "model": "claude-sonnet-4-6", "tokens": 2600000, "calls": 43 },
+              { "model": "gemini-3-flash", "tokens": 420000, "calls": 13 },
+              { "model": "o4-mini", "tokens": 80000, "calls": 3 }
+            ]
+          },
+          "tools": [
+            {
+              "app": "codex",
+              "today": { "calls": 77, "tokens": 5300000, "cost": 2.85, "cache": 812, "tps": 102, "mix": [850000, 250000, 4100000, 100000] },
+              "week": { "tokens": 22400000 },
+              "days": [1200000, 3100000, 2600000, 4500000, 3600000, 2100000, 5300000],
+              "models": [
+                { "model": "gpt-5.4", "tokens": 5220000, "calls": 74 },
+                { "model": "o4-mini", "tokens": 80000, "calls": 3 }
+              ]
+            },
+            {
+              "app": "claude",
+              "today": { "calls": 43, "tokens": 2600000, "cost": 1.62, "cache": 764, "tps": 84, "mix": [520000, 120000, 1860000, 100000] },
+              "week": { "tokens": 12100000 },
+              "days": [900000, 1600000, 1400000, 2800000, 1800000, 1000000, 2600000],
+              "models": [
+                { "model": "claude-sonnet-4-6", "tokens": 2600000, "calls": 43 }
+              ]
+            },
+            {
+              "app": "opencode",
+              "today": { "calls": 16, "tokens": 500000, "cost": 0.25, "cache": 680, "tps": 91, "mix": [130000, 30000, 340000, 0] },
+              "week": { "tokens": 3100000 },
+              "days": [200000, 400000, 400000, 600000, 600000, 400000, 500000],
+              "models": [
+                { "model": "gemini-3-flash", "tokens": 500000, "calls": 16 }
+              ]
+            }
+          ]
+        }
+        """)!;
+
     public const string Home = "/home/demo/projects";
 
     public static HostSnapshot Snapshot(HostConfig host, int tick)

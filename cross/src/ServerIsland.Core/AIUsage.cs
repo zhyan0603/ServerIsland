@@ -56,7 +56,9 @@ public static class AIUsage
     }
 
     /// 读一次，返回发给副屏的 `ai` 消息。没有数据库或读失败时返回 null。
-    public static JsonObject? Snapshot(DateTime? nowArg = null)
+    const string Streamed = "l.latency_ms > l.first_token_ms AND l.first_token_ms > 0 AND l.output_tokens > 0";
+
+    public static JsonObject? Snapshot(DateTime? nowArg = null, bool dashboard = false)
     {
         if (!Available) return null;
         var now = nowArg ?? DateTime.Now;
@@ -67,10 +69,14 @@ public static class AIUsage
                 DataSource = DatabasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 2,
             }.ToString());
             db.Open();
+            // CC Switch 写入新请求时，模型表和总数仍需来自同一批记录。
+            using var transaction = dashboard ? db.BeginTransaction(deferred: true) : null;
+            var visibility = VisibleApps();
+            var visibilityKey = string.Join(",", visibility.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value}"));
             // 三分钟问一次，但大多数时候没有新请求：记录数、最新一行和日期都没变就直接用上次的结果。
-            var fingerprint = string.Join("|", Rows(db, "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM proxy_request_logs").FirstOrDefault() ?? []) + "|" + now.Date.Ticks;
+            var fingerprint = string.Join("|", Rows(db, "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM proxy_request_logs").FirstOrDefault() ?? []) + "|" + now.Date.Ticks + "|" + visibilityKey;
             lock (CacheLock)
-                if (_cache is { } c && c.Key == fingerprint && now - c.At < TimeSpan.FromMinutes(10)) return (JsonObject)c.Msg.DeepClone();
+                if (Cache.TryGetValue(dashboard, out var c) && c.Key == fingerprint && now - c.At < TimeSpan.FromMinutes(10)) return (JsonObject)c.Msg.DeepClone();
             var todayStart = new DateTimeOffset(now.Date).ToUnixTimeSeconds();
             var weekStart = todayStart - 6 * 86400;
             var monthStart = todayStart - 29 * 86400;
@@ -145,8 +151,30 @@ public static class AIUsage
                 };
             }
             if (top != null) msg["top"] = new JsonObject { ["model"] = Clip(top[0]), ["calls"] = (int)Num(top[1]) };
-            msg["tools"] = Tools(db, todayStart, weekStart, end, filter);
-            lock (CacheLock) _cache = (fingerprint, now, (JsonObject)msg.DeepClone());
+            msg["tools"] = Tools(db, todayStart, weekStart, end, filter, visibility, dashboard);
+            if (dashboard)
+            {
+                // 模型表和速度统计只给 AgentIsland 用，副屏消息保持原格式。
+                var models = Rows(db, $"""
+                    SELECT CASE WHEN LOWER(TRIM(l.model)) = 'unknown' THEN '' ELSE COALESCE(TRIM(l.model), '') END,
+                      COUNT(*), COALESCE(SUM({real}), 0),
+                      COALESCE(SUM(CASE WHEN {Streamed} THEN l.output_tokens END), 0),
+                      COALESCE(SUM(CASE WHEN {Streamed} THEN l.latency_ms - l.first_token_ms END), 0)
+                    FROM proxy_request_logs l WHERE l.created_at >= {todayStart} AND l.created_at <= {end} AND {filter}
+                    GROUP BY 1 ORDER BY 3 DESC, 1
+                    """);
+                var duration = models.Sum(row => Num(row[4]));
+                msg["dashboard"] = new JsonObject
+                {
+                    ["mix"] = new JsonArray((long)today[4], (long)today[5], (long)today[6], (long)today[7]),
+                    ["models"] = new JsonArray(models.Select(row => (JsonNode)new JsonObject
+                    {
+                        ["model"] = row[0], ["calls"] = (int)Num(row[1]), ["tokens"] = (long)Num(row[2]),
+                    }).ToArray()),
+                    ["tps"] = duration > 0 ? (int)Math.Round(models.Sum(row => Num(row[3])) * 1000 / duration) : 0,
+                };
+            }
+            lock (CacheLock) Cache[dashboard] = (fingerprint, now, (JsonObject)msg.DeepClone());
             return msg;
         }
         catch (Exception e)
@@ -156,17 +184,33 @@ public static class AIUsage
         }
     }
 
-    /// 副屏 AI 页点进去看的各工具详情（Claude 桌面版算进 Claude）：今天、最近 7 天、每天的 token、缓存命中（‰）、常用模型。
-    /// 按 7 天用量从多到少，最多 4 个。
-    static JsonArray Tools(SqliteConnection db, long todayStart, long weekStart, long end, string filter)
+    static Dictionary<string, bool> VisibleApps()
     {
-        const string tool = "(CASE WHEN l.app_type = 'claude-desktop' THEN 'claude' ELSE l.app_type END)";
-        // 最后三列是速度：平均首字时间（毫秒），以及有首字时间的请求的输出 token 和生成用时（总耗时减首字时间）。
-        const string streamed = "l.latency_ms > l.first_token_ms AND l.first_token_ms > 0 AND l.output_tokens > 0";
+        var apps = new Dictionary<string, bool>();
+        try
+        {
+            var path = Path.Combine(Path.GetDirectoryName(DatabasePath)!, "settings.json");
+            if (JsonNode.Parse(File.ReadAllText(path)) is JsonObject settings && settings["visibleApps"] is JsonObject visible)
+                foreach (var (name, node) in visible)
+                    if (node is JsonValue value && value.TryGetValue<bool>(out var enabled)) apps[name] = enabled;
+        }
+        catch { }
+        if (apps.Remove("claudeDesktop", out var desktop)) apps.TryAdd("claude-desktop", desktop);
+        if (apps.Remove("claude_desktop", out var desktopSnake)) apps.TryAdd("claude-desktop", desktopSnake);
+        return apps;
+    }
+
+    /// 先显示有用量的工具，再列出 CC Switch 中已开启但近 7 天没有记录的工具。
+    static JsonArray Tools(SqliteConnection db, long todayStart, long weekStart, long end, string filter,
+                           Dictionary<string, bool> visibility, bool dashboard)
+    {
+        var tool = visibility.Count == 0 ? "(CASE WHEN l.app_type = 'claude-desktop' THEN 'claude' ELSE l.app_type END)" : "l.app_type";
+        // 最后四列：平均首字时间（毫秒），有首字时间的输出 token 和生成用时，以及输出 token 总数（用于构成 mix）。
         var sums = $"COUNT(*), COALESCE(SUM({RealTotal}), 0), COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0), "
                    + $"COALESCE(SUM({FreshInput}), 0), COALESCE(SUM(l.cache_read_tokens), 0), COALESCE(SUM(l.cache_creation_tokens), 0), "
                    + "COALESCE(AVG(CASE WHEN l.first_token_ms > 0 THEN l.first_token_ms END), 0), "
-                   + $"COALESCE(SUM(CASE WHEN {streamed} THEN l.output_tokens END), 0), COALESCE(SUM(CASE WHEN {streamed} THEN l.latency_ms - l.first_token_ms END), 0)";
+                   + $"COALESCE(SUM(CASE WHEN {Streamed} THEN l.output_tokens END), 0), COALESCE(SUM(CASE WHEN {Streamed} THEN l.latency_ms - l.first_token_ms END), 0), "
+                   + "COALESCE(SUM(l.output_tokens), 0)";
         Dictionary<string, double[]> ByTool(long start) =>
             Rows(db, $"SELECT {tool}, {sums} FROM proxy_request_logs l WHERE l.created_at >= {start} AND l.created_at <= {end} AND {filter} GROUP BY 1")
                 .ToDictionary(r => r[0], r => r.Skip(1).Select(Num).ToArray());
@@ -181,23 +225,41 @@ public static class AIUsage
             arr[d] = (long)Num(r[2]);
         }
         var list = new JsonArray();
-        foreach (var (name, w) in week.OrderByDescending(kv => kv.Value[1]).Take(4))
+        var active = week.Where(kv => visibility.GetValueOrDefault(kv.Key, true))
+            .OrderByDescending(kv => kv.Value[1]).ThenBy(kv => kv.Key, StringComparer.Ordinal);
+        foreach (var (name, w) in active)
         {
-            var t = today.GetValueOrDefault(name) ?? new double[9];
+            var t = today.GetValueOrDefault(name) ?? new double[10];
             var cacheable = t[3] + t[4] + t[5];
+            var todayObj = new JsonObject
+            {
+                ["calls"] = (int)t[0], ["tokens"] = (long)t[1], ["cost"] = Math.Round(t[2] * 100) / 100,
+                ["cache"] = cacheable > 0 ? (int)Math.Round(t[4] * 1000 / cacheable) : -1,
+                ["ttft"] = (int)t[6], ["tps"] = t[8] > 0 ? (int)Math.Round(t[7] * 1000 / t[8]) : 0,
+            };
+            if (dashboard)
+                todayObj["mix"] = new JsonArray((long)t[3], (long)t[9], (long)t[4], (long)t[5]);
             var o = new JsonObject
             {
                 ["app"] = name,
-                ["today"] = new JsonObject
-                {
-                    ["calls"] = (int)t[0], ["tokens"] = (long)t[1], ["cost"] = Math.Round(t[2] * 100) / 100,
-                    ["cache"] = cacheable > 0 ? (int)Math.Round(t[4] * 1000 / cacheable) : -1,
-                    ["ttft"] = (int)t[6], ["tps"] = t[8] > 0 ? (int)Math.Round(t[7] * 1000 / t[8]) : 0,
-                },
+                ["today"] = todayObj,
                 ["week"] = new JsonObject { ["tokens"] = (long)w[1], ["cost"] = Math.Round(w[2] * 100) / 100 },
                 ["days"] = new JsonArray((days.GetValueOrDefault(name) ?? new long[7]).Select(x => (JsonNode)x).ToArray()),
             };
             var q = name.Replace("'", "''");
+            if (dashboard)
+            {
+                var toolModels = Rows(db, $"""
+                    SELECT CASE WHEN LOWER(TRIM(l.model)) = 'unknown' THEN '' ELSE COALESCE(TRIM(l.model), '') END,
+                      COUNT(*), COALESCE(SUM({RealTotal}), 0)
+                    FROM proxy_request_logs l WHERE {tool} = '{q}' AND l.created_at >= {todayStart} AND l.created_at <= {end} AND {filter}
+                    GROUP BY 1 ORDER BY 3 DESC, 1
+                    """);
+                o["models"] = new JsonArray(toolModels.Select(row => (JsonNode)new JsonObject
+                {
+                    ["model"] = row[0], ["calls"] = (int)Num(row[1]), ["tokens"] = (long)Num(row[2]),
+                }).ToArray());
+            }
             if (Rows(db, $"SELECT l.model, COUNT(*) FROM proxy_request_logs l WHERE {tool} = '{q}' AND l.created_at >= {weekStart} AND l.created_at <= {end} AND l.model <> '' AND {filter} GROUP BY l.model ORDER BY 2 DESC, 1 LIMIT 1").FirstOrDefault() is { } m)
                 o["model"] = m[0].Length > 30 ? m[0][..29] + "…" : m[0];
             // Claude 的 5 小时窗口（估算）：最近 10 小时的调用按时间排好，套用窗口规则。
@@ -210,6 +272,8 @@ public static class AIUsage
             }
             list.Add(o);
         }
+        foreach (var (name, enabled) in visibility.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+            if (enabled && !week.ContainsKey(name)) list.Add(new JsonObject { ["app"] = name });
         return list;
     }
 
@@ -235,7 +299,7 @@ public static class AIUsage
 
     // 上一次的结果（指纹、时间、消息）；快照在后台线程里取，所以加锁。超过 10 分钟也重新算（"多久之前"会变）。
     static readonly object CacheLock = new();
-    static (string Key, DateTime At, JsonObject Msg)? _cache;
+    static readonly Dictionary<bool, (string Key, DateTime At, JsonObject Msg)> Cache = [];
 
     static double Num(string s) => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
 

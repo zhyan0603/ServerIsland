@@ -269,6 +269,8 @@ final class IslandController {
         collapseWork?.cancel(); collapseWork = nil
         expandWork?.cancel(); expandWork = nil
         guard vm.hovering != on else { return }
+        // 展开时采用当前的默认页，展开后由用户决定何时切换。
+        if on { vm.isAgentMode = IslandLayout.prefersAgentMode(engine: engine) }
         vm.hovering = on
         if !on { vm.page = .list; vm.pinned = false; vm.showIdle = false }
         panel?.ignoresMouseEvents = !on || (vm.floating && !shapeRect(for: .expanded).contains(NSEvent.mouseLocation))

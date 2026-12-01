@@ -444,7 +444,7 @@ public sealed class PhonePush
 
     public static Item AgentItem(AgentSession s, bool detailed)
     {
-        var name = s.Tool switch { "claude" => "Claude Code", "codex" => "Codex", "opencode" => "OpenCode", _ => s.Tool };
+        var name = s.Tool switch { "claude" => "Claude Code", "codex" => "Codex", "opencode" => "OpenCode", "antigravity" => "Antigravity", "dsh" => "DeepSeek Harness", "kimi" => "Kimi Code", "workbuddy" => "WorkBuddy", _ => s.Tool };
         var (head, detail) = s.State switch
         {
             AgentState.Attention => ("🙋 " + L($"{name} 需要你确认", $"{name} needs you"), s.Message),

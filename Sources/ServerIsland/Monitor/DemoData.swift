@@ -166,3 +166,83 @@ enum DemoData {
         return s
     }
 }
+
+extension DemoData {
+    static var agentSessions: [AgentSession] {
+        let now = Date()
+        var working = AgentSession(tool: "codex", id: "build", cwd: home + "/ServerIsland",
+                                   title: L("验证刘海布局", "Verify island layout"), state: .working,
+                                   message: "", changedAt: now)
+        working.plan.items = [
+            .init(text: L("构建应用", "Build app"), status: "completed"),
+            .init(text: L("渲染中英文预览", "Render Chinese and English previews"), status: "in_progress"),
+            .init(text: L("检查收起状态", "Check collapsed state"), status: "pending"),
+        ]
+        return [
+            working,
+            AgentSession(tool: "claude", id: "phonon", cwd: home + "/LiCoO2",
+                         title: L("验证声子谱", "Validate phonon spectrum"), state: .attention,
+                         message: L("等待确认运行结构优化脚本", "Approve running the relaxation script"),
+                         changedAt: now.addingTimeInterval(-180)),
+            AgentSession(tool: "opencode", id: "nep", cwd: home + "/nep-training",
+                         title: L("训练 NEP 势函数", "Train NEP potential"), state: .done,
+                         message: L("已保存训练结果", "Training results saved"),
+                         changedAt: now.addingTimeInterval(-720)),
+        ]
+    }
+
+    static let agentUsage: [String: Any] = [
+        "today": ["tokens": Int64(8_400_000), "calls": 136, "cost": 4.72, "cache": 788],
+        "week": ["tokens": Int64(37_600_000)],
+        "days": [2_300_000, 5_100_000, 4_400_000, 7_900_000, 6_000_000, 3_500_000, 8_400_000] as [Int64],
+        "dashboard": [
+            "mix": [1_500_000, 400_000, 6_300_000, 200_000] as [Int64],
+            "tps": 94,
+            "models": [
+                ["model": "gpt-5.4", "tokens": Int64(5_300_000), "calls": 77],
+                ["model": "claude-sonnet-4-6", "tokens": Int64(2_600_000), "calls": 43],
+                ["model": "gemini-3-flash", "tokens": Int64(420_000), "calls": 13],
+                ["model": "o4-mini", "tokens": Int64(80_000), "calls": 3],
+            ],
+        ],
+        "tools": [
+            [
+                "app": "codex",
+                "today": [
+                    "calls": 77, "tokens": Int64(5_300_000), "cost": 2.85, "cache": 812, "tps": 102,
+                    "mix": [850_000, 250_000, 4_100_000, 100_000] as [Int64],
+                ],
+                "week": ["tokens": Int64(22_400_000)],
+                "days": [1_200_000, 3_100_000, 2_600_000, 4_500_000, 3_600_000, 2_100_000, 5_300_000] as [Int64],
+                "models": [
+                    ["model": "gpt-5.4", "tokens": Int64(5_220_000), "calls": 74],
+                    ["model": "o4-mini", "tokens": Int64(80_000), "calls": 3],
+                ],
+            ],
+            [
+                "app": "claude",
+                "today": [
+                    "calls": 43, "tokens": Int64(2_600_000), "cost": 1.62, "cache": 764, "tps": 84,
+                    "mix": [520_000, 120_000, 1_860_000, 100_000] as [Int64],
+                ],
+                "week": ["tokens": Int64(12_100_000)],
+                "days": [900_000, 1_600_000, 1_400_000, 2_800_000, 1_800_000, 1_000_000, 2_600_000] as [Int64],
+                "models": [
+                    ["model": "claude-sonnet-4-6", "tokens": Int64(2_600_000), "calls": 43],
+                ],
+            ],
+            [
+                "app": "opencode",
+                "today": [
+                    "calls": 16, "tokens": Int64(500_000), "cost": 0.25, "cache": 680, "tps": 91,
+                    "mix": [130_000, 30_000, 340_000, 0] as [Int64],
+                ],
+                "week": ["tokens": Int64(3_100_000)],
+                "days": [200_000, 400_000, 400_000, 600_000, 600_000, 400_000, 500_000] as [Int64],
+                "models": [
+                    ["model": "gemini-3-flash", "tokens": Int64(500_000), "calls": 16],
+                ],
+            ],
+        ],
+    ]
+}

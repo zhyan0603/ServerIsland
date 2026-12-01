@@ -288,6 +288,7 @@ public sealed class AppSettings
     public string Currency { get; set; } = "¥";
     /// 手机推送（企业微信群机器人）。key 只存凭据库，不在这里。
     public PhonePushSettings PhonePush { get; set; } = new();
+    public bool AgentDesktopAlerts { get; set; }
 
     // —— 只有 Windows / Linux 版用到的设置 ——
     public DisplayMode DisplayMode { get; set; } = DisplayMode.Island;

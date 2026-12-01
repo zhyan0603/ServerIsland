@@ -188,6 +188,7 @@ struct IslandEvent: Identifiable, Equatable {
     var subtitle: String
     var hostName: String
     var date = Date()
+    var isAgent = false
     /// 手机推送用的详细信息（刘海和系统通知不用）。
     var push: PushInfo?
 

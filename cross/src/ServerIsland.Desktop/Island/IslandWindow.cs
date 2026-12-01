@@ -61,6 +61,7 @@ public sealed class IslandWindow : Window
             UpdateActivation();
             RequestRebuild();
         };
+        State.ModeChanged += RequestRebuild;
         State.Unpinned = () => CheckPointer();
 
         _surface.AnimationFinished += UpdateInputRegion;
@@ -70,7 +71,9 @@ public sealed class IslandWindow : Window
 
         _liveTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) =>
         {
-            if (_mode == IslandMode.Expanded) _live?.Tick();
+            if (_mode != IslandMode.Expanded) return;
+            _live?.Tick();
+            if (State.IsAgentMode) _views.RefreshAgentUsage();
         });
         _liveTimer.Start();
         // 保险：菜单关闭后鼠标可能已经不在窗口上，收不到 PointerExited；展开期间每 0.25 秒用系统光标位置核对一次。
@@ -359,7 +362,11 @@ public sealed class IslandWindow : Window
             State.Pinned = false;
             State.ShowIdle = false;
         }
-        else _engine.DismissEvent();
+        else
+        {
+            State.SelectAgentMode(IslandLayout.PrefersAgentMode(_engine));
+            _engine.DismissEvent();
+        }
         Rebuild();
     }
 

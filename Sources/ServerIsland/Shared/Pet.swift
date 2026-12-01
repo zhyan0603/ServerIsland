@@ -11,9 +11,17 @@ enum PetMood: Hashable {
     case worried
 }
 
+/// Agent 模式下，Tako 侧身坐在笔记本前。
+enum PetRole: Hashable {
+    case server
+    case agent
+}
+
 enum PetSprite {
     static let width = 16
     static let height = 14
+    static let agentWidth = 20
+    static let agentHeight = 16
 
     /// 头部（不含五官）
     static let head: [String] = [
@@ -51,8 +59,52 @@ enum PetSprite {
         "................",
     ]
 
-    /// 返回 14 行字符网格。
-    static func frame(mood: PetMood, tick: Int) -> [[Character]] {
+    private static let agent = [
+        "....................",
+        "....BBBBB...........",
+        "..BBHBBBBBB.........",
+        ".BBHBBBBBBBB........",
+        ".BHBBBBBBBBBB.......",
+        "BBBBBBBBBBBBB.......",
+        "BBBBBBBBBWEBB.......",
+        "BBBBBBBBBEEBB..UUUUU",
+        "BBBBBBBBBBCBB.UIDDUI",
+        ".BBBBBBBBBBE..UIDDII",
+        ".SBBBBBBBBB...UILDII",
+        ".BBSBBSBB.BB.UIIDII.",
+        "BB.BB..BB..BBBUUUUU.",
+        "B..B....BB..BIUDUII.",
+        "............UUUUUUU.",
+        "....................",
+    ]
+
+    /// 每次只动触手和光标，电脑留在原位。
+    private static func agentFrame(mood: PetMood, tick: Int) -> [[Character]] {
+        var grid = agent.map { Array($0) }
+        switch mood {
+        case .working where tick % 2 != 0:
+            grid[11][12] = "B"
+            grid[12][13] = "U"
+            grid[12][14] = "B"
+            grid[10][15] = "U"
+        case .idle where tick % 14 == 0, .waiting:
+            grid[6][9] = "B"
+            grid[6][10] = "B"
+        case .happy:
+            grid[6][9] = "B"
+            grid[7][9] = "B"
+            grid[7][11] = "E"
+        case .sad, .worried:
+            grid[4][13] = "R"
+            grid[5][14] = "R"
+        default: break
+        }
+        return grid
+    }
+
+    /// 按角色返回字符网格。
+    static func frame(mood: PetMood, tick: Int, role: PetRole = .server) -> [[Character]] {
+        if role == .agent { return agentFrame(mood: mood, tick: tick) }
         var legs = legsA
         switch mood {
         case .working: legs = tick % 2 == 0 ? legsA : legsB
@@ -109,6 +161,10 @@ enum PetSprite {
         case "W": return .white
         case "C": return Color(red: 1.00, green: 0.56, blue: 0.67)
         case "R": return Color(red: 0.49, green: 0.78, blue: 1.00)
+        case "U": return Color(red: 0.60, green: 0.73, blue: 1.00)
+        case "I": return Color(red: 0.32, green: 0.48, blue: 0.78)
+        case "D": return Color(red: 0.16, green: 0.19, blue: 0.28)
+        case "L": return Color(red: 0.51, green: 0.84, blue: 1.00)
         default: return nil
         }
     }
@@ -117,6 +173,7 @@ enum PetSprite {
 /// 像素宠物视图。`animated` 为 false 时渲染静态帧（预览、图标用）。
 struct PetView: View {
     var mood: PetMood
+    var role: PetRole = .server
     var size: CGFloat = 20
     var animated = true
 
@@ -142,9 +199,13 @@ struct PetView: View {
     }
 
     private func sprite(tick: Int) -> some View {
-        let px = size / CGFloat(PetSprite.height)
-        let grid = PetSprite.frame(mood: mood, tick: tick)
+        let width = role == .agent ? PetSprite.agentWidth : PetSprite.width
+        let height = role == .agent ? PetSprite.agentHeight : PetSprite.height
+        let px = size / CGFloat(height)
+        let overlap: CGFloat = role == .agent ? 0.12 : 0.5
+        let grid = PetSprite.frame(mood: mood, tick: tick, role: role)
         let bob: CGFloat = {
+            guard role == .server else { return 0 }
             switch mood {
             case .working: return tick % 2 == 0 ? 0 : -px
             case .happy: return tick % 2 == 0 ? -px * 2 : 0
@@ -156,12 +217,12 @@ struct PetView: View {
             for (r, row) in grid.enumerated() {
                 for (c, ch) in row.enumerated() {
                     guard let color = PetSprite.color(ch, mood: mood) else { continue }
-                    let rect = CGRect(x: CGFloat(c) * px, y: CGFloat(r) * px + bob + px * 2, width: px + 0.5, height: px + 0.5)
+                    let rect = CGRect(x: CGFloat(c) * px, y: CGFloat(r) * px + bob + px * 2, width: px + overlap, height: px + overlap)
                     ctx.fill(Path(rect), with: .color(color))
                 }
             }
         }
-        .frame(width: px * CGFloat(PetSprite.width), height: size + px * 2)
+        .frame(width: px * CGFloat(width), height: size + px * 2)
         .overlay(alignment: .topTrailing) {
             if mood == .waiting {
                 Text(tick % 2 == 0 ? "z" : "Z")
@@ -188,6 +249,19 @@ extension MonitorEngine {
         if hasProblem { return .worried }
         if totalRunning > 0 { return .working }
         if totalPending > 0 { return .waiting }
+        return .idle
+    }
+
+    /// 根据当前 Agent 会话状态决定 Agent 模式下 Tako 的心情。
+    var agentPetMood: PetMood {
+        if demo { return .working }
+        guard let list = displayLink?.agents.list, !list.isEmpty else { return .idle }
+        if list.contains(where: { $0.state == .attention }) { return .worried }
+        if list.contains(where: { $0.state == .working }) { return .working }
+        if list.contains(where: { $0.state == .error }) { return .sad }
+        if let first = list.first, first.state == .done, Date().timeIntervalSince(first.changedAt) < 60 {
+            return .happy
+        }
         return .idle
     }
 }

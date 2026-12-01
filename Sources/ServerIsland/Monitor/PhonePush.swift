@@ -413,6 +413,10 @@ final class PhonePush: ObservableObject {
         case "claude": name = "Claude Code"
         case "codex": name = "Codex"
         case "opencode": name = "OpenCode"
+        case "antigravity": name = "Antigravity"
+        case "dsh": name = "DeepSeek Harness"
+        case "kimi": name = "Kimi Code"
+        case "workbuddy": name = "WorkBuddy"
         default: name = s.tool
         }
         let head: String, detail: String

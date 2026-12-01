@@ -42,6 +42,7 @@ final class DisplayLink: ObservableObject {
     private var slowTimer: Timer?
     /// AI 编程工具的会话（Claude Code / Codex / OpenCode）。
     let agents = AgentMonitor()
+    private var agentPageVisible = false
     /// 日程、截止日期、天气。
     let extras = DisplayExtras()
     private var extrasTick = 0
@@ -123,28 +124,48 @@ final class DisplayLink: ObservableObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.sendScreenState() } }
             }
             .store(in: &cancellables)
-        agents.onChange = { [weak self] in self?.sendAgents() }
+        agents.onChange = { [weak self] in
+            guard let self else { return }
+            if self.agentIslandActive { self.engine.objectWillChange.send() }
+            self.sendAgents()
+        }
         agents.onAlert = { [weak self] s in
             self?.sendAgentAlert(s)
             self?.engine.phonePush.agent(s)
         }
-        // 手机推送要 Agent 提醒时，副屏没连着也要读会话。
-        store.$settings.map(\.phonePush.wantsAgents).removeDuplicates()
+        store.$settings.map { $0.phonePush.wantsAgents || $0.agentDesktopAlerts }.removeDuplicates()
             .sink { [weak self] _ in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.updateAgentMonitor() } }
             }
             .store(in: &cancellables)
         scan()
+        updateAgentMonitor()
     }
 
-    /// Agent 状态给副屏和手机推送用：两边都不需要时不读。
+    private var agentIslandActive = false
+
+    func setAgentIslandActive(_ active: Bool) {
+        agentIslandActive = active
+        updateAgentMonitor()
+    }
+
+    func setAgentPageVisible(_ visible: Bool) {
+        agentPageVisible = visible
+        updateAgentMonitor()
+    }
+
     private func updateAgentMonitor() {
-        if linked || store.settings.phonePush.wantsAgents { agents.start() } else { agents.stop() }
+        guard !engine.demo else { return }
+        if linked || agentPageVisible || agentIslandActive || store.settings.agentDesktopAlerts || store.settings.phonePush.wantsAgents {
+            agents.start()
+        } else {
+            agents.stop()
+        }
     }
 
     /// 由 MonitorEngine.emit 调用（静音的服务器在那之前就被过滤掉了）。
     func send(event: IslandEvent) {
-        guard linked else { return }
+        guard linked, !event.isAgent else { return }
         let kind: String
         switch event.kind {
         case .finished: kind = "finished"
@@ -396,11 +417,15 @@ final class DisplayLink: ObservableObject {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
         case "opencode": return "OpenCode"
+        case "antigravity": return "Antigravity"
+        case "dsh": return "DeepSeek Harness"
+        case "kimi": return "Kimi Code"
+        case "workbuddy": return "WorkBuddy"
         default: return tool
         }
     }
 
-    private static func project(_ cwd: String) -> String {
+    static func project(_ cwd: String) -> String {
         cwd.isEmpty ? "" : (cwd as NSString).lastPathComponent
     }
 
@@ -417,8 +442,6 @@ final class DisplayLink: ObservableObject {
     }
 
     private func sendAgentAlert(_ s: AgentSession) {
-        guard linked else { return }
-        DebugLog.log("副屏 Agent：\(s.tool) \(s.state.rawValue)")
         let name = Self.toolName(s.tool)
         let proj = Self.project(s.cwd)
         let kind: String, title: String, detail: String
@@ -428,8 +451,17 @@ final class DisplayLink: ObservableObject {
         default: kind = "agent_done"; title = L("\(name) 回答完了", "\(name) is done"); detail = s.title
         }
         let sub = [proj, detail].filter { !$0.isEmpty }.joined(separator: " · ")
-        write(["t": "event", "kind": kind, "title": title, "sub": sub, "host": "", "tool": s.tool])
-        sendAgents()
+        if store.settings.agentDesktopAlerts {
+            let desktopKind: IslandEvent.Kind = s.state == .attention ? .warning : (s.state == .error ? .failed : .finished)
+            var event = IslandEvent(kind: desktopKind, title: title, subtitle: sub, hostName: "Agent")
+            event.isAgent = true
+            engine.emit(event)
+        }
+        if linked {
+            DebugLog.log("副屏 Agent：\(s.tool) \(s.state.rawValue)")
+            write(["t": "event", "kind": kind, "title": title, "sub": sub, "host": "", "tool": s.tool])
+            sendAgents()
+        }
     }
 
     /// 最近结束的任务（所有服务器合在一起，新的在前）。

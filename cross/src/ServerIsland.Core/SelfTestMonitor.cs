@@ -170,6 +170,68 @@ public static class SelfTestMonitor
             var kept = File.ReadAllText(hookFile);
             check(kept.Contains("keep-me") && kept.Contains("matcher") && !kept.Contains("--agent-event"), "Agent 钩子：同组的其他命令和匹配条件不删除");
 
+            var agHooks = Path.Combine(dir, "hooks.json");
+            const string agOriginal = """{"other":{"Stop":[{"command":"echo keep-me"}]}}""";
+            File.WriteAllText(agHooks, agOriginal);
+            check(AgentHooks.SetAntigravity(true, agHooks, "/Apps/SI") == null && AgentHooks.AntigravityCurrent(agHooks, "/Apps/SI"),
+                  "Antigravity：安装运行和结束钩子");
+            check(AgentHooks.SetAntigravity(false, agHooks) == null && JsonNode.DeepEquals(JsonNode.Parse(File.ReadAllText(agHooks)), JsonNode.Parse(agOriginal)),
+                  "Antigravity：卸载保留其他钩子");
+
+            var agEvents = Path.Combine(dir, "ag.jsonl");
+            var agReader = new AgentMonitor(agEvents, Path.Combine(dir, "empty"));
+            var agAlerts = new List<AgentState>();
+            agReader.OnAlert = s => agAlerts.Add(s.State);
+            void Ag(string hook, string input)
+            {
+                AgentEvents.Record("antigravity", input, hook, agEvents);
+                agReader.Poll();
+            }
+            const string agStart = """{"conversationId":"demo","workspacePaths":["/demo/project"],"lastUserInput":"Fix failing test"}""";
+            const string agDone = """{"conversationId":"demo","terminationReason":"NO_TOOL_CALL","fullyIdle":true}""";
+            Ag("PreInvocation", agStart);
+            Ag("Stop", """{"conversationId":"demo","terminationReason":"NO_TOOL_CALL","fullyIdle":false}""");
+            check(agReader.Sessions.GetValueOrDefault("antigravity|demo")?.State == AgentState.Working && agAlerts.Count == 0
+                  && agReader.Sessions.GetValueOrDefault("antigravity|demo")?.Title == "Fix failing test",
+                  "Antigravity：后台任务还在运行时不提醒");
+            Ag("PreToolUse", """{"conversationId":"demo","toolCall":{"name":"ask_question"}}""");
+            check(agReader.Sessions.GetValueOrDefault("antigravity|demo")?.State == AgentState.Attention && agAlerts.SequenceEqual([AgentState.Attention]),
+                  "Antigravity：ask_question 进入等待确认并提醒");
+            Ag("PreInvocation", agStart);
+            Ag("Stop", agDone);
+            Ag("Stop", agDone);
+            check(agReader.Sessions.GetValueOrDefault("antigravity|demo")?.State == AgentState.Done && agAlerts.SequenceEqual([AgentState.Attention, AgentState.Done]),
+                  "Antigravity：同一轮结束只提醒一次");
+            Ag("PreInvocation", agStart);
+            Ag("Stop", """{"conversationId":"demo","terminationReason":"ERROR","fullyIdle":true}""");
+            check(agReader.Sessions.GetValueOrDefault("antigravity|demo")?.State == AgentState.Error && agAlerts.SequenceEqual([AgentState.Attention, AgentState.Done, AgentState.Error]),
+                  "Antigravity：出错时提醒");
+
+            agAlerts.Clear();
+            foreach (var tool in new[] { "dsh", "kimi", "workbuddy" })
+            {
+                void Deliver(string ev, string id = "test")
+                {
+                    AgentEvents.Record(tool, $$"""{"session_id":"{{id}}","hook_event_name":"{{ev}}","prompt":"don't persist","cwd":"/demo"}""", path: agEvents);
+                    agReader.Poll();
+                }
+                var count = agAlerts.Count;
+                Deliver("UserPromptSubmit");
+                Deliver("Stop", "");
+                Deliver("Stop", "another");
+                var working = agReader.Sessions.GetValueOrDefault($"{tool}|test")?.State == AgentState.Working && agAlerts.Count == count;
+                Deliver("Stop");
+                Deliver("Stop");
+                check(working && agAlerts.Count == count + 1 && agAlerts[^1] == AgentState.Done,
+                      $"{tool}：只在同一条已开始的会话结束时提醒一次");
+            }
+            AgentEvents.Record("kimi", """{"session_id":"test","hook_event_name":"UserPromptSubmit"}""", path: agEvents);
+            AgentEvents.Record("kimi", """{"session_id":"test","hook_event_name":"Interrupt"}""", path: agEvents);
+            agReader.Poll();
+            check(agAlerts.Count == 3 && agReader.Sessions.GetValueOrDefault("kimi|test")?.State == AgentState.Done &&
+                  !File.ReadAllText(agEvents).Contains("don't persist"),
+                  "Agent：中断不报完成，钩子不记录提问正文");
+
             // 用临时会话重现中间消息、错轮次和内部辅助会话导致的完成误报。
             var monitor = new AgentMonitor();
             var alerts = 0;

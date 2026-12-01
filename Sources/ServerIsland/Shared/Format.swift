@@ -38,4 +38,10 @@ enum Format {
     static func percent(_ v: Double) -> String {
         "\(Int((v * 100).rounded()))%"
     }
+
+    static func tokens(_ count: Int64) -> String {
+        if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
+        if count >= 1_000 { return String(format: "%.0fk", Double(count) / 1_000) }
+        return "\(count)"
+    }
 }

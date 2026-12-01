@@ -42,6 +42,7 @@ public static class Icons
         Map["xmark"] = [S("M18 6 L6 18 M6 6 L18 18")];
         Map["minus"] = [S("M5 12 H19")];
         Map["plus"] = [S("M5 12 H19 M12 5 V19")];
+        Map["swap"] = [S("M4 8 H20 M16 4 L20 8 L16 12 M20 16 H4 M8 12 L4 16 L8 20")];
         Map["terminal"] = [S("M4 17 L10 11 L4 5 M12 19 H20")];
         Map["copy"] = [S("M9 9 H20 V20 H9 Z M5 15 H4 V4 H15 V5")];
         Map["search"] = [S("M17.5 10.5 A7 7 0 1 1 3.5 10.5 A7 7 0 1 1 17.5 10.5 Z M20.5 20.5 L15.5 15.5")];

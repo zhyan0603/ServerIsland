@@ -329,8 +329,10 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
         logStatus.VerticalAlignment = VerticalAlignment.Center;
         var logClear = k.Button(L("清除日志…", "Clear Log…"), async () =>
         {
+            var size = DebugLog.Size;
+            var label = size < 1_000 ? $"{size} B" : size < 1_000_000 ? $"{size / 1_000.0:0.#} KB" : $"{size / 1_000_000.0:0.##} MB";
             var ok = await PromptDialog.Confirm(L("清除全部诊断日志？", "Clear the whole diagnostic log?"),
-                L($"当前 {Format.Bytes(DebugLog.Size)}。不影响设置和任务历史。", $"Currently {Format.Bytes(DebugLog.Size)}. Settings and job history are kept."),
+                L($"当前 {label}。不影响设置和任务历史。", $"Currently {label}. Settings and job history are kept."),
                 L("清除", "Clear"), L("取消", "Cancel"));
             if (!ok) return;
             DebugLog.Clear();

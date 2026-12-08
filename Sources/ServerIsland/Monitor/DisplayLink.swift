@@ -39,6 +39,8 @@ final class DisplayLink: ObservableObject {
     private var heartbeat: Timer?
     private var aiTimer: Timer?
     private var aiReading = false
+    private var lastRemoteUsageSig = ""
+    private var lastRemoteAgentSig = ""
     private var slowTimer: Timer?
     /// AI 编程工具的会话（Claude Code / Codex / OpenCode）。
     let agents = AgentMonitor()
@@ -283,6 +285,8 @@ final class DisplayLink: ObservableObject {
             return
         }
         DebugLog.log("副屏：通过\(now == .usb ? "USB" : "蓝牙")连接（固件 \(firmware ?? "?")）")
+        lastRemoteUsageSig = ""
+        lastRemoteAgentSig = ""
         write(["t": "getsettings"])
         sendSnapshot()
         sendAIUsage()
@@ -399,17 +403,152 @@ final class DisplayLink: ObservableObject {
 
     // MARK: - 快照
 
-    /// AI 用量（CC Switch 的数据库）：装了 CC Switch 就自动发，不用设置。在后台线程里读，读完回主线程发。
+    /// AI 用量（合并本机 CC Switch / 直读日志与远端 AI Agent 采集）：装了本机代理或开启了远端 Agent 就发。在后台线程里统计，读完回主线程发。
     private func sendAIUsage() {
-        guard linked, !aiReading, AIUsage.available else { return }
+        let remotes = engine.remoteAgentHosts
+        guard linked, !aiReading, (AIUsage.available || !remotes.isEmpty) else { return }
         aiReading = true
-        Task.detached(priority: .utility) { [self] in
-            let msg = AIUsage.snapshot()
+        lastRemoteUsageSig = remoteUsageSignature()
+        Task.detached(priority: .utility) { [remotes] in
+            let local = AIUsage.snapshot(dashboard: true)
+            let prices = AIUsage.modelPrices()
+            let msg = Self.aiUsageMessage(local: local, remotes: remotes, prices: prices)
             await MainActor.run {
                 self.aiReading = false
                 if self.linked, let msg { self.write(msg) }
+                let nowSig = self.remoteUsageSignature()
+                if self.linked, nowSig != self.lastRemoteUsageSig { self.sendAIUsage() }
             }
         }
+    }
+
+    private func remoteUsageSignature() -> String {
+        engine.remoteAgentHosts.map { host in
+            var total: Int64 = 0
+            var calls = 0
+            for b in host.data.buckets {
+                calls += b.calls
+                total += b.inputTokens + b.outputTokens + b.cacheReadTokens + b.cacheWriteTokens
+            }
+            return "\(host.id.uuidString):\(host.data.buckets.count):\(calls):\(total)"
+        }.joined(separator: ";")
+    }
+
+    private func remoteAgentSignature() -> String {
+        engine.allAgentSessions.filter { !$0.hostName.isEmpty }.map { s in
+            "\(s.id)|\(s.state.rawValue)|\(s.title)|\(s.message)|\(s.plan.done)/\(s.plan.total)|\(Int(s.changedAt.timeIntervalSince1970))"
+        }.joined(separator: ";")
+    }
+
+    /// 组装发给 ESP32 副屏的 `ai` 消息：汇总本机 + 所有远端、附带 `sources`（按来源明细），去掉副屏不画的大模型列表，控制体积。
+    nonisolated static func aiUsageMessage(local: [String: Any]?,
+                                           remotes: [(id: UUID, name: String, data: RemoteAgentData)],
+                                           prices: [String: AIUsage.ModelPrice] = [:],
+                                           now: Date = Date(),
+                                           calendar: Calendar = .current) -> [String: Any]? {
+        let remoteSnaps = remotes.map { AIUsage.remoteSnapshot(from: $0.data.buckets, now: now, calendar: calendar, prices: prices) }
+        guard var msg = AIUsage.mergedSnapshot(local: local, remotes: remoteSnaps) else { return nil }
+
+        msg["dashboard"] = nil
+        if let tools = msg["tools"] as? [[String: Any]] {
+            msg["tools"] = tools.map { row -> [String: Any] in
+                var clean = row
+                clean["models"] = nil
+                if var t = clean["today"] as? [String: Any] { t["mix"] = nil; clean["today"] = t }
+                return clean
+            }
+        }
+
+        // 把远端最近 7 天的量加进 month（或远端-only 时兜底生成 month），避免“30 天”小于“最近 7 天”或全 0。
+        if !remoteSnaps.isEmpty {
+            var remCalls = 0
+            var remTokens: Int64 = 0
+            var remCost = 0.0
+            var remMix: [Int64] = [0, 0, 0, 0]
+            for r in remoteSnaps {
+                let rw = r["week"] as? [String: Any] ?? [:]
+                remCalls += rw["calls"] as? Int ?? 0
+                remTokens += rw["tokens"] as? Int64 ?? 0
+                remCost += rw["cost"] as? Double ?? 0
+                if let m = rw["mix"] as? [Int64], m.count == 4 {
+                    for i in 0..<4 { remMix[i] += m[i] }
+                }
+            }
+            var month = msg["month"] as? [String: Any] ?? [
+                "calls": 0, "tokens": (local?["week"] as? [String: Any])?["tokens"] as? Int64 ?? 0,
+                "in": Int64(0), "out": Int64(0), "cr": Int64(0), "cw": Int64(0),
+                "cost": (local?["week"] as? [String: Any])?["cost"] as? Double ?? 0.0,
+                "sessions": 0, "cache": 0,
+            ]
+            let newCalls = (month["calls"] as? Int ?? 0) + remCalls
+            let newTokens = max((month["tokens"] as? Int64 ?? 0) + remTokens,
+                                (msg["week"] as? [String: Any])?["tokens"] as? Int64 ?? 0)
+            let newIn = (month["in"] as? Int64 ?? 0) + remMix[0]
+            let newOut = (month["out"] as? Int64 ?? 0) + remMix[1]
+            let newCR = (month["cr"] as? Int64 ?? 0) + remMix[2]
+            let newCW = (month["cw"] as? Int64 ?? 0) + remMix[3]
+            let newCost = (month["cost"] as? Double ?? 0) + remCost
+            let cacheable = newIn + newCR + newCW
+            month["calls"] = newCalls
+            month["tokens"] = newTokens
+            month["in"] = newIn
+            month["out"] = newOut
+            month["cr"] = newCR
+            month["cw"] = newCW
+            month["cost"] = cents(newCost)
+            month["cache"] = cacheable > 0 ? Int((Double(newCR) * 1000 / Double(cacheable)).rounded()) : 0
+            msg["month"] = month
+            if local == nil { msg["monthScope"] = "7d" }
+        }
+
+        if !remotes.isEmpty {
+            var sources: [[String: Any]] = []
+            if let local {
+                let lt = local["today"] as? [String: Any] ?? [:]
+                let lw = local["week"] as? [String: Any] ?? [:]
+                let lHasCost = (local["hasCost"] as? Bool) ?? ((local["src"] as? String) == "cc-switch" || (lt["cost"] as? Double ?? 0) > 0)
+                sources.append([
+                    "name": L("本机", "Local"),
+                    "local": true,
+                    "tokens": lt["tokens"] as? Int64 ?? 0,
+                    "calls": lt["calls"] as? Int ?? 0,
+                    "cost": cents(lt["cost"] as? Double ?? 0),
+                    "hasCost": lHasCost,
+                    "partialCost": local["partialCost"] as? Bool ?? false,
+                    "week": lw["tokens"] as? Int64 ?? 0,
+                    "weekCost": cents(lw["cost"] as? Double ?? 0),
+                    "cache": lt["cache"] as? Int ?? -1,
+                ])
+            }
+            for (idx, host) in remotes.enumerated() {
+                let r = remoteSnaps[idx]
+                let rt = r["today"] as? [String: Any] ?? [:]
+                let rw = r["week"] as? [String: Any] ?? [:]
+                sources.append([
+                    "name": clip(host.name, 40),
+                    "local": false,
+                    "tokens": rt["tokens"] as? Int64 ?? 0,
+                    "calls": rt["calls"] as? Int ?? 0,
+                    "cost": cents(rt["cost"] as? Double ?? 0),
+                    "hasCost": r["hasCost"] as? Bool ?? false,
+                    "partialCost": r["partialCost"] as? Bool ?? false,
+                    "week": rw["tokens"] as? Int64 ?? 0,
+                    "weekCost": cents(rw["cost"] as? Double ?? 0),
+                    "cache": rt["cache"] as? Int ?? -1,
+                ])
+            }
+            sources.sort {
+                let a = $0["tokens"] as? Int64 ?? 0
+                let b = $1["tokens"] as? Int64 ?? 0
+                if a != b { return a > b }
+                let al = $0["local"] as? Bool ?? false
+                let bl = $1["local"] as? Bool ?? false
+                if al != bl { return al }
+                return ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "")
+            }
+            msg["sources"] = sources
+        }
+        return msg
     }
 
     static func toolName(_ tool: String) -> String {
@@ -417,7 +556,7 @@ final class DisplayLink: ObservableObject {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
         case "opencode": return "OpenCode"
-        case "antigravity": return "Antigravity"
+        case "antigravity", "agy": return "Antigravity"
         case "dsh": return "DeepSeek Harness"
         case "kimi": return "Kimi Code"
         case "workbuddy": return "WorkBuddy"
@@ -429,19 +568,22 @@ final class DisplayLink: ObservableObject {
         cwd.isEmpty ? "" : (cwd as NSString).lastPathComponent
     }
 
-    private func sendAgents() {
+    func sendAgents() {
         guard linked else { return }
         let now = Date()
-        let list: [[String: Any]] = agents.list.prefix(10).map { s in
-            var o: [String: Any] = ["tool": s.tool, "proj": Self.project(s.cwd), "title": s.title, "state": s.state.rawValue, "msg": s.message,
+        let list: [[String: Any]] = engine.allAgentSessions.prefix(10).map { s in
+            let proj = Self.project(s.cwd)
+            var o: [String: Any] = ["tool": s.tool, "proj": proj.isEmpty ? s.hostName : proj, "title": s.title, "state": s.state.rawValue, "msg": s.message,
                                     "ago": Int(now.timeIntervalSince(s.changedAt))]
+            if !s.hostName.isEmpty { o["host"] = s.hostName }
             if s.plan.total > 0 { o["todo"] = ["done": s.plan.done, "total": s.plan.total, "now": s.plan.now] }
             return o
         }
         write(["t": "agents", "list": list])
     }
 
-    private func sendAgentAlert(_ s: AgentSession) {
+    func sendAgentHardwareAlert(_ s: AgentSession) {
+        guard linked else { return }
         let name = Self.toolName(s.tool)
         let proj = Self.project(s.cwd)
         let kind: String, title: String, detail: String
@@ -451,17 +593,14 @@ final class DisplayLink: ObservableObject {
         default: kind = "agent_done"; title = L("\(name) 回答完了", "\(name) is done"); detail = s.title
         }
         let sub = [proj, detail].filter { !$0.isEmpty }.joined(separator: " · ")
-        if store.settings.agentDesktopAlerts {
-            let desktopKind: IslandEvent.Kind = s.state == .attention ? .warning : (s.state == .error ? .failed : .finished)
-            var event = IslandEvent(kind: desktopKind, title: title, subtitle: sub, hostName: "Agent")
-            event.isAgent = true
-            engine.emit(event)
-        }
-        if linked {
-            DebugLog.log("副屏 Agent：\(s.tool) \(s.state.rawValue)")
-            write(["t": "event", "kind": kind, "title": title, "sub": sub, "host": "", "tool": s.tool])
-            sendAgents()
-        }
+        DebugLog.log("副屏 Agent：\(s.tool) \(s.state.rawValue)")
+        write(["t": "event", "kind": kind, "title": title, "sub": sub, "host": s.hostName, "tool": s.tool])
+        sendAgents()
+    }
+
+    private func sendAgentAlert(_ s: AgentSession) {
+        engine.emitAgentDesktopAlert(s)
+        sendAgentHardwareAlert(s)
     }
 
     /// 最近结束的任务（所有服务器合在一起，新的在前）。
@@ -486,6 +625,14 @@ final class DisplayLink: ObservableObject {
 
     private func scheduleSnapshot() {
         guard linked else { return }
+        let raSig = remoteAgentSignature()
+        if raSig != lastRemoteAgentSig {
+            lastRemoteAgentSig = raSig
+            sendAgents()
+        }
+        if remoteUsageSignature() != lastRemoteUsageSig {
+            sendAIUsage()
+        }
         pendingSnap?.cancel()
         let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.sendSnapshot() } }
         pendingSnap = work
@@ -565,7 +712,7 @@ final class DisplayLink: ObservableObject {
     }
 
     /// 金额保留两位小数（JSON 里是数字）。
-    static func cents(_ v: Double) -> Double { (v * 100).rounded() / 100 }
+    nonisolated static func cents(_ v: Double) -> Double { (v * 100).rounded() / 100 }
 
     /// 按 UTF-8 编码后的大小留足接收余量；关注任务最后才裁掉。
     static func fitSnapshot(_ message: [String: Any], limit: Int = 30 * 1024) -> [String: Any] {
@@ -603,7 +750,7 @@ final class DisplayLink: ObservableObject {
     }
 
     /// 详情页的文字字段截短，免得一条 snap 太大（副屏的接收缓冲是 32KB）。
-    private static func clip(_ s: String, _ n: Int = 120) -> String { s.count > n ? String(s.prefix(n - 1)) + "…" : s }
+    nonisolated private static func clip(_ s: String, _ n: Int = 120) -> String { s.count > n ? String(s.prefix(n - 1)) + "…" : s }
 
     private static func job(job j: RemoteJob, age: TimeInterval, starred: Bool) -> [String: Any] {
         var o: [String: Any] = ["id": j.id, "name": clip(j.name, 80), "state": j.state.rawValue]

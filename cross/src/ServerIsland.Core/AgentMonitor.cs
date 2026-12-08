@@ -110,8 +110,13 @@ public static class AgentEvents
 /// 一个会话的状态。
 public sealed record AgentSession(string Tool, string Id, string Cwd, string Title, AgentState State, string Message, DateTime ChangedAt)
 {
+    public string HostName { get; init; } = "";
+    public Guid? HostID { get; init; }
+    public string Model { get; init; } = "";
+    public long Tokens { get; init; }
     public AgentPlan Plan { get; init; } = AgentPlan.Empty;
     public DateTime PlanAt { get; init; } = DateTime.MinValue;
+    public string SessionKey => (HostName.Length == 0 ? "" : HostName + "|") + Tool + "|" + Id;
 }
 
 /// 存储的值和 Mac 版一致（working / attention / done / error）。
@@ -140,6 +145,8 @@ public sealed class AgentMonitor
     readonly Dictionary<string, long> _codexOffsets = [];
     readonly Dictionary<string, bool> _codexUserSessions = [];
     readonly Dictionary<string, string> _codexDirectories = [];
+    readonly Dictionary<string, string> _codexModels = [];
+    readonly Dictionary<string, long> _codexTokens = [];
     readonly Dictionary<string, string> _codexTurns = [];
     sealed record Question(HashSet<int> Unanswered, bool Asynchronous, string Message);
     readonly Dictionary<string, Dictionary<string, Question>> _codexQuestions = [];
@@ -331,7 +338,7 @@ public sealed class AgentMonitor
         }
     }
 
-    static readonly string[] CodexMarkers = ["\"session_meta\"", "\"task_started\"", "\"task_complete\"", "\"turn_aborted\"", "\"user_message\"",
+    static readonly string[] CodexMarkers = ["\"session_meta\"", "\"turn_context\"", "\"token_count\"", "\"task_started\"", "\"task_complete\"", "\"turn_aborted\"", "\"user_message\"",
                                              "\"function_call\"", "\"function_call_output\""];
 
     public void ReadCodex(string path, bool alert)
@@ -388,7 +395,11 @@ public sealed class AgentMonitor
         var at = AgentEvents.Str(o, "timestamp") is { } ts && DateTimeOffset.TryParse(ts, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var d)
             ? d.LocalDateTime : DateTime.Now;
         var known = _sessions.TryGetValue(key, out var existing);
-        var s = existing ?? new AgentSession("codex", key, _codexDirectories.GetValueOrDefault(path, ""), "", AgentState.Done, "", at);
+        var s = existing ?? new AgentSession("codex", key, _codexDirectories.GetValueOrDefault(path, ""), "", AgentState.Done, "", at)
+        {
+            Model = _codexModels.GetValueOrDefault(path, ""),
+            Tokens = _codexTokens.GetValueOrDefault(path, 0),
+        };
         var old = existing?.State ?? (_codexTurns.ContainsKey(key) ? AgentState.Working : s.State);
         var newQuestion = false;
         var questions = _codexQuestions.TryGetValue(key, out var qd) ? qd : null;
@@ -399,6 +410,20 @@ public sealed class AgentMonitor
         {
             case ("session_meta", _):
                 s = s with { Cwd = AgentEvents.Str(payload, "cwd") ?? s.Cwd };
+                break;
+            case ("turn_context", _):
+                if (AgentEvents.Str(payload, "model") is { Length: > 0 } mod)
+                {
+                    _codexModels[path] = mod;
+                    s = s with { Model = mod };
+                }
+                break;
+            case ("event_msg", "token_count"):
+                if (payload["info"] is JsonObject info && info["total_token_usage"] is JsonObject tot)
+                {
+                    long tok = (tot["total_tokens"]?.GetValue<long?>()) ?? ((tot["input_tokens"]?.GetValue<long?>() ?? 0) + (tot["output_tokens"]?.GetValue<long?>() ?? 0));
+                    if (tok > s.Tokens) { _codexTokens[path] = tok; s = s with { Tokens = tok }; }
+                }
                 break;
             case ("event_msg", "user_message"):
                 if (AgentEvents.Str(payload, "message") is { } m) s = s with { Title = FirstLine(m) };

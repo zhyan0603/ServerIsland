@@ -210,6 +210,7 @@ extension MonitorEngine {
             var e = e
             if e.dir == nil { e.dir = byID[e.id]?.dir }
             if e.note == nil { e.note = byID[e.id]?.note }
+            if e.errorTail == nil { e.errorTail = byID[e.id]?.errorTail }
             return e
         }
         let ids = Set(server.map(\.id))

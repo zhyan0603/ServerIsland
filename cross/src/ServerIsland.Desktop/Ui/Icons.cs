@@ -94,6 +94,8 @@ public static class Icons
         // 手机推送：手机 + 两侧的信号
         Map["phone"] = [S("M9 3.5 H15 A1.5 1.5 0 0 1 16.5 5 V19 A1.5 1.5 0 0 1 15 20.5 H9 A1.5 1.5 0 0 1 7.5 19 V5 A1.5 1.5 0 0 1 9 3.5 Z M11 17.5 H13 M4.5 9 C3.5 10.8 3.5 13.2 4.5 15 M19.5 9 C20.5 10.8 20.5 13.2 19.5 15")];
         Map["circle"] = [Circle(12, 12, 6, true)];
+        Map["laptop"] = [S("M4 6 H20 V15 H4 Z M2 18 H22")];
+        Map["filter"] = [S("M4 7 H20 M7 12 H17 M10 17 H14")];
     }
 
     static Part[] Grid()

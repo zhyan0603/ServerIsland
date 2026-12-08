@@ -360,6 +360,8 @@ public sealed class DisplayLink
     void Linked()
     {
         DebugLog.Log($"副屏：通过{(Current == Transport.Usb ? "USB" : "蓝牙")}连接（固件 {Firmware ?? "?"}）");
+        _lastRemoteUsageSig = "";
+        _lastRemoteAgentSig = "";
         Changed?.Invoke();
         Write(new JsonObject { ["t"] = "getsettings" });
         SendSnapshot();
@@ -520,19 +522,162 @@ public sealed class DisplayLink
 
     // —— 快照 ——
 
-    /// AI 用量（CC Switch 的数据库）：装了 CC Switch 就自动发，不用设置。在后台线程里读，读完回界面线程发。
+    /// AI 用量（合并本机 CC Switch / 直读日志与远端 AI Agent 采集）：装了本机代理或开启了远端 Agent 就发。在后台线程里统计，读完回界面线程发。
     bool _aiReading;
+    string _lastRemoteUsageSig = "";
+    string _lastRemoteAgentSig = "";
     async void SendAIUsage()
     {
-        if (!Connected || _aiReading || !AIUsage.Available) return;
+        var remotes = _engine.RemoteAgentHosts;
+        if (!Connected || _aiReading || (!AIUsage.Available && remotes.Count == 0)) return;
         _aiReading = true;
+        _lastRemoteUsageSig = RemoteUsageSignature();
         try
         {
-            var msg = await Task.Run(() => AIUsage.Snapshot());
+            var msg = await Task.Run(() =>
+            {
+                var local = AIUsage.Snapshot(dashboard: true);
+                var prices = AIUsage.ModelPrices();
+                return AiUsageMessage(local, remotes, prices);
+            });
             if (Connected && msg != null) Write(msg);
         }
         catch (Exception e) { DebugLog.Log("AI 用量：" + e.Message); }
-        finally { _aiReading = false; }
+        finally
+        {
+            _aiReading = false;
+            if (Connected && RemoteUsageSignature() != _lastRemoteUsageSig) SendAIUsage();
+        }
+    }
+
+    string RemoteUsageSignature() => string.Join(";", _engine.RemoteAgentHosts.Select(h =>
+    {
+        int calls = h.Data.Buckets.Sum(b => b.Calls);
+        long total = h.Data.Buckets.Sum(b => b.InputTokens + b.OutputTokens + b.CacheReadTokens + b.CacheWriteTokens);
+        return $"{h.Id}:{h.Data.Buckets.Count}:{calls}:{total}";
+    }));
+
+    string RemoteAgentSignature() => string.Join(";", _engine.AllAgentSessions.Where(s => s.HostName.Length > 0).Select(s =>
+        $"{s.Id}|{StateRaw(s.State)}|{s.Title}|{s.Message}|{s.Plan.Done}/{s.Plan.Total}|{new DateTimeOffset(s.ChangedAt).ToUnixTimeSeconds()}"));
+
+    /// 组装发给 ESP32 副屏的 `ai` 消息：汇总本机 + 所有远端、附带 `sources`（按来源明细），去掉副屏不画的大模型列表，控制体积。
+    public static JsonObject? AiUsageMessage(JsonObject? local,
+        IReadOnlyList<(Guid Id, string Name, RemoteAgentData Data)> remotes,
+        IReadOnlyDictionary<string, AIUsage.ModelPrice>? prices = null,
+        DateTime? nowArg = null)
+    {
+        var now = nowArg ?? DateTime.Now;
+        var remoteSnaps = remotes.Select(r => AIUsage.RemoteSnapshot(r.Data.Buckets, now, prices: prices)).ToList();
+        var msg = AIUsage.MergedSnapshot(local, remoteSnaps);
+        if (msg == null) return null;
+
+        msg.Remove("dashboard");
+        if (msg["tools"] is JsonArray toolsArr)
+        {
+            foreach (var row in toolsArr.OfType<JsonObject>())
+            {
+                row.Remove("models");
+                (row["today"] as JsonObject)?.Remove("mix");
+            }
+        }
+
+        if (remoteSnaps.Count > 0)
+        {
+            int remCalls = 0;
+            long remTokens = 0, remIn = 0, remOut = 0, remCR = 0, remCW = 0;
+            double remCost = 0;
+            foreach (var r in remoteSnaps)
+            {
+                var rw = r["week"] as JsonObject;
+                remCalls += rw?["calls"]?.GetValue<int>() ?? 0;
+                remTokens += rw?["tokens"]?.GetValue<long>() ?? 0;
+                remCost += rw?["cost"]?.GetValue<double>() ?? 0;
+                if (rw?["mix"] is JsonArray m && m.Count == 4)
+                {
+                    remIn += m[0]?.GetValue<long>() ?? 0;
+                    remOut += m[1]?.GetValue<long>() ?? 0;
+                    remCR += m[2]?.GetValue<long>() ?? 0;
+                    remCW += m[3]?.GetValue<long>() ?? 0;
+                }
+            }
+            var month = msg["month"] as JsonObject ?? new JsonObject
+            {
+                ["calls"] = 0, ["tokens"] = local?["week"]?["tokens"]?.GetValue<long>() ?? 0L,
+                ["in"] = 0L, ["out"] = 0L, ["cr"] = 0L, ["cw"] = 0L,
+                ["cost"] = local?["week"]?["cost"]?.GetValue<double>() ?? 0.0,
+                ["sessions"] = 0, ["cache"] = 0,
+            };
+            long newIn = (month["in"]?.GetValue<long>() ?? 0) + remIn;
+            long newOut = (month["out"]?.GetValue<long>() ?? 0) + remOut;
+            long newCR = (month["cr"]?.GetValue<long>() ?? 0) + remCR;
+            long newCW = (month["cw"]?.GetValue<long>() ?? 0) + remCW;
+            long cacheable = newIn + newCR + newCW;
+            month["calls"] = (month["calls"]?.GetValue<int>() ?? 0) + remCalls;
+            month["tokens"] = Math.Max((month["tokens"]?.GetValue<long>() ?? 0) + remTokens,
+                msg["week"]?["tokens"]?.GetValue<long>() ?? 0L);
+            month["in"] = newIn;
+            month["out"] = newOut;
+            month["cr"] = newCR;
+            month["cw"] = newCW;
+            month["cost"] = Cents((month["cost"]?.GetValue<double>() ?? 0) + remCost);
+            month["cache"] = cacheable > 0 ? (int)Math.Round(newCR * 1000.0 / cacheable) : 0;
+            msg["month"] = month;
+            if (local == null) msg["monthScope"] = "7d";
+        }
+
+        if (remotes.Count > 0)
+        {
+            var srcList = new List<JsonObject>();
+            if (local != null)
+            {
+                var lt = local["today"] as JsonObject;
+                var lw = local["week"] as JsonObject;
+                double lc = lt?["cost"]?.GetValue<double>() ?? 0;
+                bool lHasCost = local["hasCost"]?.GetValue<bool>() ?? (local["src"]?.GetValue<string>() == "cc-switch" || lc > 0);
+                srcList.Add(new JsonObject
+                {
+                    ["name"] = L("本机", "Local"),
+                    ["local"] = true,
+                    ["tokens"] = lt?["tokens"]?.GetValue<long>() ?? 0,
+                    ["calls"] = lt?["calls"]?.GetValue<int>() ?? 0,
+                    ["cost"] = Cents(lc),
+                    ["hasCost"] = lHasCost,
+                    ["partialCost"] = local["partialCost"]?.GetValue<bool>() ?? false,
+                    ["week"] = lw?["tokens"]?.GetValue<long>() ?? 0,
+                    ["weekCost"] = Cents(lw?["cost"]?.GetValue<double>() ?? 0),
+                    ["cache"] = lt?["cache"]?.GetValue<int>() ?? -1,
+                });
+            }
+            for (int i = 0; i < remotes.Count; i++)
+            {
+                var host = remotes[i];
+                var r = remoteSnaps[i];
+                var rt = r["today"] as JsonObject;
+                var rw = r["week"] as JsonObject;
+                srcList.Add(new JsonObject
+                {
+                    ["name"] = Clip(host.Name, 40),
+                    ["local"] = false,
+                    ["tokens"] = rt?["tokens"]?.GetValue<long>() ?? 0,
+                    ["calls"] = rt?["calls"]?.GetValue<int>() ?? 0,
+                    ["cost"] = Cents(rt?["cost"]?.GetValue<double>() ?? 0),
+                    ["hasCost"] = r["hasCost"]?.GetValue<bool>() ?? false,
+                    ["partialCost"] = r["partialCost"]?.GetValue<bool>() ?? false,
+                    ["week"] = rw?["tokens"]?.GetValue<long>() ?? 0,
+                    ["weekCost"] = Cents(rw?["cost"]?.GetValue<double>() ?? 0),
+                    ["cache"] = rt?["cache"]?.GetValue<int>() ?? -1,
+                });
+            }
+            var sorted = srcList
+                .OrderByDescending(o => o["tokens"]?.GetValue<long>() ?? 0)
+                .ThenByDescending(o => o["local"]?.GetValue<bool>() ?? false)
+                .ThenBy(o => o["name"]?.GetValue<string>() ?? "", StringComparer.Ordinal)
+                .Select(o => (JsonNode)o)
+                .ToArray();
+            msg["sources"] = new JsonArray(sorted);
+        }
+
+        return msg;
     }
 
     public static string ToolName(string tool) => tool switch
@@ -540,7 +685,7 @@ public sealed class DisplayLink
         "claude" => "Claude Code",
         "codex" => "Codex",
         "opencode" => "OpenCode",
-        "antigravity" => "Antigravity",
+        "antigravity" or "agy" => "Antigravity",
         "dsh" => "DeepSeek Harness",
         "kimi" => "Kimi Code",
         "workbuddy" => "WorkBuddy",
@@ -552,29 +697,32 @@ public sealed class DisplayLink
 
     static string StateRaw(AgentState s) => s.ToString().ToLowerInvariant();
 
-    void SendAgents()
+    public void SendAgents()
     {
         if (!Connected) return;
         var now = DateTime.Now;
         Write(new JsonObject
         {
             ["t"] = "agents",
-            ["list"] = new JsonArray(_agentList.Take(10).Select(s =>
+            ["list"] = new JsonArray(_engine.AllAgentSessions.Take(10).Select(s =>
             {
+                var proj = Project(s.Cwd);
                 var o = new JsonObject
                 {
-                    ["tool"] = s.Tool, ["proj"] = Project(s.Cwd), ["title"] = s.Title, ["state"] = StateRaw(s.State), ["msg"] = s.Message,
+                    ["tool"] = s.Tool, ["proj"] = proj.Length > 0 ? proj : s.HostName, ["title"] = s.Title,
+                    ["state"] = StateRaw(s.State), ["msg"] = s.Message,
                     ["ago"] = (int)(now - s.ChangedAt).TotalSeconds,
                 };
+                if (s.HostName.Length > 0) o["host"] = s.HostName;
                 if (s.Plan.Total > 0) o["todo"] = new JsonObject { ["done"] = s.Plan.Done, ["total"] = s.Plan.Total, ["now"] = s.Plan.Now };
                 return (JsonNode)o;
             }).ToArray()),
         });
     }
 
-    void SendAgentAlert(AgentSession s)
+    public void SendAgentHardwareAlert(AgentSession s)
     {
-
+        if (!Connected) return;
         var name = ToolName(s.Tool);
         var (kind, title, detail) = s.State switch
         {
@@ -583,18 +731,15 @@ public sealed class DisplayLink
             _ => ("agent_done", L($"{name} 回答完了", $"{name} is done"), s.Title),
         };
         var sub = string.Join(" · ", new[] { Project(s.Cwd), detail }.Where(x => x.Length > 0));
-        if (_store.Settings.AgentDesktopAlerts)
-        {
-            var desktopKind = s.State == AgentState.Attention ? EventKind.Warning :
-                s.State == AgentState.Error ? EventKind.Failed : EventKind.Finished;
-            _engine.Emit(new IslandEvent(desktopKind, title, sub, "Agent") { IsAgent = true });
-        }
-        if (Connected)
-        {
-            DebugLog.Log($"副屏 Agent：{s.Tool} {StateRaw(s.State)}");
-            Write(new JsonObject { ["t"] = "event", ["kind"] = kind, ["title"] = title, ["sub"] = sub, ["host"] = "", ["tool"] = s.Tool });
-            SendAgents();
-        }
+        DebugLog.Log($"副屏 Agent：{s.Tool} {StateRaw(s.State)}");
+        Write(new JsonObject { ["t"] = "event", ["kind"] = kind, ["title"] = title, ["sub"] = sub, ["host"] = s.HostName, ["tool"] = s.Tool });
+        SendAgents();
+    }
+
+    void SendAgentAlert(AgentSession s)
+    {
+        _engine.EmitAgentDesktopAlert(s);
+        SendAgentHardwareAlert(s);
     }
 
     /// 最近结束的任务（所有服务器合在一起，新的在前）。
@@ -626,6 +771,14 @@ public sealed class DisplayLink
     void ScheduleSnapshot()
     {
         if (!Connected) return;
+        var raSig = RemoteAgentSignature();
+        if (raSig != _lastRemoteAgentSig)
+        {
+            _lastRemoteAgentSig = raSig;
+            SendAgents();
+        }
+        if (RemoteUsageSignature() != _lastRemoteUsageSig)
+            SendAIUsage();
         var v = ++_snapVersion;
         _ = Task.Delay(300).ContinueWith(_ => Post(() => { if (v == _snapVersion) SendSnapshot(); }));
     }

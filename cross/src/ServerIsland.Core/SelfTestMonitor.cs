@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json.Nodes;
+using Microsoft.Data.Sqlite;
 namespace ServerIsland.Core;
 
 /// 自检：异常情况下不误报（队列查询失败、结果未知、通知合并）、配置文件损坏时不被覆盖（和 Mac 版 SelfTestMonitor.swift 对应）。
@@ -451,6 +454,210 @@ public static class SelfTestMonitor
         var hook = AgentHooks.HookCommand("/opt/SI");
         check(hook.Contains("--agent-event claude") && (OperatingSystem.IsWindows() ? hook.StartsWith("\"") : hook.StartsWith("'")),
               "Agent 钩子：命令按系统加引号");
+
+        // 远端 AI Agent 多工具（Claude / Codex / Antigravity / OpenCode）解析、缓存与衰减。
+        var raNow = new DateTime(2026, 12, 2, 10, 0, 0, DateTimeKind.Utc);
+        var tsRecent = new DateTimeOffset(raNow).ToUnixTimeSeconds() - 60;
+        var raParsed = Parsers.RemoteAgents([
+            "F\t/home/demo/.claude/projects/p1/s1.jsonl\t100:10",
+            "U\tclaude\t2026-12-02T02\tclaude-sonnet-4-6\t8\t1000\t400\t6000\t200",
+            "U\t2026-12-01T02\tgemini-3-pro\t5\t500\t200\t4300",
+            $"S\tclaude\tsid-c\tworking\t{tsRecent}\t/home/demo/proj\tclaude-sonnet-4-6\t7600\t修复脚本",
+            $"S\tsid-a\tdone\t{tsRecent - 60}\t检查超算作业",
+            "K\t/home/demo/.codex/sessions/2026/12/02/r.jsonl",
+        ]);
+        check(raParsed.Buckets.Count == 2
+              && raParsed.Buckets[0].Tool == "claude" && raParsed.Buckets[0].CacheWriteTokens == 200
+              && raParsed.Buckets[1].Tool == "antigravity" && raParsed.Buckets[1].CacheWriteTokens == 0
+              && raParsed.Sessions.Count == 2
+              && raParsed.Sessions[0].Tool == "claude" && raParsed.Sessions[0].Cwd == "/home/demo/proj"
+              && raParsed.Sessions[0].Model == "claude-sonnet-4-6" && raParsed.Sessions[0].Tokens == 7600
+              && raParsed.Sessions[1].Tool == "antigravity"
+              && raParsed.Files.Count == 1 && raParsed.KeptPaths.Contains("/home/demo/.codex/sessions/2026/12/02/r.jsonl"),
+              "远端 Agent：多工具 F/K/U/S 与旧格式兼容解析");
+
+        var cachedCodexFile = new RemoteAgentFile("/home/demo/.codex/sessions/2026/12/02/r.jsonl", "200:20")
+        {
+            Buckets = { new RemoteAgentBucket("codex", "2026-12-02T03", "gpt-5.4", 2, 300, 100, 600, 0) },
+            Sessions = { new RemoteAgentSession("codex-1", "codex", "attention", raNow.AddSeconds(-100), "/home/demo/cx", "gpt-5.4", 1000, "Need confirm") },
+        };
+        var resolvedRA = MonitorEngine.ResolveRemoteAgents(
+            new Dictionary<string, RemoteAgentFile>
+            {
+                ["/home/demo/.codex/sessions/2026/12/02/r.jsonl"] = cachedCodexFile,
+                ["/home/demo/stale.jsonl"] = cachedCodexFile,
+            },
+            raParsed, raNow);
+        check(resolvedRA.Data.Buckets.Count == 3 && resolvedRA.Data.Sessions.Count == 3
+              && resolvedRA.Cache.Count == 2 && !resolvedRA.Cache.ContainsKey("/home/demo/stale.jsonl"),
+              "远端 Agent：按文件签名复用缓存并清理失效文件");
+
+        var staleWork = new RemoteAgentSession("s1", "claude", "working", raNow.AddSeconds(-350), "/d", "", 0, "w");
+        var staleAttn = new RemoteAgentSession("s2", "codex", "attention", raNow.AddSeconds(-1900), "/d", "", 0, "a");
+        var expired = new RemoteAgentSession("s3", "opencode", "done", raNow.AddSeconds(-7300), "/d", "", 0, "old");
+        check(MonitorEngine.DecayRemoteAgentSession(staleWork, raNow)?.State == "done"
+              && MonitorEngine.DecayRemoteAgentSession(staleAttn, raNow)?.State == "done"
+              && MonitorEngine.DecayRemoteAgentSession(expired, raNow) == null,
+              "远端 Agent：墙钟超时衰减与过期清理");
+
+        var raSnap = AIUsage.RemoteSnapshot(resolvedRA.Data.Buckets, raNow);
+        check((long?)raSnap["today"]?["tokens"] == 8_600 && (int?)raSnap["today"]?["calls"] == 10
+              && (long?)raSnap["week"]?["tokens"] == 13_600
+              && (raSnap["tools"] as JsonArray)?.Count == 3 && (bool?)raSnap["hasCost"] == false,
+              "远端 Agent：多工具聚合与无费用标记");
+
+        var demoUsage = DemoData.AgentUsage;
+        var merged = AIUsage.MergedSnapshot(demoUsage, [raSnap]);
+        check((long?)merged?["today"]?["tokens"] == 8_408_600
+              && (int?)merged?["today"]?["calls"] == 146
+              && (bool?)merged?["partialCost"] == true
+              && (int?)merged?["dashboard"]?["tps"] == (int?)demoUsage["dashboard"]?["tps"]
+              && ((merged?["dashboard"]?["models"] as JsonArray)?.Any(m => (double?)m?["cost"] > 0) == true),
+              "远端 Agent：与本机用量合并（partialCost、加权 tps、保留模型费用）");
+
+        // 本机直读兜底统计（无 CC Switch 数据库时直接读取 Claude / Codex 本地日志）。
+        var localHome = Path.Combine(Path.GetTempPath(), "si-local-ai-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var claudeDir = Path.Combine(localHome, ".claude", "projects", "demo");
+            var codexDir = Path.Combine(localHome, ".codex", "sessions", "2026", "12", "02");
+            Directory.CreateDirectory(claudeDir);
+            Directory.CreateDirectory(codexDir);
+            File.WriteAllLines(Path.Combine(claudeDir, "s1.jsonl"), [
+                """{"type":"assistant","timestamp":"2026-12-02T10:30:00+08:00","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":300,"cache_creation_input_tokens":10}}}""",
+                """{"type":"assistant","timestamp":"2026-12-02T10:30:01+08:00","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":300,"cache_creation_input_tokens":20}}}""",
+            ]);
+            File.WriteAllLines(Path.Combine(codexDir, "r.jsonl"), [
+                """{"type":"session_meta","timestamp":"2026-12-02T03:00:00Z","payload":{"source":"cli","cwd":"/home/demo/cx"}}""",
+                """{"type":"turn_context","timestamp":"2026-12-02T03:00:01Z","payload":{"model":"gpt-5.4"}}""",
+                """{"type":"event_msg","timestamp":"2026-12-02T03:01:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}}}""",
+                """{"type":"event_msg","timestamp":"2026-12-02T03:02:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":250,"cached_input_tokens":90,"output_tokens":50}}}}""",
+            ]);
+            var fb = AIUsage.Snapshot(Path.Combine(localHome, "nonexistent.db"), localHome, raNow, dashboard: true);
+            check(fb != null && (bool?)fb["hasCost"] == false
+                  && (long?)fb["today"]?["tokens"] == 770 && (int?)fb["today"]?["calls"] == 3
+                  && (fb["tools"] as JsonArray)?.Count == 2,
+                  "AI 用量：无 CC Switch 数据库时直接从本地日志兜底统计");
+        }
+        finally { try { Directory.Delete(localHome, true); } catch { } }
+
+        // 在本机 bash + python3 上真实跑一遍远端 Agent 采集脚本（4 工具 + SI_ASIG 缓存命中）。
+        if (SelfTest.BashPath != null)
+        {
+            static bool HasPythonSqlite()
+            {
+                try
+                {
+                    using var p = Process.Start(new ProcessStartInfo("python3", "-c \"import sqlite3\"")
+                    {
+                        RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
+                    });
+                    p?.WaitForExit();
+                    return p?.ExitCode == 0;
+                }
+                catch { return false; }
+            }
+
+            if (HasPythonSqlite())
+            {
+                var rHome = Path.Combine(Path.GetTempPath(), "si-remote-agents-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    var dto8 = now.AddSeconds(-20).ToOffset(TimeSpan.FromHours(8));
+                    var isoRecent = dto8.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture);
+                    var dayPath = now.UtcDateTime.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture);
+
+                    var agDir = Path.Combine(rHome, ".gemini", "antigravity", "brain", "ag-1", ".system_generated", "logs");
+                    var clDir = Path.Combine(rHome, ".claude", "projects", "demo");
+                    var cxDir = Path.Combine(rHome, ".codex", "sessions", dayPath);
+                    var ocDir = Path.Combine(rHome, ".local", "share", "opencode");
+                    foreach (var u in new[] { agDir, clDir, cxDir, ocDir }) Directory.CreateDirectory(u);
+
+                    string T(string raw) => raw.Replace("__TS__", isoRecent);
+                    File.WriteAllLines(Path.Combine(agDir, "transcript.jsonl"), [
+                        T("""{"type":"USER_INPUT","created_at":"__TS__","cwd":"/home/demo/ag","content":"Check nodes"}"""),
+                        T("""{"type":"PLANNER_RESPONSE","step_index":0,"created_at":"__TS__","model":"gemini-3-pro","input_tokens":100,"output_tokens":50,"cache_read_tokens":200,"cache_write_tokens":30,"tool_calls":[{"name":"run_command"}]}"""),
+                    ]);
+                    File.WriteAllLines(Path.Combine(clDir, "cl-1.jsonl"), [
+                        T("""{"type":"user","timestamp":"__TS__","cwd":"/home/demo/cl","message":{"content":"<local-command>ignore</local-command>"}}"""),
+                        T("""{"type":"user","timestamp":"__TS__","cwd":"/home/demo/cl","message":{"content":"Fix script"}}"""),
+                        T("""{"type":"assistant","timestamp":"__TS__","message":{"id":"dup1","model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":200,"output_tokens":80,"cache_read_input_tokens":500,"cache_creation_input_tokens":40}}}"""),
+                        T("""{"type":"assistant","timestamp":"__TS__","message":{"id":"dup1","model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":200,"output_tokens":80,"cache_read_input_tokens":500,"cache_creation_input_tokens":40}}}"""),
+                    ]);
+                    File.WriteAllLines(Path.Combine(cxDir, "cx-1.jsonl"), [
+                        T("""{"type":"session_meta","timestamp":"__TS__","payload":{"source":"cli","cwd":"/home/demo/cx"}}"""),
+                        T("""{"type":"turn_context","timestamp":"__TS__","payload":{"model":"gpt-5.4"}}"""),
+                        T("""{"type":"event_msg","timestamp":"__TS__","payload":{"type":"task_started","turn_id":"t1"}}"""),
+                        T("""{"type":"event_msg","timestamp":"__TS__","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}}}"""),
+                        T("""{"type":"event_msg","timestamp":"__TS__","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":250,"cached_input_tokens":90,"output_tokens":50}}}}"""),
+                    ]);
+
+                    var ocDb = Path.Combine(ocDir, "opencode.db");
+                    var tsMs = now.AddSeconds(-15).ToUnixTimeMilliseconds();
+                    using (var seed = Process.Start(new ProcessStartInfo("python3")
+                    {
+                        RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+                        ArgumentList =
+                        {
+                            "-c",
+                            """
+                            import sqlite3, json, sys
+                            conn = sqlite3.connect(sys.argv[1])
+                            conn.execute("CREATE TABLE session (id TEXT, title TEXT, directory TEXT, parent_id TEXT)")
+                            conn.execute("CREATE TABLE message (session_id TEXT, time_created INTEGER, data TEXT)")
+                            conn.execute("INSERT INTO session VALUES ('oc-1', 'OpenCode fix', '/home/demo/oc', '')")
+                            conn.execute("INSERT INTO message VALUES ('oc-1', ?, ?)", (int(sys.argv[2]), json.dumps({"role":"assistant","modelID":"qwen-3-coder","tokens":{"input":90,"output":30,"cache":{"read":150,"write":10}},"time":{"completed":int(sys.argv[2])}})))
+                            conn.commit()
+                            """,
+                            ocDb, tsMs.ToString(CultureInfo.InvariantCulture)
+                        }
+                    })!) { seed.WaitForExit(); }
+
+                    RemoteAgentData RunAgentsScript(IReadOnlyDictionary<string, string>? sigs)
+                    {
+                        var body = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.RemoteAgentsScript(sigs) + "\nprintf '@@SI:RC 0\\n@@SI:END\\n'";
+                        var psi = new ProcessStartInfo(SelfTest.BashPath!)
+                        {
+                            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+                        };
+                        psi.Environment["HOME"] = rHome;
+                        psi.ArgumentList.Add("-s");
+                        using var p = Process.Start(psi)!;
+                        var outTask = p.StandardOutput.ReadToEndAsync();
+                        var errTask = p.StandardError.ReadToEndAsync();
+                        p.StandardInput.Write(body.Replace("\r\n", "\n"));
+                        p.StandardInput.Close();
+                        p.WaitForExit();
+                        var text = outTask.Result + errTask.Result;
+                        var sec = RemoteScript.Parse(text).Sections.GetValueOrDefault("agents");
+                        return Parsers.RemoteAgents(sec?.Lines ?? []);
+                    }
+
+                    var firstRun = RunAgentsScript(null);
+                    var toolsSeen = firstRun.Buckets.Select(b => b.Tool).ToHashSet();
+                    var sessToolsSeen = firstRun.Sessions.Select(s => s.Tool).ToHashSet();
+                    var clTotal = firstRun.Buckets.Where(b => b.Tool == "claude").Sum(b => b.InputTokens + b.OutputTokens + b.CacheReadTokens + b.CacheWriteTokens);
+                    var cxTotal = firstRun.Buckets.Where(b => b.Tool == "codex").Sum(b => b.InputTokens + b.OutputTokens + b.CacheReadTokens + b.CacheWriteTokens);
+                    check(toolsSeen.SetEquals(["antigravity", "claude", "codex", "opencode"])
+                          && sessToolsSeen.SetEquals(["antigravity", "claude", "codex", "opencode"])
+                          && clTotal == 820 && cxTotal == 300
+                          && firstRun.Sessions.FirstOrDefault(s => s.Tool == "claude")?.Title == "Fix script"
+                          && firstRun.Sessions.FirstOrDefault(s => s.Tool == "codex")?.State == "working",
+                          "远端 Agent 采集脚本：4 工具读取、Claude 去重、Codex 增量差值");
+
+                    var cacheMap = firstRun.Files.ToDictionary(f => f.Path, f => f);
+                    var sigMap = cacheMap.ToDictionary(kv => kv.Key, kv => kv.Value.Sig);
+                    var secondRun = RunAgentsScript(sigMap);
+                    var cacheRound = MonitorEngine.ResolveRemoteAgents(cacheMap, secondRun, now.UtcDateTime);
+                    check(secondRun.KeptPaths.Count == 4 && secondRun.Buckets.Count == 0
+                          && cacheRound.Data.Buckets.Count == firstRun.Buckets.Count
+                          && cacheRound.Data.Sessions.Count == firstRun.Sessions.Count,
+                          "远端 Agent 采集脚本：未变更文件走 K 行签名缓存复用");
+                }
+                finally { try { Directory.Delete(rHome, true); } catch { } }
+            }
+        }
     }
 
     /// 一段样例输出：每段 (名字, 退出码, 行)；退出码为 null 时这段整个缺失（输出被截断等）。
@@ -582,5 +789,141 @@ public static class SelfTestMonitor
         await Ingest(sa, ("squeue", 0, ["700_1|scan|RUNNING|0:10|1:00:00|1|cn01|cpu|700|1", "700_[2-5]|scan|PENDING|0:00|1:00:00|1|(Priority)|cpu|700|[2-5]"]));
         if (engine.Snapshots[sa.Id].Jobs.FirstOrDefault() is { } g) engine.ToggleStar(sa.Id, g);
         check(store.Settings.StarredJobs.LastOrDefault()?.JobID == "700" && engine.IsStarred(sa.Id, "700"), "关注：数组作业按主编号关注");
+
+        // 远端 AI Agent：首次采集不误报，状态切换到 done/attention 时触发桌面提醒，静音主机不报。
+        events.Clear();
+        var prevAgentAlerts = store.Settings.AgentDesktopAlerts;
+        store.Settings.AgentDesktopAlerts = true;
+        var ra = Host(HostKind.Direct, x => { x.ReadRemoteAgents = true; x.Enabled = true; });
+        var nowTs = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        await Ingest(ra, ("procs", 0, []), ("agents", 0, [$"S\tclaude\tr1\tworking\t{nowTs}\t/home/demo/app\tclaude-sonnet-4-6\t5000\tFix bug"]));
+        var firstSilent = events.Count == 0;
+        var hasRemoteMerged = engine.AllAgentSessions.Any(s => s.HostID == ra.Id && s.Model == "claude-sonnet-4-6" && s.Tokens == 5000);
+        await Ingest(ra, ("procs", 0, []), ("agents", 0, [$"S\tclaude\tr1\tdone\t{nowTs}\t/home/demo/app\tclaude-sonnet-4-6\t5000\tFix bug"]));
+        var doneFired = events.Count == 1 && events[0].IsAgent && events[0].Kind == EventKind.Finished;
+        events.Clear();
+        if (store.Host(ra.Id) is { } raHost1) raHost1.Muted = true;
+        await Ingest(ra, ("procs", 0, []), ("agents", 0, [$"S\tclaude\tr1\tattention\t{nowTs}\t/home/demo/app\tclaude-sonnet-4-6\t5000\tFix bug"]));
+        var mutedSilent = events.Count == 0;
+        if (store.Host(ra.Id) is { } raHost2) raHost2.Muted = false;
+        await Ingest(ra, ("procs", 0, []), ("agents", 0, [$"S\tcodex\tr2\tattention\t{nowTs}\t/home/demo/app\tgpt-5.4\t2000\tConfirm?"]));
+        var attnFired = events.Count == 1 && events[0].IsAgent && events[0].Kind == EventKind.Warning;
+        store.Settings.AgentDesktopAlerts = prevAgentAlerts;
+        check(firstSilent && hasRemoteMerged && doneFired && mutedSilent && attnFired,
+              "流程：远端 Agent 状态流转提醒、汇总入 AllAgentSessions 与静音拦截");
+
+        // 长时间无新输出疑似卡住提醒：仅关注/监听任务生效，同一次停滞只报一次，恢复后可重触发。
+        events.Clear();
+        var stHost = Host(HostKind.Slurm);
+        var mtimeOld = nowTs - 3600;
+        var mtimeOld2 = nowTs - 3500;
+        var mtimeFresh = nowTs - 60;
+        (string, int?, string[])[] StallApps(long m901) =>
+        [
+            ("squeue", 0, ["901|relax|RUNNING|1:00:00|2:00:00|1|cn01|cpu", "902|other|RUNNING|1:00:00|2:00:00|1|cn02|cpu"]),
+            ("apps", 0, [
+                "@@SI:DIR 901|/home/demo/w1", "kind=nep", $"mtime={m901}", "total=100", "last=10 0.1", "done=0",
+                "@@SI:DIR 902|/home/demo/w2", "kind=nep", $"mtime={mtimeOld}", "total=100", "last=10 0.1", "done=0",
+            ]),
+        ];
+        await Ingest(stHost, StallApps(mtimeOld));
+        if (engine.Snapshots[stHost.Id].Jobs.FirstOrDefault(j => j.Id == "901") is { } j901)
+            engine.ToggleStar(stHost.Id, j901);
+        var stallOffSilent = events.Count == 0;
+        store.Settings.AlertStalled = true;
+        await Ingest(stHost, StallApps(mtimeOld));
+        var stallStarredFired = events.Count == 1 && events[0].Kind == EventKind.Warning && events[0].JobID == "901";
+        events.Clear();
+        await Ingest(stHost, StallApps(mtimeOld));
+        var stallDeduped = events.Count == 0;
+        await Ingest(stHost, StallApps(mtimeFresh));
+        await Ingest(stHost, StallApps(mtimeOld2));
+        var stallReArmed = events.Count == 1 && events[0].JobID == "901";
+        store.Settings.AlertStalled = false;
+        check(stallOffSilent && stallStarredFired && stallDeduped && stallReArmed,
+              "流程：停滞提醒仅对关注/监听生效，同停滞期不重复，恢复后可重报");
+
+        // v0.6.0：agy 归一化去重、CC Switch 模型单价匹配（未匹配省略 cost 供 UI 显示 —）、错误尾行提取与历史合并。
+        var agyNow = DateTime.UtcNow;
+        var agyHour = agyNow.ToString("yyyy-MM-ddTHH", CultureInfo.InvariantCulture);
+        RemoteAgentBucket[] agyBuckets =
+        [
+            new RemoteAgentBucket("agy", agyHour, "claude-sonnet-4-6", 2, 1_000_000, 100_000, 0, 0),
+            new RemoteAgentBucket("antigravity", agyHour, "mystery-model-x", 1, 10_000, 2_000, 0, 0),
+        ];
+        var testPrices = new Dictionary<string, AIUsage.ModelPrice>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["claude-sonnet-4-6"] = new AIUsage.ModelPrice(3e-6, 15e-6, 3e-7, 0),
+        };
+        var pricedRemote = AIUsage.RemoteSnapshot(agyBuckets, agyNow.ToLocalTime(), prices: testPrices);
+        var prTools = pricedRemote["tools"] as JsonArray ?? [];
+        var prModels = pricedRemote["dashboard"]?["models"] as JsonArray ?? [];
+        double? matchedCost = prModels.OfType<JsonObject>().FirstOrDefault(m => m["model"]?.GetValue<string>() == "claude-sonnet-4-6")?["cost"]?.GetValue<double>();
+        bool unmatchedHasKey = prModels.OfType<JsonObject>().FirstOrDefault(m => m["model"]?.GetValue<string>() == "mystery-model-x")?["cost"] != null;
+        bool agyMergedOk = DisplayLink.ToolName("agy") == "Antigravity"
+            && prTools.Count == 1 && prTools[0]?["app"]?.GetValue<string>() == "antigravity"
+            && Math.Abs((matchedCost ?? 0) - 4.5) < 1e-6 && !unmatchedHasKey
+            && pricedRemote["partialCost"]?.GetValue<bool>() == true && pricedRemote["hasCost"]?.GetValue<bool>() == true;
+
+        var tailOut = Parsers.FailureTail(["step 1\rstep 2", "", "@@SI:PATH /tmp/a.err", "line a", "line b", "line c", "line d", "line e", "line f"], 5);
+        bool tailOk = tailOut == "line b\nline c\nline d\nline e\nline f";
+
+        var hs = new HistoryStore(persist: false);
+        hs.Record(stHost.Id, new HistoryEntry { Id = "777", Name = "fail_job", State = "FAILED", Elapsed = 12, EndedAt = DateTime.Now, Dir = "/tmp/w" });
+        hs.UpdateErrorTail(stHost.Id, "777", "  CUDA out of memory  \n");
+        var mergedErr = HistoryStore.Merge(
+            [new HistoryEntry { Id = "777", Name = "fail_job", State = "FAILED", Elapsed = 12, EndedAt = DateTime.Now }],
+            hs.Entries(stHost.Id));
+        bool histErrOk = mergedErr.FirstOrDefault()?.ErrorTail == "CUDA out of memory";
+
+        var slurmErrScript = RemoteScript.FailureLogScript(stHost, "12345", "/tmp/w");
+        var directEmptyScript = RemoteScript.FailureLogScript(Host(HostKind.Direct), "99", "");
+        bool errScriptOk = slurmErrScript?.Contains("@@SI:SEC errlog") == true && directEmptyScript == null;
+
+        var tmpRoot = Path.Combine(Path.GetTempPath(), $"si-aiusage-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpRoot);
+        bool dbOk = false;
+        try
+        {
+            var dbFile = Path.Combine(tmpRoot, "cc.db");
+            var nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            using (var conn = new SqliteConnection($"Data Source={dbFile}"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"""
+                    CREATE TABLE proxy_request_logs(app_type TEXT, model TEXT, data_source TEXT, status_code INTEGER, created_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_creation_tokens INTEGER, input_token_semantics INTEGER, total_cost_usd REAL, latency_ms INTEGER, first_token_ms INTEGER, session_id TEXT, error_message TEXT);
+                    CREATE TABLE model_pricing(model_id TEXT, input_cost_per_million REAL, output_cost_per_million REAL, cache_read_cost_per_million REAL, cache_creation_cost_per_million REAL);
+                    INSERT INTO proxy_request_logs VALUES('agy', 'gemini-4-pro', 'proxy', 200, {nowSec}, 1000, 200, 0, 0, 0, 0.05, 500, 100, 's1', '');
+                    INSERT INTO model_pricing VALUES('claude-opus-4-6', 15.0, 75.0, 1.5, 18.75);
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+            var loadedPrices = AIUsage.ModelPrices(dbFile);
+            var snap = AIUsage.Snapshot(dbFile, tmpRoot, DateTime.Now, dashboard: true);
+            var snapTools = snap?["tools"] as JsonArray ?? [];
+            dbOk = loadedPrices.ContainsKey("claude-opus-4-6") && loadedPrices.ContainsKey("gemini-4-pro")
+                && snapTools.Count == 1 && snapTools[0]?["app"]?.GetValue<string>() == "antigravity";
+        }
+        finally { try { Directory.Delete(tmpRoot, true); } catch { } }
+
+        check(agyMergedOk && tailOk && histErrOk && errScriptOk && dbOk,
+              "v0.6.0：agy 归并、CC Switch 单价回退（未匹配置空）与失败日志尾部抓取/持久化");
+
+        // 副屏 AiUsageMessage：合并本机与远端用量、生成 sources[]、保证 month >= week 且去掉重模型明细。
+        var dlData = new RemoteAgentData { Buckets = agyBuckets.ToList() };
+        var dlRemote = new List<(Guid Id, string Name, RemoteAgentData Data)> { (ra.Id, "gpu-01", dlData) };
+        var dlMsgMerged = DisplayLink.AiUsageMessage(DemoData.AgentUsage, dlRemote, testPrices, agyNow.ToLocalTime());
+        var dlSources = dlMsgMerged?["sources"] as JsonArray ?? [];
+        var dlTools = dlMsgMerged?["tools"] as JsonArray ?? [];
+        bool dlNoDash = dlMsgMerged?["dashboard"] == null && dlTools.OfType<JsonObject>().All(t => t["models"] == null);
+        long dlWeekTok = dlMsgMerged?["week"]?["tokens"]?.GetValue<long>() ?? 0;
+        long dlMonthTok = dlMsgMerged?["month"]?["tokens"]?.GetValue<long>() ?? 0;
+        var dlRemoteOnly = DisplayLink.AiUsageMessage(null, dlRemote, testPrices, agyNow.ToLocalTime());
+        bool dlRemoteOnlyOk = dlRemoteOnly?["monthScope"]?.GetValue<string>() == "7d"
+            && dlRemoteOnly["month"]?["calls"]?.GetValue<int>() == 3
+            && (dlRemoteOnly["sources"] as JsonArray)?.Count == 1;
+        check(dlSources.Count == 2 && dlNoDash && dlMonthTok >= dlWeekTok && dlRemoteOnlyOk,
+              "副屏 AI：合并本机与远端用量、按来源列表、month 补齐与裁剪大模型表");
     }
 }

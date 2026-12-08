@@ -126,6 +126,7 @@ enum DemoData {
             band.limit = 6 * 3600; band.detail = "(Dependency) · cpu"; band.reason = "Dependency"
 
             s.jobs = [md, relax, eos, gpumd, phonon, band]
+            s.remoteAgents = Self.demoRemoteAgents
         case .direct:
             s.metrics = HostMetrics(cpuPercent: 41 + wave(2) * 30, load1: 9.8, cores: 32,
                                     memoryUsed: 71e9 + wave(3) * 6e9, memoryTotal: 128e9)
@@ -168,11 +169,41 @@ enum DemoData {
 }
 
 extension DemoData {
+    static var demoRemoteAgents: RemoteAgentData {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = Date()
+        func hourKey(daysAgo: Int) -> String {
+            let d = now.addingTimeInterval(Double(-daysAgo) * 86400)
+            let c = utc.dateComponents([.year, .month, .day, .hour], from: d)
+            return String(format: "%04d-%02d-%02dT%02d", c.year ?? 2026, c.month ?? 1, c.day ?? 1, c.hour ?? 0)
+        }
+        return RemoteAgentData(
+            buckets: [
+                RemoteAgentBucket(tool: "claude", hourUTC: hourKey(daysAgo: 0), model: "claude-sonnet-4-6", calls: 31, inputTokens: 165_000, outputTokens: 68_000, cacheReadTokens: 1_540_000, cacheWriteTokens: 120_000),
+                RemoteAgentBucket(tool: "claude", hourUTC: hourKey(daysAgo: 1), model: "claude-sonnet-4-6", calls: 24, inputTokens: 120_000, outputTokens: 48_000, cacheReadTokens: 1_080_000, cacheWriteTokens: 85_000),
+                RemoteAgentBucket(tool: "antigravity", hourUTC: hourKey(daysAgo: 0), model: "gemini-3-flash", calls: 18, inputTokens: 90_000, outputTokens: 32_000, cacheReadTokens: 640_000),
+                RemoteAgentBucket(tool: "codex", hourUTC: hourKey(daysAgo: 2), model: "gpt-5.4", calls: 22, inputTokens: 140_000, outputTokens: 54_000, cacheReadTokens: 920_000),
+                RemoteAgentBucket(tool: "antigravity", hourUTC: hourKey(daysAgo: 4), model: "gemini-3-flash", calls: 15, inputTokens: 75_000, outputTokens: 28_000, cacheReadTokens: 540_000),
+            ],
+            sessions: [
+                RemoteAgentSession(id: "demo-claude-1", tool: "claude", state: "working",
+                                   changedAt: now.addingTimeInterval(-45),
+                                   cwd: home + "/Li3PS4/aimd-analysis", model: "claude-sonnet-4-6", tokens: 382_000,
+                                   title: L("分析 AIMD 轨迹与离子电导率", "Analyze AIMD trajectory and conductivity")),
+                RemoteAgentSession(id: "demo-codex-2", tool: "codex", state: "done",
+                                   changedAt: now.addingTimeInterval(-900),
+                                   cwd: home + "/nep-train", model: "gpt-5.4", tokens: 194_000,
+                                   title: L("整理 DFT 训练集与剔除离群点", "Curate DFT dataset and filter outliers")),
+            ]
+        )
+    }
+
     static var agentSessions: [AgentSession] {
         let now = Date()
         var working = AgentSession(tool: "codex", id: "build", cwd: home + "/ServerIsland",
                                    title: L("验证刘海布局", "Verify island layout"), state: .working,
-                                   message: "", changedAt: now)
+                                   message: "", changedAt: now, model: "gpt-5.4", tokens: 284_000)
         working.plan.items = [
             .init(text: L("构建应用", "Build app"), status: "completed"),
             .init(text: L("渲染中英文预览", "Render Chinese and English previews"), status: "in_progress"),
@@ -183,15 +214,16 @@ extension DemoData {
             AgentSession(tool: "claude", id: "phonon", cwd: home + "/LiCoO2",
                          title: L("验证声子谱", "Validate phonon spectrum"), state: .attention,
                          message: L("等待确认运行结构优化脚本", "Approve running the relaxation script"),
-                         changedAt: now.addingTimeInterval(-180)),
+                         changedAt: now.addingTimeInterval(-180), model: "claude-sonnet-4-6", tokens: 192_000),
             AgentSession(tool: "opencode", id: "nep", cwd: home + "/nep-training",
                          title: L("训练 NEP 势函数", "Train NEP potential"), state: .done,
                          message: L("已保存训练结果", "Training results saved"),
-                         changedAt: now.addingTimeInterval(-720)),
+                         changedAt: now.addingTimeInterval(-720), model: "gemini-3-flash", tokens: 96_000),
         ]
     }
 
     static let agentUsage: [String: Any] = [
+        "hasCost": true,
         "today": ["tokens": Int64(8_400_000), "calls": 136, "cost": 4.72, "cache": 788],
         "week": ["tokens": Int64(37_600_000)],
         "days": [2_300_000, 5_100_000, 4_400_000, 7_900_000, 6_000_000, 3_500_000, 8_400_000] as [Int64],
@@ -199,10 +231,10 @@ extension DemoData {
             "mix": [1_500_000, 400_000, 6_300_000, 200_000] as [Int64],
             "tps": 94,
             "models": [
-                ["model": "gpt-5.4", "tokens": Int64(5_300_000), "calls": 77],
-                ["model": "claude-sonnet-4-6", "tokens": Int64(2_600_000), "calls": 43],
-                ["model": "gemini-3-flash", "tokens": Int64(420_000), "calls": 13],
-                ["model": "o4-mini", "tokens": Int64(80_000), "calls": 3],
+                ["model": "gpt-5.4", "tokens": Int64(5_300_000), "calls": 77, "cost": 2.85],
+                ["model": "claude-sonnet-4-6", "tokens": Int64(2_600_000), "calls": 43, "cost": 1.62],
+                ["model": "gemini-3-flash", "tokens": Int64(420_000), "calls": 13, "cost": 0.18],
+                ["model": "o4-mini", "tokens": Int64(80_000), "calls": 3, "cost": 0.07],
             ],
         ],
         "tools": [

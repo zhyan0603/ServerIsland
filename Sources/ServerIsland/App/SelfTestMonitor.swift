@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 /// 自检：异常情况下不误报（队列查询失败、结果未知、通知合并）、配置文件损坏时不被覆盖。
 enum SelfTestMonitor {
@@ -437,6 +438,226 @@ enum SelfTestMonitor {
                                 (base.addingTimeInterval(6 * h), 7), (base.addingTimeInterval(7 * h), 3)], now: base.addingTimeInterval(8 * h))
         check(w?.tokens == 10 && w?.reset == base.addingTimeInterval(11 * h)
               && AIUsage.window([(base, 1)], now: base.addingTimeInterval(5 * h)) == nil, "AI 用量：Claude 的 5 小时窗口")
+
+        // 远端 AI Agent 多工具（Claude / Codex / Antigravity / OpenCode）解析、缓存与衰减。
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let raNow = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 10))!
+        let tsRecent = Int(raNow.timeIntervalSince1970) - 60
+        let raParsed = Parsers.remoteAgents([
+            "F\t/home/demo/.claude/projects/p1/s1.jsonl\t100:10",
+            "U\tclaude\t2026-12-02T02\tclaude-sonnet-4-6\t8\t1000\t400\t6000\t200",
+            "U\t2026-12-01T02\tgemini-3-pro\t5\t500\t200\t4300",
+            "S\tclaude\tsid-c\tworking\t\(tsRecent)\t/home/demo/proj\tclaude-sonnet-4-6\t7600\t修复脚本",
+            "S\tsid-a\tdone\t\(tsRecent - 60)\t检查超算作业",
+            "K\t/home/demo/.codex/sessions/2026/12/02/r.jsonl",
+        ])
+        check(raParsed.buckets.count == 2
+              && raParsed.buckets[0].tool == "claude" && raParsed.buckets[0].cacheWriteTokens == 200
+              && raParsed.buckets[1].tool == "antigravity" && raParsed.buckets[1].cacheWriteTokens == 0
+              && raParsed.sessions.count == 2
+              && raParsed.sessions[0].tool == "claude" && raParsed.sessions[0].cwd == "/home/demo/proj"
+              && raParsed.sessions[0].model == "claude-sonnet-4-6" && raParsed.sessions[0].tokens == 7600
+              && raParsed.sessions[1].tool == "antigravity"
+              && raParsed.files.count == 1 && raParsed.keptPaths.contains("/home/demo/.codex/sessions/2026/12/02/r.jsonl"),
+              "远端 Agent：多工具 F/K/U/S 与旧格式兼容解析")
+
+        let cachedCodexFile = RemoteAgentFile(
+            path: "/home/demo/.codex/sessions/2026/12/02/r.jsonl",
+            sig: "200:20",
+            buckets: [RemoteAgentBucket(tool: "codex", hourUTC: "2026-12-02T03", model: "gpt-5.4",
+                                        calls: 2, inputTokens: 300, outputTokens: 100, cacheReadTokens: 600)],
+            sessions: [RemoteAgentSession(id: "codex-1", tool: "codex", state: "attention",
+                                          changedAt: raNow.addingTimeInterval(-100),
+                                          cwd: "/home/demo/cx", model: "gpt-5.4", tokens: 1000, title: "Need confirm")]
+        )
+        let resolvedRA = MonitorEngine.resolveRemoteAgents(
+            cache: ["/home/demo/.codex/sessions/2026/12/02/r.jsonl": cachedCodexFile, "/home/demo/stale.jsonl": cachedCodexFile],
+            parsed: raParsed,
+            now: raNow
+        )
+        check(resolvedRA.data.buckets.count == 3 && resolvedRA.data.sessions.count == 3
+              && resolvedRA.cache.count == 2 && resolvedRA.cache["/home/demo/stale.jsonl"] == nil,
+              "远端 Agent：按文件签名复用缓存并清理失效文件")
+
+        let staleWork = RemoteAgentSession(id: "s1", tool: "claude", state: "working",
+                                           changedAt: raNow.addingTimeInterval(-350), cwd: "/d", title: "w")
+        let staleAttn = RemoteAgentSession(id: "s2", tool: "codex", state: "attention",
+                                           changedAt: raNow.addingTimeInterval(-1900), cwd: "/d", title: "a")
+        let expired = RemoteAgentSession(id: "s3", tool: "opencode", state: "done",
+                                         changedAt: raNow.addingTimeInterval(-7300), cwd: "/d", title: "old")
+        check(MonitorEngine.decayRemoteAgentSession(staleWork, now: raNow)?.state == "done"
+              && MonitorEngine.decayRemoteAgentSession(staleAttn, now: raNow)?.state == "done"
+              && MonitorEngine.decayRemoteAgentSession(expired, now: raNow) == nil,
+              "远端 Agent：墙钟超时衰减与过期清理")
+
+        let raSnap = AIUsage.remoteSnapshot(from: resolvedRA.data.buckets, now: raNow, calendar: utcCal)
+        let raToday = raSnap["today"] as? [String: Any]
+        let raWeek = raSnap["week"] as? [String: Any]
+        let raTools = raSnap["tools"] as? [[String: Any]] ?? []
+        let raNoCost = (raSnap["hasCost"] as? Bool) == false
+        check(raToday?["tokens"] as? Int64 == 8_600 && raToday?["calls"] as? Int == 10
+              && raWeek?["tokens"] as? Int64 == 13_600
+              && raTools.count == 3 && raNoCost,
+              "远端 Agent：多工具聚合与无费用标记")
+
+        let demoUsage = DemoData.agentUsage
+        let merged = AIUsage.mergedSnapshot(local: demoUsage, remotes: [raSnap])
+        let mergedToday = merged?["today"] as? [String: Any]
+        let mergedDetails = merged?["dashboard"] as? [String: Any]
+        let mergedModels = mergedDetails?["models"] as? [[String: Any]] ?? []
+        let localDetails = demoUsage["dashboard"] as? [String: Any]
+        let localTps = localDetails?["tps"] as? Int
+        let mergedTps = mergedDetails?["tps"] as? Int
+        let mergedPartial = (merged?["partialCost"] as? Bool) == true
+        let mergedHasModelCost = mergedModels.contains { ($0["cost"] as? Double ?? 0) > 0 }
+        check(mergedToday?["tokens"] as? Int64 == 8_408_600
+              && mergedToday?["calls"] as? Int == 146
+              && mergedPartial && mergedTps == localTps && mergedHasModelCost,
+              "远端 Agent：与本机用量合并（partialCost、加权 tps、保留模型费用）")
+
+        // 本机直读兜底统计（无 CC Switch 数据库时直接读取 Claude / Codex 本地日志）。
+        do {
+            let localHome = FileManager.default.temporaryDirectory.appendingPathComponent("si-local-ai-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: localHome) }
+            let claudeDir = localHome.appendingPathComponent(".claude/projects/demo")
+            let codexDir = localHome.appendingPathComponent(".codex/sessions/2026/12/02")
+            try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+            let claudeLines = [
+                #"{"type":"assistant","timestamp":"2026-12-02T10:30:00+08:00","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":300,"cache_creation_input_tokens":10}}}"#,
+                #"{"type":"assistant","timestamp":"2026-12-02T10:30:01+08:00","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":300,"cache_creation_input_tokens":20}}}"#,
+            ].joined(separator: "\n") + "\n"
+            try claudeLines.write(to: claudeDir.appendingPathComponent("s1.jsonl"), atomically: true, encoding: .utf8)
+            let codexLines = [
+                #"{"type":"session_meta","timestamp":"2026-12-02T03:00:00Z","payload":{"source":"cli","cwd":"/home/demo/cx"}}"#,
+                #"{"type":"turn_context","timestamp":"2026-12-02T03:00:01Z","payload":{"model":"gpt-5.4"}}"#,
+                #"{"type":"event_msg","timestamp":"2026-12-02T03:01:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}}}"#,
+                #"{"type":"event_msg","timestamp":"2026-12-02T03:02:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":250,"cached_input_tokens":90,"output_tokens":50}}}}"#,
+            ].joined(separator: "\n") + "\n"
+            try codexLines.write(to: codexDir.appendingPathComponent("r.jsonl"), atomically: true, encoding: .utf8)
+
+            let missingDB = localHome.appendingPathComponent("nonexistent.db").path
+            let fb = AIUsage.snapshot(databasePath: missingDB, localHome: localHome.path, now: raNow, dashboard: true, calendar: utcCal)
+            let fbToday = fb?["today"] as? [String: Any]
+            let fbTools = fb?["tools"] as? [[String: Any]] ?? []
+            check(fb != nil && (fb?["hasCost"] as? Bool == false)
+                  && fbToday?["tokens"] as? Int64 == 770 && fbToday?["calls"] as? Int == 3
+                  && fbTools.count == 2,
+                  "AI 用量：无 CC Switch 数据库时直接从本地日志兜底统计")
+        } catch {
+            check(false, "AI 用量：本地兜底临时目录创建失败：\(error)")
+        }
+
+        // 在本机 bash + python3 上真实跑一遍远端 Agent 采集脚本（4 工具 + SI_ASIG 缓存命中）。
+        do {
+            let pyCheck = Process()
+            pyCheck.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            pyCheck.arguments = ["python3", "-c", "import sqlite3"]
+            try? pyCheck.run(); pyCheck.waitUntilExit()
+            if pyCheck.terminationStatus == 0 {
+                let rHome = FileManager.default.temporaryDirectory.appendingPathComponent("si-remote-agents-\(UUID().uuidString)")
+                defer { try? FileManager.default.removeItem(at: rHome) }
+                let now = Date()
+                let isoFmt = ISO8601DateFormatter()
+                isoFmt.formatOptions = [.withInternetDateTime]
+                isoFmt.timeZone = TimeZone(secondsFromGMT: 8 * 3600)
+                let isoRecent = isoFmt.string(from: now.addingTimeInterval(-20))
+                let utcDayFmt = DateFormatter()
+                utcDayFmt.locale = Locale(identifier: "en_US_POSIX")
+                utcDayFmt.timeZone = TimeZone(secondsFromGMT: 0)
+                utcDayFmt.dateFormat = "yyyy/MM/dd"
+                let dayPath = utcDayFmt.string(from: now)
+
+                let agDir = rHome.appendingPathComponent(".gemini/antigravity/brain/ag-1/.system_generated/logs")
+                let clDir = rHome.appendingPathComponent(".claude/projects/demo")
+                let cxDir = rHome.appendingPathComponent(".codex/sessions/\(dayPath)")
+                let ocDir = rHome.appendingPathComponent(".local/share/opencode")
+                for u in [agDir, clDir, cxDir, ocDir] {
+                    try FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+                }
+
+                let agLog = [
+                    #"{"type":"USER_INPUT","created_at":"\#(isoRecent)","cwd":"/home/demo/ag","content":"Check nodes"}"#,
+                    #"{"type":"PLANNER_RESPONSE","step_index":0,"created_at":"\#(isoRecent)","model":"gemini-3-pro","input_tokens":100,"output_tokens":50,"cache_read_tokens":200,"cache_write_tokens":30,"tool_calls":[{"name":"run_command"}]}"#,
+                ].joined(separator: "\n") + "\n"
+                try agLog.write(to: agDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+
+                let clLog = [
+                    #"{"type":"user","timestamp":"\#(isoRecent)","cwd":"/home/demo/cl","message":{"content":"<local-command>ignore</local-command>"}}"#,
+                    #"{"type":"user","timestamp":"\#(isoRecent)","cwd":"/home/demo/cl","message":{"content":"Fix script"}}"#,
+                    #"{"type":"assistant","timestamp":"\#(isoRecent)","message":{"id":"dup1","model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":200,"output_tokens":80,"cache_read_input_tokens":500,"cache_creation_input_tokens":40}}}"#,
+                    #"{"type":"assistant","timestamp":"\#(isoRecent)","message":{"id":"dup1","model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":200,"output_tokens":80,"cache_read_input_tokens":500,"cache_creation_input_tokens":40}}}"#,
+                ].joined(separator: "\n") + "\n"
+                try clLog.write(to: clDir.appendingPathComponent("cl-1.jsonl"), atomically: true, encoding: .utf8)
+
+                let cxLog = [
+                    #"{"type":"session_meta","timestamp":"\#(isoRecent)","payload":{"source":"cli","cwd":"/home/demo/cx"}}"#,
+                    #"{"type":"turn_context","timestamp":"\#(isoRecent)","payload":{"model":"gpt-5.4"}}"#,
+                    #"{"type":"event_msg","timestamp":"\#(isoRecent)","payload":{"type":"task_started","turn_id":"t1"}}"#,
+                    #"{"type":"event_msg","timestamp":"\#(isoRecent)","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}}}"#,
+                    #"{"type":"event_msg","timestamp":"\#(isoRecent)","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":250,"cached_input_tokens":90,"output_tokens":50}}}}"#,
+                ].joined(separator: "\n") + "\n"
+                try cxLog.write(to: cxDir.appendingPathComponent("cx-1.jsonl"), atomically: true, encoding: .utf8)
+
+                let ocDb = ocDir.appendingPathComponent("opencode.db").path
+                let seedOc = Process()
+                seedOc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                let tsMs = Int64(now.addingTimeInterval(-15).timeIntervalSince1970 * 1000)
+                seedOc.arguments = ["python3", "-c", """
+                import sqlite3, json, sys
+                conn = sqlite3.connect(sys.argv[1])
+                conn.execute("CREATE TABLE session (id TEXT, title TEXT, directory TEXT, parent_id TEXT)")
+                conn.execute("CREATE TABLE message (session_id TEXT, time_created INTEGER, data TEXT)")
+                conn.execute("INSERT INTO session VALUES ('oc-1', 'OpenCode fix', '/home/demo/oc', '')")
+                conn.execute("INSERT INTO message VALUES ('oc-1', ?, ?)", (int(sys.argv[2]), json.dumps({"role":"assistant","modelID":"qwen-3-coder","tokens":{"input":90,"output":30,"cache":{"read":150,"write":10}},"time":{"completed":int(sys.argv[2])}})))
+                conn.commit()
+                """, ocDb, "\(tsMs)"]
+                try seedOc.run(); seedOc.waitUntilExit()
+
+                func runAgentsScript(_ sigs: [String: String]) -> RemoteAgentData {
+                    let body = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.remoteAgentsScript(signatures: sigs) + "\nprintf '@@SI:RC 0\\n@@SI:END\\n'"
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: "/bin/bash")
+                    p.arguments = ["-s"]
+                    var env = ProcessInfo.processInfo.environment
+                    env["HOME"] = rHome.path
+                    p.environment = env
+                    let inp = Pipe(), outp = Pipe()
+                    p.standardInput = inp; p.standardOutput = outp; p.standardError = outp
+                    try? p.run()
+                    try? inp.fileHandleForWriting.write(contentsOf: Data(body.utf8))
+                    try? inp.fileHandleForWriting.close()
+                    let text = String(decoding: outp.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    p.waitUntilExit()
+                    let sec = RemoteScript.parse(text).sections["agents"]
+                    return Parsers.remoteAgents(sec?.lines ?? [])
+                }
+
+                let firstRun = runAgentsScript([:])
+                let toolsSeen = Set(firstRun.buckets.map(\.tool))
+                let sessToolsSeen = Set(firstRun.sessions.map(\.tool))
+                let clTotal = firstRun.buckets.filter { $0.tool == "claude" }.reduce(0) { $0 + $1.inputTokens + $1.outputTokens + $1.cacheReadTokens + $1.cacheWriteTokens }
+                let cxTotal = firstRun.buckets.filter { $0.tool == "codex" }.reduce(0) { $0 + $1.inputTokens + $1.outputTokens + $1.cacheReadTokens + $1.cacheWriteTokens }
+                check(toolsSeen == Set(["antigravity", "claude", "codex", "opencode"])
+                      && sessToolsSeen == Set(["antigravity", "claude", "codex", "opencode"])
+                      && clTotal == 820 && cxTotal == 300
+                      && firstRun.sessions.first { $0.tool == "claude" }?.title == "Fix script"
+                      && firstRun.sessions.first { $0.tool == "codex" }?.state == "working",
+                      "远端 Agent 采集脚本：4 工具读取、Claude 去重、Codex 增量差值")
+
+                let cacheMap = Dictionary(uniqueKeysWithValues: firstRun.files.map { ($0.path, $0) })
+                let sigMap = cacheMap.mapValues(\.sig)
+                let secondRun = runAgentsScript(sigMap)
+                let cacheRound = MonitorEngine.resolveRemoteAgents(cache: cacheMap, parsed: secondRun, now: now)
+                check(secondRun.keptPaths.count == 4 && secondRun.buckets.isEmpty
+                      && cacheRound.data.buckets.count == firstRun.buckets.count
+                      && cacheRound.data.sessions.count == firstRun.sessions.count,
+                      "远端 Agent 采集脚本：未变更文件走 K 行签名缓存复用")
+            }
+        } catch {
+            check(false, "远端 Agent 脚本实测失败：\(error)")
+        }
     }
 
     /// 一段样例输出：每段 (名字, 退出码, 行)；退出码为 nil 时这段整个缺失（输出被截断等）。
@@ -573,6 +794,153 @@ enum SelfTestMonitor {
             await ingest(sa, [("squeue", 0, ["700_1|scan|RUNNING|0:10|1:00:00|1|cn01|cpu|700|1", "700_[2-5]|scan|PENDING|0:00|1:00:00|1|(Priority)|cpu|700|[2-5]"])])
             if let g = engine.snapshots[sa.id]?.jobs.first { engine.toggleStar(hostID: sa.id, job: g) }
             results.items.append((store.settings.starredJobs.last?.jobID == "700" && engine.isStarred(sa.id, "700"), "关注：数组作业按主编号关注"))
+
+            // 远端 AI Agent：首次采集不误报，状态切换到 done/attention 时触发桌面提醒，静音主机不报。
+            events = []
+            let prevAgentAlerts = store.settings.agentDesktopAlerts
+            store.settings.agentDesktopAlerts = true
+            let ra = host(.direct) { $0.readRemoteAgents = true; $0.enabled = true }
+            let nowTs = Int(Date().timeIntervalSince1970)
+            await ingest(ra, [("procs", 0, []), ("agents", 0, ["S\tclaude\tr1\tworking\t\(nowTs)\t/home/demo/app\tclaude-sonnet-4-6\t5000\tFix bug"])])
+            let firstSilent = events.isEmpty
+            let mergedSessions = engine.allAgentSessions
+            let hasRemoteMerged = mergedSessions.contains { $0.hostID == ra.id && $0.model == "claude-sonnet-4-6" && $0.tokens == 5000 }
+            await ingest(ra, [("procs", 0, []), ("agents", 0, ["S\tclaude\tr1\tdone\t\(nowTs)\t/home/demo/app\tclaude-sonnet-4-6\t5000\tFix bug"])])
+            let doneFired = events.count == 1 && events.first?.isAgent == true && events.first?.kind == .finished
+            events = []
+            if let idx = store.settings.hosts.firstIndex(where: { $0.id == ra.id }) { store.settings.hosts[idx].muted = true }
+            await ingest(ra, [("procs", 0, []), ("agents", 0, ["S\tclaude\tr1\tattention\t\(nowTs)\t/home/demo/app\tclaude-sonnet-4-6\t5000\tFix bug"])])
+            let mutedSilent = events.isEmpty
+            if let idx = store.settings.hosts.firstIndex(where: { $0.id == ra.id }) { store.settings.hosts[idx].muted = false }
+            await ingest(ra, [("procs", 0, []), ("agents", 0, ["S\tcodex\tr2\tattention\t\(nowTs)\t/home/demo/app\tgpt-5.4\t2000\tConfirm?"])])
+            let attnFired = events.count == 1 && events.first?.isAgent == true && events.first?.kind == .warning
+            store.settings.agentDesktopAlerts = prevAgentAlerts
+            results.items.append((firstSilent && hasRemoteMerged && doneFired && mutedSilent && attnFired,
+                                  "流程：远端 Agent 状态流转提醒、汇总入 allAgentSessions 与静音拦截"))
+
+            // 长时间无新输出疑似卡住提醒：仅关注/监听任务生效，同一次停滞只报一次，恢复后可重触发。
+            events = []
+            let stHost = host(.slurm)
+            let mtimeOld = nowTs - 3600
+            let mtimeOld2 = nowTs - 3500
+            let mtimeFresh = nowTs - 60
+            func stallApps(_ m901: Int) -> [(String, Int32?, [String])] {
+                [
+                    ("squeue", 0, ["901|relax|RUNNING|1:00:00|2:00:00|1|cn01|cpu", "902|other|RUNNING|1:00:00|2:00:00|1|cn02|cpu"]),
+                    ("apps", 0, [
+                        "@@SI:DIR 901|/home/demo/w1", "kind=nep", "mtime=\(m901)", "total=100", "last=10 0.1", "done=0",
+                        "@@SI:DIR 902|/home/demo/w2", "kind=nep", "mtime=\(mtimeOld)", "total=100", "last=10 0.1", "done=0",
+                    ]),
+                ]
+            }
+            await ingest(stHost, stallApps(mtimeOld))
+            if let j901 = engine.snapshots[stHost.id]?.jobs.first(where: { $0.id == "901" }) {
+                engine.toggleStar(hostID: stHost.id, job: j901)
+            }
+            let stallOffSilent = events.isEmpty
+            store.settings.alertStalled = true
+            await ingest(stHost, stallApps(mtimeOld))
+            let stallStarredFired = events.count == 1 && events.first?.kind == .warning && events.first?.jobID == "901"
+            events = []
+            await ingest(stHost, stallApps(mtimeOld))
+            let stallDeduped = events.isEmpty
+            await ingest(stHost, stallApps(mtimeFresh))
+            await ingest(stHost, stallApps(mtimeOld2))
+            let stallReArmed = events.count == 1 && events.first?.jobID == "901"
+            store.settings.alertStalled = false
+            results.items.append((stallOffSilent && stallStarredFired && stallDeduped && stallReArmed,
+                                  "流程：停滞提醒仅对关注/监听生效，同停滞期不重复，恢复后可重报"))
+
+            // v0.6.0：agy 归一化去重、CC Switch 模型单价匹配（未匹配省略 cost 供 UI 显示 —）、错误尾行提取与历史合并。
+            let agyBucketNow = Date()
+            var utcCal = Calendar(identifier: .gregorian)
+            utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+            let iso = ISO8601DateFormatter()
+            iso.timeZone = TimeZone(secondsFromGMT: 0)
+            let agyHourStr = iso.string(from: agyBucketNow).prefix(13)
+            let agyBuckets = [
+                RemoteAgentBucket(tool: "agy", hourUTC: String(agyHourStr), model: "claude-sonnet-4-6",
+                                  calls: 2, inputTokens: 1_000_000, outputTokens: 100_000, cacheReadTokens: 0, cacheWriteTokens: 0),
+                RemoteAgentBucket(tool: "antigravity", hourUTC: String(agyHourStr), model: "mystery-model-x",
+                                  calls: 1, inputTokens: 10_000, outputTokens: 2_000, cacheReadTokens: 0, cacheWriteTokens: 0),
+            ]
+            let testPrices: [String: AIUsage.ModelPrice] = [
+                "claude-sonnet-4-6": .init(inputPerToken: 3e-6, outputPerToken: 15e-6, cacheReadPerToken: 3e-7, cacheWritePerToken: 0),
+            ]
+            let pricedRemote = AIUsage.remoteSnapshot(from: agyBuckets, now: agyBucketNow, calendar: utcCal, prices: testPrices)
+            let prTools = pricedRemote["tools"] as? [[String: Any]] ?? []
+            let prModels = (pricedRemote["dashboard"] as? [String: Any])?["models"] as? [[String: Any]] ?? []
+            let matchedCost = prModels.first { ($0["model"] as? String) == "claude-sonnet-4-6" }?["cost"] as? Double
+            let unmatchedHasKey = prModels.first { ($0["model"] as? String) == "mystery-model-x" }?["cost"] != nil
+            let agyMergedOK = DisplayLink.toolName("agy") == "Antigravity"
+                && prTools.count == 1 && (prTools.first?["app"] as? String) == "antigravity"
+                && abs((matchedCost ?? 0) - 4.5) < 1e-6 && !unmatchedHasKey
+                && (pricedRemote["partialCost"] as? Bool) == true && (pricedRemote["hasCost"] as? Bool) == true
+
+            let tailOut = Parsers.failureTail([
+                "step 1\rstep 2",
+                "",
+                "@@SI:PATH /tmp/a.err",
+                "line a", "line b", "line c", "line d", "line e", "line f"
+            ], maxLines: 5)
+            let tailOK = tailOut == "line b\nline c\nline d\nline e\nline f"
+
+            let hs = HistoryStore(persist: false)
+            hs.record(stHost.id, HistoryEntry(id: "777", name: "fail_job", state: "FAILED", elapsed: 12, endedAt: Date(), dir: "/tmp/w"))
+            hs.updateErrorTail(host: stHost.id, id: "777", tail: "  CUDA out of memory  \n")
+            let mergedErr = MonitorEngine.mergeHistory(
+                server: [HistoryEntry(id: "777", name: "fail_job", state: "FAILED", elapsed: 12, endedAt: Date())],
+                local: hs.entries(for: stHost.id)
+            )
+            let histErrOK = mergedErr.first?.errorTail == "CUDA out of memory"
+
+            let slurmErrScript = RemoteScript.failureLogScript(host: stHost, jobID: "12345", dir: "/tmp/w")
+            let directEmptyScript = RemoteScript.failureLogScript(host: host(.direct), jobID: "99", dir: "")
+            let errScriptOK = slurmErrScript?.contains("@@SI:SEC errlog") == true && directEmptyScript == nil
+
+            // SQLite CC Switch model_pricing + agy app_type 去重与防重计实测
+            let tmpRoot = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("si-aiusage-test-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmpRoot) }
+            let dbFile = tmpRoot.appendingPathComponent("cc.db").path
+            var dbOK = false
+            var tdb: OpaquePointer?
+            if sqlite3_open(dbFile, &tdb) == SQLITE_OK, let tdb {
+                let nowSec = Int(Date().timeIntervalSince1970)
+                let ddl = """
+                CREATE TABLE proxy_request_logs(app_type TEXT, model TEXT, data_source TEXT, status_code INTEGER, created_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_creation_tokens INTEGER, input_token_semantics INTEGER, total_cost_usd REAL, latency_ms INTEGER, first_token_ms INTEGER, session_id TEXT, error_message TEXT);
+                CREATE TABLE model_pricing(model_id TEXT, input_cost_per_million REAL, output_cost_per_million REAL, cache_read_cost_per_million REAL, cache_creation_cost_per_million REAL);
+                INSERT INTO proxy_request_logs VALUES('agy', 'gemini-4-pro', 'proxy', 200, \(nowSec), 1000, 200, 0, 0, 0, 0.05, 500, 100, 's1', '');
+                INSERT INTO model_pricing VALUES('claude-opus-4-6', 15.0, 75.0, 1.5, 18.75);
+                """
+                sqlite3_exec(tdb, ddl, nil, nil, nil)
+                sqlite3_close(tdb)
+                let loadedPrices = AIUsage.modelPrices(databasePath: dbFile)
+                let snap = AIUsage.snapshot(databasePath: dbFile, localHome: tmpRoot.path, now: Date(), dashboard: true)
+                let snapTools = snap?["tools"] as? [[String: Any]] ?? []
+                dbOK = loadedPrices["claude-opus-4-6"] != nil && loadedPrices["gemini-4-pro"] != nil
+                    && snapTools.count == 1 && (snapTools.first?["app"] as? String) == "antigravity"
+            }
+
+            results.items.append((agyMergedOK && tailOK && histErrOK && errScriptOK && dbOK,
+                                  "v0.6.0：agy 归并、CC Switch 单价回退（未匹配置空）与失败日志尾部抓取/持久化"))
+
+            // 副屏 aiUsageMessage：合并本机与远端用量、生成 sources[]、保证 month >= week 且去掉重模型明细。
+            var dlData = RemoteAgentData()
+            dlData.buckets = agyBuckets
+            let dlRemote = [(id: ra.id, name: "gpu-01", data: dlData)]
+            let dlMsgMerged = DisplayLink.aiUsageMessage(local: DemoData.agentUsage, remotes: dlRemote, prices: testPrices, now: agyBucketNow, calendar: utcCal)
+            let dlSources = dlMsgMerged?["sources"] as? [[String: Any]] ?? []
+            let dlTools = dlMsgMerged?["tools"] as? [[String: Any]] ?? []
+            let dlHasNoDash = dlMsgMerged?["dashboard"] == nil && dlTools.allSatisfy { $0["models"] == nil }
+            let dlMonth = dlMsgMerged?["month"] as? [String: Any]
+            let dlWeekTok = (dlMsgMerged?["week"] as? [String: Any])?["tokens"] as? Int64 ?? 0
+            let dlRemoteOnly = DisplayLink.aiUsageMessage(local: nil, remotes: dlRemote, prices: testPrices, now: agyBucketNow, calendar: utcCal)
+            let dlRemoteOnlyOK = (dlRemoteOnly?["monthScope"] as? String) == "7d"
+                && ((dlRemoteOnly?["month"] as? [String: Any])?["calls"] as? Int) == 3
+                && (dlRemoteOnly?["sources"] as? [[String: Any]])?.count == 1
+            results.items.append((dlSources.count == 2 && dlHasNoDash && ((dlMonth?["tokens"] as? Int64 ?? 0) >= dlWeekTok) && dlRemoteOnlyOK,
+                                  "副屏 AI：合并本机与远端用量、按来源列表、month 补齐与裁剪大模型表"))
             sem.signal()
         }
         while sem.wait(timeout: .now()) == .timedOut { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }

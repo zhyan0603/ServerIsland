@@ -14,6 +14,9 @@ public sealed record IslandPage(PageKind Kind, Guid Host = default, string Job =
 public sealed class IslandState
 {
     public bool Hovering;
+    public bool IsAgentMode { get; private set; }
+    public bool AgentSessionsTab;
+    public event Action? ModeChanged;
     public bool Pinned;
     /// 合并的空闲机器是否临时展开。
     public bool ShowIdle;
@@ -36,6 +39,17 @@ public sealed class IslandState
     {
         Jobs = new JobsFilter(Host: host);
         Page = new IslandPage(PageKind.Jobs);
+    }
+
+    /// 切换服务器监控与 AI Agent 模式。
+    public void ToggleAgentMode() => SelectAgentMode(!IsAgentMode);
+
+    public void SelectAgentMode(bool showAgents)
+    {
+        if (IsAgentMode == showAgents) return;
+        IsAgentMode = showAgents;
+        Page = IslandPage.List;
+        ModeChanged?.Invoke();
     }
 
     IslandPage _page = IslandPage.List;
@@ -63,6 +77,7 @@ public sealed class IslandState
     public Action RequestRebuild = () => { };
 
     public double ContentHeight(List<(HostConfig Host, HostSnapshot Snap)> hosts, bool fold) =>
+        IsAgentMode ? IslandLayout.AgentHeight :
         Page.Kind == PageKind.List ? IslandLayout.ContentHeight(hosts, fold, ShowIdle) : IslandLayout.PageHeight;
 
     public T StateFor<T>(Func<T> create) where T : PageStateBase
@@ -106,6 +121,7 @@ public sealed class HistoryState : PageStateBase
     public List<HistoryEntry>? Entries;
     public bool FromServer;
     public bool Started;
+    public HashSet<string> ExpandedErrors = new(StringComparer.Ordinal);
 }
 
 public sealed class PickerState : PageStateBase
@@ -148,4 +164,7 @@ public sealed class AllJobsState : PageStateBase
 {
     public Avalonia.Controls.TextBox? SearchBox;
     public Avalonia.Vector ScrollOffset;
+    public bool ShowHistory;
+    public int HistoryOutcome;   // 0=全部 1=已完成 2=失败/超时
+    public HashSet<string> ExpandedErrors = new(StringComparer.Ordinal);
 }

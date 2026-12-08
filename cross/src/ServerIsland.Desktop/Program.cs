@@ -13,10 +13,17 @@ static class Program
     public static int Main(string[] args)
     {
         // 作为 AI 编程工具的钩子被调用：记一条会话事件就退出（见 AgentMonitor.cs）。不打印任何东西，越快越好。
-        //   ServerIsland --agent-event claude|opencode [事件 JSON；不给就从标准输入读]
+        //   ServerIsland --agent-event claude|opencode [事件 JSON]，或 antigravity <PreInvocation|Stop>（从 stdin 读）
         if (Index(args, "--agent-event") is { } ae && ae + 1 < args.Length)
         {
-            AgentEvents.Record(args[ae + 1], ae + 2 < args.Length ? args[ae + 2] : null);
+            var tool = args[ae + 1];
+            var extra = ae + 2 < args.Length ? args[ae + 2] : null;
+            if (tool == "antigravity")
+            {
+                AgentEvents.Record(tool, null, hook: extra);
+                Console.WriteLine("{}"); // 不干预 Antigravity 的执行。
+            }
+            else AgentEvents.Record(tool, extra);
             return 0;
         }
 
@@ -45,7 +52,7 @@ static class Program
                   --push-preview [zh|en]         打印手机推送的示例消息（不联网）
                   --ui-smoke <目录>              用演示数据在真实窗口上走一遍界面并截图（自查用）
                   --ai-usage                     读一次 CC Switch 的 AI 用量并打印（只读，开发用）
-                  --agent-event claude|opencode  AI 编程工具的钩子入口（由钩子调用，不要手动运行）
+                  --agent-event <tool>           AI 编程工具的钩子入口（由钩子调用，不要手动运行）
                 """);
             return 0;
         }

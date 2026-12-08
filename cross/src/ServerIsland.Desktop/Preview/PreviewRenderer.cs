@@ -67,7 +67,7 @@ public static class PreviewRenderer
             LiveScope.Begin();
             Control? content = mode switch
             {
-                IslandMode.Collapsed => views.Collapsed(),
+                IslandMode.Collapsed => views.Collapsed(st.IsAgentMode),
                 IslandMode.Toast => views.Toast(new IslandEvent(EventKind.Finished, L("relax_LiCoO2_hse 已完成", "relax_LiCoO2_hse finished"),
                     L("VASP 结构优化 23 离子步 · 用时 6:41:10", "VASP relaxation 23 ionic steps · took 6:41:10"), L("HPC 集群", "HPC Cluster"))),
                 IslandMode.Expanded => views.Expanded(Math.Min(ch, IslandLayout.MaxContentHeight), spec.Scrolls, spec.Width),
@@ -185,9 +185,11 @@ public static class PreviewRenderer
             Entries =
             [
                 new HistoryEntry { Id = "8811920", Name = "relax_Li3PS4_pbe", State = "COMPLETED", Elapsed = 4_210, EndedAt = DateTime.Now.AddMinutes(-35), ExitCode = "0:0", Dir = "/home/demo/projects/Li3PS4/relax" },
-                new HistoryEntry { Id = "8811877", Name = "aimd_LGPS_600K", State = "TIMEOUT", Elapsed = 172_800, EndedAt = DateTime.Now.AddHours(-3), ExitCode = "0:15" },
+                new HistoryEntry { Id = "8811877", Name = "aimd_LGPS_600K", State = "TIMEOUT", Elapsed = 172_800, EndedAt = DateTime.Now.AddHours(-3), ExitCode = "0:15",
+                                   ErrorTail = "slurmstepd: error: *** JOB 8811877 ON cn014 CANCELLED AT 2026-12-08T04:12:00 DUE TO TIME LIMIT ***" },
                 new HistoryEntry { Id = "8811702", Name = "eos_scan", State = "COMPLETED", Elapsed = 1_800, EndedAt = DateTime.Now.AddHours(-6), Note = L("数组 38✓ 2✗", "array 38✓ 2✗") },
-                new HistoryEntry { Id = "8811650", Name = "phonon_Si_333", State = "FAILED", Elapsed = 210, EndedAt = DateTime.Now.AddHours(-9), ExitCode = "1:0" },
+                new HistoryEntry { Id = "8811650", Name = "phonon_Si_333", State = "FAILED", Elapsed = 210, EndedAt = DateTime.Now.AddHours(-9), ExitCode = "1:0",
+                                   ErrorTail = "slurmstepd: error: Detected 1 oom_kill event in StepId=8811650.batch.\nMemory cgroup out of memory: Killed process 41208 (vasp_std)" },
                 new HistoryEntry { Id = "8810412", Name = "nep_train_LiF", State = HistoryEntry.EndedUnknown, Elapsed = 86_400, EndedAt = DateTime.Now.AddDays(-3),
                                    Note = L("ServerIsland 未运行时结束", "ended while ServerIsland wasn't running"), Dir = "/home/demo/nep/LiF" },
             ],
@@ -230,10 +232,25 @@ public static class PreviewRenderer
         st.PageState = new PickerState { Started = true, Procs = boxSnap.Jobs.Select(j => j.Clone()).ToList() };
         Save(IslandScene(IslandMode.Expanded, st), "page-picker");
 
-        // 全部任务（跨服务器）、只看关注的运行中任务、没有匹配
+        // 全部任务（跨服务器）、历史记录、只看关注的运行中任务、没有匹配
+        foreach (var e in new[]
+        {
+            new HistoryEntry { Id = "8811920", Name = "relax_Li3PS4_pbe", State = "COMPLETED", Elapsed = 4_210, EndedAt = DateTime.Now.AddMinutes(-35), ExitCode = "0:0", Dir = "/home/demo/projects/Li3PS4/relax" },
+            new HistoryEntry { Id = "8811877", Name = "aimd_LGPS_600K", State = "TIMEOUT", Elapsed = 172_800, EndedAt = DateTime.Now.AddHours(-3), ExitCode = "0:15",
+                               ErrorTail = "slurmstepd: error: *** JOB 8811877 ON cn014 CANCELLED AT 2026-12-08T04:12:00 DUE TO TIME LIMIT ***" },
+            new HistoryEntry { Id = "8811650", Name = "phonon_Si_333", State = "FAILED", Elapsed = 210, EndedAt = DateTime.Now.AddHours(-9), ExitCode = "1:0", Dir = "/home/demo/projects/Si/phonon_333",
+                               ErrorTail = "slurmstepd: error: Detected 1 oom_kill event in StepId=8811650.batch.\nMemory cgroup out of memory: Killed process 41208 (vasp_std)" },
+        })
+            engine.History.Record(hpc.Id, e);
+        engine.History.Record(box.Id, new HistoryEntry { Id = "31009", Name = "nep_train_LLZO", State = "COMPLETED", Elapsed = 18_400, EndedAt = DateTime.Now.AddMinutes(-15), Dir = "/home/demo/projects/Li3PS4/nep-train" });
+
         st = new IslandState { Hovering = true };
         st.OpenAllJobs();
         Save(IslandScene(IslandMode.Expanded, st), "page-all-jobs");
+        st = new IslandState { Hovering = true };
+        st.OpenAllJobs();
+        st.PageState = new AllJobsState { ShowHistory = true };
+        Save(IslandScene(IslandMode.Expanded, st), "page-all-jobs-history");
         st = new IslandState { Hovering = true };
         st.OpenAllJobs();
         st.Jobs = new JobsFilter(Status: JobsStatus.Running, StarredOnly: true);
@@ -255,6 +272,15 @@ public static class PreviewRenderer
         st = new IslandState { Hovering = true, Floating = true };
         Save(IslandScene(IslandMode.Expanded, st), "pet-panel");
 
+        // Agent 看板（点击小章鱼进入）
+        st = new IslandState { Hovering = true };
+        st.ToggleAgentMode();
+        Save(IslandScene(IslandMode.Expanded, st), "page-agents");
+        Save(IslandScene(IslandMode.Collapsed, st, 760, 120), "agents-collapsed");
+        st = new IslandState { Hovering = true, AgentSessionsTab = true };
+        st.ToggleAgentMode();
+        Save(IslandScene(IslandMode.Expanded, st), "page-agents-sessions");
+
         // 官网用：桌面上的小章鱼 + 它旁边展开的面板（Windows / Linux 版）
         {
             var stp = new IslandState { Hovering = true, Floating = true };
@@ -272,14 +298,10 @@ public static class PreviewRenderer
             surface.HorizontalAlignment = HorizontalAlignment.Left;
             surface.VerticalAlignment = VerticalAlignment.Top;
             surface.Margin = new Thickness(0, -40, 0, 0);
-            var pet = new Border
+            var pet = new PetView(PetMood.Working, PetWindow.SpriteSize)
             {
-                Width = 52, Height = 52, CornerRadius = new CornerRadius(18), Background = Brushes.Black,
-                BorderBrush = Hue.W(0.14).B(), BorderThickness = new Thickness(1),
-                BoxShadow = new BoxShadows(new BoxShadow { Blur = 10, OffsetY = 3, Color = Colors.Black.WithAlpha(0.45) }),
-                Child = new PetView(PetMood.Working, 30) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
                 HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(panelSize.Width / 2 - 26, panelSize.Height - 40 - IslandSurface.ShadowMargin + 10, 0, 0),
+                Margin = new Thickness(panelSize.Width / 2 - PetWindow.SpriteSize / 2, panelSize.Height - 40 - IslandSurface.ShadowMargin + 14, 0, 0),
             };
             var badge = new Border
             {
@@ -298,7 +320,7 @@ public static class PreviewRenderer
         }
         var pets = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 18, Margin = new Thickness(20) };
         foreach (var mood in Enum.GetValues<PetMood>())
-            pets.Children.Add(new Border { Width = 52, Height = 52, CornerRadius = new CornerRadius(18), Background = Brushes.Black, Child = new PetView(mood, 30) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } });
+            pets.Children.Add(new PetView(mood, PetWindow.SpriteSize) { VerticalAlignment = VerticalAlignment.Center });
         var pw = new Window { Width = 460, Height = 100, Content = new Grid { Background = Wallpaper(), Children = { pets } } };
         pw.Show();
         Save(pw, "pet-moods");
@@ -420,6 +442,11 @@ public static class PreviewRenderer
                 dw.Show();
                 Save(dw, "settings-display" + (variant == ThemeVariant.Dark ? "-dark" : ""));
                 dw.Close();
+                var aw = new SettingsWindow(store, engine, prompter, SettingsPageKind.Agents)
+                    { RequestedThemeVariant = variant, Width = 900, Height = 900 };
+                aw.Show();
+                Save(aw, "settings-agents" + (variant == ThemeVariant.Dark ? "-dark" : ""));
+                aw.Close();
             }
             store.Settings.UsbDisplay = false;
             store.Settings.WeatherCity = "";

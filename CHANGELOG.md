@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.6.0 — 2026-12-08
+
+- **AgentIsland mode & AI coding-agent tracking**:
+  - Switch the island / desktop pet between **ServerIsland** and **AgentIsland** (`ServerIsland ⇆ AgentIsland`), showing AI token usage, 7-day trend, per-model/per-tool breakdowns, and live **Antigravity**, **Claude Code**, **Codex**, and **OpenCode** sessions with expandable plan checklists (`completed` / `in_progress` / `pending`).
+  - **Local & remote collection**: read-only remote SSH scanning (`SI_ASIG` unchanged-file skip cache, 8-day window) merges with local CC Switch logs or read-only local JSONL fallbacks; `agy` is normalized into `Antigravity` without duplicate entries or per-tool filter menus.
+  - **Automatic model pricing**: falls back to local CC Switch `model_pricing` and recent `proxy_request_logs` unit rates to estimate USD cost for direct and remote usage logs, showing `—` cleanly when unmatched.
+  - **Desktop & phone alerts**: native alerts when a session needs confirmation, finishes, or errors (`Settings → Agent`), Tako mood integration, and external display (`DisplayLink`) AI usage sync merging local and remote totals.
+- **macOS Desktop Pet mode**: macOS users can now choose **Desktop Pet** in *Settings → General → Show as* alongside the notch island, with transparent Tako sprites and a floating pet panel.
+- **Cross-server 7-day history & summary**: **All Jobs** now toggles between **Active** and **History**, merging recent 7-day records across all servers with outcome/host/search filters and a live summary strip (completed, failed, pass rate %, total duration, and total estimated cost when billing is enabled).
+- **Failure log tail preview**: When a Slurm/PBS job or monitored app run confirms failure or timeout, ServerIsland fetches the last few non-empty lines from stderr/stdout once in the background and renders a copyable, expandable error preview directly inside **History** and **All Jobs** (with zero extra idle polling).
+- **Stalled job & agent alerts**: Alerts when a starred or watched computational run stops producing new output (`Alert When Starred Job Stalls`), plus Antigravity direct session/stalled tracking and richer session details.
+- **Cross-platform (`cross/` Windows / Linux)**: Full parity for AgentIsland, remote agent parsing, CC Switch pricing fallback, stalled alerts, cross-server history + summary bar, failure log tail previews, and external display usage merging.
+
 ## v0.5.0 — 2026-11-08
 
 - **Phone push via WeCom** (Settings → Phone Push, off by default): paste a WeCom group bot's webhook and ServerIsland posts job alerts to your phone — in WeCom, or in WeChat with WeCom's WeChat plugin. By default only starred jobs push, so star the jobs you care about before you step away; you can also push all jobs or follow the island's alert settings, and pick Finished / Failed / Unknown / Started, server warnings and coding-agent alerts. Detailed messages include the job ID, partition, resources, run time against the limit, start and end times, the failure reason, app progress, the folder (last two levels, without your username) and the cost; Brief keeps just the title and server. Alerts within 10 seconds are merged, quiet hours are respected (failures can still go through), and the key lives only in the system keychain / credential store (Windows Credential Manager, Secret Service on Linux). Your phone never connects to your servers, and nothing is sent while the computer sleeps.

@@ -169,6 +169,8 @@ public sealed class HostConfig : IJsonOnDeserialized
     public bool ShowGPU { get; set; } = true;
     public bool WatchJobs { get; set; } = true;
     public bool ReadProgressFiles { get; set; } = true;
+    /// 读取远端 AI Agent（Antigravity / Claude Code / Codex / OpenCode）的只读会话日志，采集用量和近期会话。
+    public bool ReadRemoteAgents { get; set; }
     public string ProcessFilter { get; set; } = DefaultFilter;
     public string ProcessExclude { get; set; } = DefaultExclude;
     public bool ReuseConnection { get; set; } = true;
@@ -264,6 +266,8 @@ public sealed class AppSettings
     public bool AlertFinished { get; set; } = true;
     public bool AlertFailed { get; set; } = true;
     public bool AlertUnknown { get; set; } = true;
+    /// 关注（⭐）或手动监听的运行中计算任务长时间无新输出时提醒一次。
+    public bool AlertStalled { get; set; }
     /// 勿扰时段：这段时间里不响铃、不弹窗，系统通知照发但不出声（默认关）。时间是一天里的分钟数，起点晚于终点表示跨午夜。
     public bool QuietHours { get; set; }
     public int QuietStart { get; set; } = 23 * 60;
@@ -288,6 +292,7 @@ public sealed class AppSettings
     public string Currency { get; set; } = "¥";
     /// 手机推送（企业微信群机器人）。key 只存凭据库，不在这里。
     public PhonePushSettings PhonePush { get; set; } = new();
+    public bool AgentDesktopAlerts { get; set; }
 
     // —— 只有 Windows / Linux 版用到的设置 ——
     public DisplayMode DisplayMode { get; set; } = DisplayMode.Island;

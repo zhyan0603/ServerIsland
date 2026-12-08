@@ -101,15 +101,22 @@
    同日移植到 Windows / Linux 版：`Core/PhonePush.cs`（key 存凭据库，账户同样是 `wecom-webhook`：Windows 凭据管理器的目标名 `ServerIsland:wecom-webhook`，Linux 用 secret-tool）、`Desktop/Settings/PhonePushPage.cs`、事件上的 `PushInfo`、`DisplayLink.AgentsWanted`（副屏没连但推送要 Agent 时也读会话）。`--push-preview` 中英文输出和 Swift 版逐字一致；设置键名和 Mac 版一致（配置文件互通）。自检 C# 307 项，`--ui-smoke` 通过，`dotnet build -r win-x64` 通过。未验证：Windows / Linux 真机上保存 key（凭据库）和发送、真实作业结束时的推送。
    同日：App 加了主菜单（应用 / 编辑 / 窗口，`AppDelegate.makeMainMenu`，打开设置窗口时按当前语言重建）。之前没有编辑菜单，设置窗口里所有输入框的 ⌘V / ⌘C / ⌘A 都不起作用，只能右键粘贴。“退出”故意不配 ⌘Q，免得关设置窗口时误退出整个 App。
 
-## 跨平台版待办
-- USB 副屏的 C# 版（Windows / Linux）：照 `DisplayLink.swift` 和 `firmware/PROTOCOL.md` 做；注意打开串口时不能复位板子（保持 DTR、关 RTS）。
+35. 2026-12-08（两个版本，v0.6.0）：
+   - **AgentIsland 与远端多工具采集优化**：远端 Agent 采集支持多工具（Claude Code / Codex / OpenCode / Antigravity，`agy` 并入 `antigravity` 去重）；增加 `SI_ASIG` 跳过缓存、本机直接日志兜底读取；去掉顶栏多余的工具筛选按钮，直接展示分类工具用量，修复 macOS `Menu` 字体大小与模型列宽度截断；支持展开 Agent 会话的任务清单步骤（`AgentPlan`）。
+   - **远端 / 直读模型自动套用 CC Switch 单价**：复用本机 CC Switch 的 `model_pricing` 与 `proxy_request_logs` 推算远端与直读调用费用，无法匹配时明确显示 `—`。
+   - **关注任务卡住提醒**：计算软件进度超过 1 小时无推进时提醒，并防重发。
+   - **跨服务器 7 天历史 + 统计条**：全部任务页（`AllJobsPage`）新增 `[ 进行中 | 历史 ]` 切换、筛选（完成/失败/服务器/搜索）及顶部汇总条（成功/失败数、通过率、总时长、开启计费时的总费用；不含 CSV 导出）。
+   - **确认失败/超时后一次性抓取末尾错误输出**：新增 `RemoteScript.failureLogScript` / `Parsers.failureTail` / `HistoryEntry.errorTail`（绝不轮询，不塞进企业微信推送），在单机历史和全部任务历史页卡片内支持展开与一键复制。
+   - **版本号升至 `0.6.0`**（Swift `Info.plist` / C# `Directory.Build.props` / 官网 `config.js` & `index.html` / `CHANGELOG.md`），跨平台版（`cross/`）全量同步。
+   - **ESP32 副屏同步远端 Agent 用量与会话**（Swift / C# `DisplayLink` + 固件 `0.4.12`）：`sendAIUsage` 改为合并本机与全部远端（附带 CC Switch 单价推算、`month >= week` 补齐与纯远端 7 天回退），新增 `sources[]` 给副屏 `page_ai.cpp` 展示“按来源”分布页；`page_agents.cpp` 展示远端主机胶囊标签；远端采集到达或变化时立即刷新副屏（无需等 3 分钟/30 秒周期）。
 
+## 跨平台版待办
 - 降低空闲 CPU（Mac 上试用版 3–4%），详见 `cross-platform.md` 的"已知问题"。
-- Linux 真机测试（用户自己测）。
+- Linux 真机测试（用户自己测；USB 副屏和 Windows BLE 已在前期接入 `DisplayLink.cs` / `WinBle.cs`）。
 - 决定：长期保持 Swift（Mac）+ C#（Windows / Linux）两个版本，见 `cross-platform.md` 的"决策记录"。
 
 ## 想法池（用户尚未决定，参见 user-preferences.md）
 
 副屏的后续计划（小系统、时钟、总览环、蓝牙 / WiFi）见 `firmware/ROADMAP.md`。
 
-关注的任务卡住时提醒、失败时附带日志末尾几行、直连服务器的 DCU、跨服务器历史页（2026-10-21 提过，用户还没选）→ 竖屏或英文版宣传视频。签名公证、更多计算软件：用户决定不做。
+竖屏或英文版宣传视频；签名公证、更多计算软件、直连服务器 DCU/NPU、终端一键恢复会话、历史页导出 CSV：用户已明确暂不考虑或不做。

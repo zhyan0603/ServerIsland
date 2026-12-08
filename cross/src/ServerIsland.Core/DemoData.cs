@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
 using static ServerIsland.Core.Lang;
 
 namespace ServerIsland.Core;
@@ -12,6 +14,7 @@ public static class DemoData
         var a = new HostConfig("hpc-login", L("HPC 集群", "HPC Cluster"), HostKind.Slurm)
         {
             Auth = AuthMode.Interactive,
+            ReadRemoteAgents = true,
             Prices = [new PartitionPrice("", PriceUnit.Cpu, 0.03),
                       new PartitionPrice("cpu", PriceUnit.Cpu, 0.04, L("64 节点 · 共 4096 核", "64 nodes · 4096 cores")),
                       new PartitionPrice("gpu-v100", PriceUnit.Gpu, 2.5, L("16 节点 · V100 共 64 张GPU", "16 nodes · V100 64 GPUs"))],
@@ -66,6 +69,99 @@ public static class DemoData
     public static bool IsDemoHost(HostConfig h) => Aliases.Contains(h.Alias);
 
     /// 演示用的工作目录前缀。
+    public static IReadOnlyList<AgentSession> AgentSessions =>
+    [
+        new("codex", "build", Home + "/ServerIsland", L("验证刘海布局", "Verify island layout"), AgentState.Working, "", DateTime.Now)
+        {
+            Model = "gpt-5.4", Tokens = 284_000,
+            Plan = new AgentPlan([
+                new(L("构建应用", "Build app"), "completed"),
+                new(L("渲染中英文预览", "Render Chinese and English previews"), "in_progress"),
+                new(L("检查收起状态", "Check collapsed state"), "pending"),
+            ]),
+        },
+        new("claude", "phonon", Home + "/LiCoO2", L("验证声子谱", "Validate phonon spectrum"), AgentState.Attention,
+            L("等待确认运行结构优化脚本", "Approve running the relaxation script"), DateTime.Now.AddMinutes(-3))
+        { Model = "claude-sonnet-4-6", Tokens = 192_000 },
+        new("opencode", "nep", Home + "/nep-training", L("训练 NEP 势函数", "Train NEP potential"), AgentState.Done,
+            L("已保存训练结果", "Training results saved"), DateTime.Now.AddMinutes(-12))
+        { Model = "gemini-3-flash", Tokens = 96_000 },
+    ];
+
+    public static RemoteAgentData DemoRemoteAgents()
+    {
+        var now = DateTime.UtcNow;
+        var localNow = DateTime.Now;
+        static string HourKey(DateTime t, int daysAgo) => t.AddDays(-daysAgo).ToString("yyyy-MM-dd'T'HH", CultureInfo.InvariantCulture);
+        return new RemoteAgentData
+        {
+            Buckets =
+            [
+                new("claude", HourKey(now, 0), "claude-sonnet-4-6", 31, 165_000, 68_000, 1_540_000, 120_000),
+                new("claude", HourKey(now, 1), "claude-sonnet-4-6", 24, 120_000, 48_000, 1_080_000, 85_000),
+                new("antigravity", HourKey(now, 0), "gemini-3-flash", 18, 90_000, 32_000, 640_000),
+                new("codex", HourKey(now, 2), "gpt-5.4", 22, 140_000, 54_000, 920_000),
+                new("antigravity", HourKey(now, 4), "gemini-3-flash", 15, 75_000, 28_000, 540_000),
+            ],
+            Sessions =
+            [
+                new("demo-claude-1", "claude", "working", localNow.AddSeconds(-45), Home + "/Li3PS4/aimd-analysis",
+                    "claude-sonnet-4-6", 382_000, L("分析 AIMD 轨迹与离子电导率", "Analyze AIMD trajectory and conductivity")),
+                new("demo-codex-2", "codex", "done", localNow.AddMinutes(-15), Home + "/nep-train",
+                    "gpt-5.4", 194_000, L("整理 DFT 训练集与剔除离群点", "Curate DFT dataset and filter outliers")),
+            ],
+        };
+    }
+
+    public static JsonObject AgentUsage { get; } = (JsonObject)JsonNode.Parse("""
+        {
+          "hasCost": true,
+          "today": { "tokens": 8400000, "calls": 136, "cost": 4.72, "cache": 788 },
+          "week": { "tokens": 37600000 },
+          "days": [2300000, 5100000, 4400000, 7900000, 6000000, 3500000, 8400000],
+          "dashboard": {
+            "mix": [1500000, 400000, 6300000, 200000],
+            "tps": 94,
+            "models": [
+              { "model": "gpt-5.4", "tokens": 5300000, "calls": 77, "cost": 2.85 },
+              { "model": "claude-sonnet-4-6", "tokens": 2600000, "calls": 43, "cost": 1.62 },
+              { "model": "gemini-3-flash", "tokens": 420000, "calls": 13, "cost": 0.18 },
+              { "model": "o4-mini", "tokens": 80000, "calls": 3, "cost": 0.07 }
+            ]
+          },
+          "tools": [
+            {
+              "app": "codex",
+              "today": { "calls": 77, "tokens": 5300000, "cost": 2.85, "cache": 812, "tps": 102, "mix": [850000, 250000, 4100000, 100000] },
+              "week": { "tokens": 22400000 },
+              "days": [1200000, 3100000, 2600000, 4500000, 3600000, 2100000, 5300000],
+              "models": [
+                { "model": "gpt-5.4", "tokens": 5220000, "calls": 74 },
+                { "model": "o4-mini", "tokens": 80000, "calls": 3 }
+              ]
+            },
+            {
+              "app": "claude",
+              "today": { "calls": 43, "tokens": 2600000, "cost": 1.62, "cache": 764, "tps": 84, "mix": [520000, 120000, 1860000, 100000] },
+              "week": { "tokens": 12100000 },
+              "days": [900000, 1600000, 1400000, 2800000, 1800000, 1000000, 2600000],
+              "models": [
+                { "model": "claude-sonnet-4-6", "tokens": 2600000, "calls": 43 }
+              ]
+            },
+            {
+              "app": "opencode",
+              "today": { "calls": 16, "tokens": 500000, "cost": 0.25, "cache": 680, "tps": 91, "mix": [130000, 30000, 340000, 0] },
+              "week": { "tokens": 3100000 },
+              "days": [200000, 400000, 400000, 600000, 600000, 400000, 500000],
+              "models": [
+                { "model": "gemini-3-flash", "tokens": 500000, "calls": 16 }
+              ]
+            }
+          ]
+        }
+        """)!;
+
     public const string Home = "/home/demo/projects";
 
     public static HostSnapshot Snapshot(HostConfig host, int tick)
@@ -81,6 +177,7 @@ public static class DemoData
 
         if (host.Kind == HostKind.Slurm)
         {
+            if (host.ReadRemoteAgents) s.RemoteAgents = DemoRemoteAgents();
             s.Metrics = new HostMetrics { CpuPercent = 18 + Wave(0) * 12, Load1 = 6.2, Cores = 64, MemoryUsed = 92e9 + Wave(1) * 8e9, MemoryTotal = 256e9 };
 
             // VASP 从头算分子动力学：NSW 已知，显示百分比

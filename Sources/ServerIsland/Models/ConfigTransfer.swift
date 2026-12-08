@@ -33,7 +33,7 @@ enum ConfigTransfer {
         return imported.hosts.filter { !ids.contains($0.id) && !keys.contains(key($0)) }
     }
 
-    /// 合并结果。替换：用导入的全部设置，只保留这台电脑自己的显示器选择；只添加服务器：其余设置不动。
+    /// 合并结果。替换：用导入的设置，保留这台电脑的显示方式和位置；只添加服务器：其余设置不动。
     /// 两种方式都去掉指向不存在的服务器的关注和跳板机。
     static func apply(current: AppSettings, imported: AppSettings, mode: Mode) -> AppSettings {
         var out: AppSettings
@@ -41,6 +41,8 @@ enum ConfigTransfer {
         case .replace:
             out = imported
             out.islandScreen = current.islandScreen
+            out.displayMode = current.displayMode
+            out.macPetPosition = current.macPetPosition
         case .addHosts:
             out = current
             out.hosts += newHosts(current: current, imported: imported)

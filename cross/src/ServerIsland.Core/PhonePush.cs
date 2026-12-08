@@ -166,10 +166,11 @@ public sealed class PhonePush
         };
     }
 
-    /// Agent 会话的提醒（"需要确认 / 回答完了 / 出错"时由 DisplayLink 调用）。
+    /// Agent 会话的提醒（"需要确认 / 回答完了 / 出错"时由 DisplayLink / MonitorEngine 调用）。
     public void Agent(AgentSession s)
     {
         if (!Settings.WantsAgents || !HasKey || KeyRejected || _demo) return;
+        if (s.HostID is { } hid && _store.Host(hid)?.Muted == true) return;
         var attention = s.State == AgentState.Attention;
         if (attention ? !Settings.AgentAttention : !Settings.AgentDone) return;
         if (Settings.FollowQuietHours && _store.Settings.IsQuiet()) return;
@@ -444,7 +445,7 @@ public sealed class PhonePush
 
     public static Item AgentItem(AgentSession s, bool detailed)
     {
-        var name = s.Tool switch { "claude" => "Claude Code", "codex" => "Codex", "opencode" => "OpenCode", _ => s.Tool };
+        var name = s.Tool switch { "claude" => "Claude Code", "codex" => "Codex", "opencode" => "OpenCode", "antigravity" => "Antigravity", "dsh" => "DeepSeek Harness", "kimi" => "Kimi Code", "workbuddy" => "WorkBuddy", _ => s.Tool };
         var (head, detail) = s.State switch
         {
             AgentState.Attention => ("🙋 " + L($"{name} 需要你确认", $"{name} needs you"), s.Message),
@@ -453,9 +454,12 @@ public sealed class PhonePush
         };
         var project = s.Cwd.Length == 0 ? "" : Text.LastPathComponent(s.Cwd);
         var lines = new List<string> { head };
+        if (s.HostName.Length > 0) lines.Add(L("服务器：", "Server: ") + s.HostName);
         if (project.Length > 0) lines.Add(L("项目：", "Project: ") + project);
         if (detailed && detail.Length > 0) lines.Add(detail.Length > 300 ? detail[..300] : detail);
-        return new Item(string.Join('\n', lines), head + (project.Length > 0 ? " · " + project : ""), null, s.State == AgentState.Error);
+        var suffix = string.Join(" · ", new[] { s.HostName, project }.Where(x => x.Length > 0));
+        var line = head + (suffix.Length == 0 ? "" : " · " + suffix);
+        return new Item(string.Join('\n', lines), line, s.HostID, s.State == AgentState.Error);
     }
 
     /// 合并成一条：同一台服务器时标题写服务器名，每行省略服务器；多台时每行带上服务器名。

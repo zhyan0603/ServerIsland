@@ -8,9 +8,16 @@ if AskPass.isAskPassInvocation {
 }
 
 // 作为 AI 编程工具的钩子被调用：记一条会话事件就退出（见 AgentMonitor.swift）。
-//   ServerIsland --agent-event claude|opencode [事件 JSON；不给就从标准输入读]
+//   ServerIsland --agent-event claude|opencode [事件 JSON]，或 antigravity <PreInvocation|Stop>（从 stdin 读）
 if let i = arguments.firstIndex(of: "--agent-event"), i + 1 < arguments.count {
-    AgentEvents.record(tool: arguments[i + 1], argument: i + 2 < arguments.count ? arguments[i + 2] : nil)
+    let tool = arguments[i + 1]
+    let extra = i + 2 < arguments.count ? arguments[i + 2] : nil
+    if tool == "antigravity" {
+        AgentEvents.record(tool: tool, argument: nil, hook: extra)
+        print("{}") // 不干预 Antigravity 的执行。
+    } else {
+        AgentEvents.record(tool: tool, argument: extra)
+    }
     exit(0)
 }
 

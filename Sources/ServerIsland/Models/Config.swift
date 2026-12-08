@@ -83,6 +83,10 @@ enum KeepAlive: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 收起状态下刘海两侧"小翅膀"的显示策略。
+enum DisplayMode: String, Codable {
+    case island, pet
+}
+
 enum CollapsedStyle: String, Codable, CaseIterable, Identifiable {
     case auto
     case always
@@ -158,6 +162,8 @@ struct HostConfig: Codable, Identifiable, Equatable {
     var showGPU = true
     var watchJobs = true
     var readProgressFiles = true
+    /// 读取远端 AI Agent（Antigravity / Claude Code / Codex / OpenCode）的只读会话日志，采集用量和近期会话。
+    var readRemoteAgents = false
     /// 直连服务器：只显示命令行匹配该正则的进程。
     var processFilter = #"python|torchrun|accelerate|deepspeed|julia|matlab|Rscript|java|node|\./"#
     /// 直连服务器：命令行匹配该正则的进程一律忽略（系统服务、桌面、编辑器后台等）。
@@ -231,6 +237,7 @@ struct HostConfig: Codable, Identifiable, Equatable {
         showGPU = try c.decodeIfPresent(Bool.self, forKey: .showGPU) ?? true
         watchJobs = try c.decodeIfPresent(Bool.self, forKey: .watchJobs) ?? true
         readProgressFiles = try c.decodeIfPresent(Bool.self, forKey: .readProgressFiles) ?? true
+        readRemoteAgents = try c.decodeIfPresent(Bool.self, forKey: .readRemoteAgents) ?? false
         processFilter = try c.decodeIfPresent(String.self, forKey: .processFilter) ?? processFilter
         processExclude = try c.decodeIfPresent(String.self, forKey: .processExclude) ?? processExclude
         reuseConnection = try c.decodeIfPresent(Bool.self, forKey: .reuseConnection) ?? true
@@ -302,6 +309,9 @@ struct AppSettings: Codable, Equatable {
     var autoCheckUpdates = true
     /// 灵动岛显示在哪块屏幕：""=自动（有刘海的屏幕 → 内建屏幕 → 主屏幕），"primary"=主屏幕，其它=屏幕名称。
     var islandScreen = ""
+    var displayMode: DisplayMode = .island
+    /// 桌宠窗口在 macOS 桌面坐标中的位置。
+    var macPetPosition: CGPoint?
     /// 关注的任务（跨服务器）。任务从完整的列表里消失后自动移除。
     var starredJobs: [StarredJob] = []
     /// 任务提醒的范围：全部任务 / 只提醒关注的任务。磁盘等服务器级提醒不受影响。
@@ -311,6 +321,8 @@ struct AppSettings: Codable, Equatable {
     var alertFinished = true
     var alertFailed = true
     var alertUnknown = true
+    /// 关注（⭐）或手动监听的运行中计算任务长时间无新输出时提醒一次。
+    var alertStalled = false
     /// 勿扰时段：这段时间里不响铃、不在刘海弹窗，系统通知照发但不出声（默认关）。时间是一天里的分钟数，起点晚于终点表示跨午夜。
     var quietHours = false
     var quietStart = 23 * 60
@@ -334,6 +346,7 @@ struct AppSettings: Codable, Equatable {
     var currency = "¥"
     /// 手机推送（企业微信群机器人）。key 只存钥匙串，不在这里。
     var phonePush = PhonePushSettings()
+    var agentDesktopAlerts = false
 
     init() {}
 
@@ -355,6 +368,8 @@ struct AppSettings: Codable, Equatable {
         logRetentionDays = try c.decodeIfPresent(Int.self, forKey: .logRetentionDays) ?? 7
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
         islandScreen = try c.decodeIfPresent(String.self, forKey: .islandScreen) ?? ""
+        displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? .island
+        macPetPosition = try c.decodeIfPresent(CGPoint.self, forKey: .macPetPosition)
         starredJobs = try c.decodeIfPresent([StarredJob].self, forKey: .starredJobs) ?? []
         alertScope = try c.decodeIfPresent(AlertScope.self, forKey: .alertScope) ?? .all
         alertStarted = try c.decodeIfPresent(Bool.self, forKey: .alertStarted) ?? true
@@ -367,12 +382,14 @@ struct AppSettings: Codable, Equatable {
         deadlines = try c.decodeIfPresent([Deadline].self, forKey: .deadlines) ?? []
         weatherCity = try c.decodeIfPresent(String.self, forKey: .weatherCity) ?? ""
         alertUnknown = try c.decodeIfPresent(Bool.self, forKey: .alertUnknown) ?? true
+        alertStalled = try c.decodeIfPresent(Bool.self, forKey: .alertStalled) ?? false
         quietHours = try c.decodeIfPresent(Bool.self, forKey: .quietHours) ?? false
         quietStart = try c.decodeIfPresent(Int.self, forKey: .quietStart) ?? 23 * 60
         quietEnd = try c.decodeIfPresent(Int.self, forKey: .quietEnd) ?? 8 * 60
         billingEnabled = try c.decodeIfPresent(Bool.self, forKey: .billingEnabled) ?? false
         currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "¥"
         phonePush = try c.decodeIfPresent(PhonePushSettings.self, forKey: .phonePush) ?? PhonePushSettings()
+        agentDesktopAlerts = try c.decodeIfPresent(Bool.self, forKey: .agentDesktopAlerts) ?? false
     }
 
     /// 现在是否在勿扰时段里。起点等于终点时不算勿扰。

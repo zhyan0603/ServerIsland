@@ -207,6 +207,7 @@ public sealed class HostSnapshot
     public List<GPUStat> Gpus = [];
     public List<DiskStat> Disks = [];
     public List<RemoteJob> Jobs = [];
+    public RemoteAgentData? RemoteAgents;
     public DateTime? LastUpdate;
     public double? Latency;
     /// 某个命令执行失败等非致命问题，显示在卡片里，方便用户去设置里调整。
@@ -224,11 +225,45 @@ public sealed class HostSnapshot
     }
 }
 
+/// 远端 AI Agent 按工具、UTC 小时和模型聚合的 Token 用量。
+public sealed record RemoteAgentBucket(string Tool, string HourUTC, string Model, int Calls,
+    long InputTokens, long OutputTokens, long CacheReadTokens, long CacheWriteTokens = 0)
+{
+    public RemoteAgentBucket(string hourUTC, string model, int calls, long inputTokens, long outputTokens, long cacheReadTokens)
+        : this("antigravity", hourUTC, model, calls, inputTokens, outputTokens, cacheReadTokens, 0) { }
+}
+
+/// 远端 AI Agent 的只读会话状态。
+public sealed record RemoteAgentSession(string Id, string Tool, string State, DateTime ChangedAt,
+    string Cwd, string Model, long Tokens, string Title)
+{
+    public RemoteAgentSession(string id, string tool, string state, DateTime changedAt, string title)
+        : this(id, tool, state, changedAt, "", "", 0, title) { }
+}
+
+/// 单个远端会话日志文件（或数据库）的增量解析结果，用于服务端签名未变时复用。
+public sealed class RemoteAgentFile(string path, string sig)
+{
+    public string Path { get; } = path;
+    public string Sig { get; } = sig;
+    public List<RemoteAgentBucket> Buckets { get; } = [];
+    public List<RemoteAgentSession> Sessions { get; } = [];
+}
+
+public sealed class RemoteAgentData
+{
+    public List<RemoteAgentBucket> Buckets { get; set; } = [];
+    public List<RemoteAgentSession> Sessions { get; set; } = [];
+    public List<RemoteAgentFile> Files { get; set; } = [];
+    public HashSet<string> KeptPaths { get; set; } = [];
+}
+
 public enum EventKind { Finished, Failed, Started, Info, Warning }
 
 /// 刘海弹出提示。
 public sealed class IslandEvent(EventKind kind, string title, string subtitle, string hostName, Guid? hostID = null, string? jobID = null, PushInfo? push = null)
 {
+    public bool IsAgent { get; init; }
     public Guid Id { get; } = Guid.NewGuid();
     public EventKind Kind { get; } = kind;
     public Guid? HostID { get; } = hostID;
@@ -327,6 +362,8 @@ public sealed class HistoryEntry
     public string? Note { get; set; }
     /// 工作目录（历史页上可以直接在终端打开）。
     public string? Dir { get; set; }
+    /// 任务失败或超时后抓取的末尾错误输出（按需仅查一次，不轮询）。
+    public string? ErrorTail { get; set; }
 
     /// ServerIsland 没在运行时结束的任务，不知道结果（State 写这个值）。
     public const string EndedUnknown = "ENDED";

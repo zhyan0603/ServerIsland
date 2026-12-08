@@ -25,7 +25,9 @@ enum RemoteScript {
     /// 新版本的字段叫 AllocTRES，老版本叫 TRES）。输出 `作业号|分到的资源|每节点申请的资源|整个作业申请的资源|节点数`：
     /// 有的 Slurm 没把 gres/gpu 写进 AccountingStorageTRES，分到的资源里就没有卡，这时按申请的卡数算（见 `JobAlloc.parse`）；
     /// PBS 直接从这一轮的 `qstat -f` 全文里取，不再查询。
-    static func build(for host: HostConfig, appSignatures: [String: String] = [:], includeDisk: Bool = true,
+    /// - `agentSignatures`：上次采集到的远端会话日志文件签名（路径 → 签名），未变化的文件在服务端跳过重读。
+    static func build(for host: HostConfig, appSignatures: [String: String] = [:],
+                      agentSignatures: [String: String] = [:], includeDisk: Bool = true,
                       alloc: AllocRequest? = nil) -> String {
         let c = host.commands
         var lines: [String] = ["printf '\(marker)BEGIN\\n'"]
@@ -125,8 +127,501 @@ enum RemoteScript {
             done; true
             """)
         }
+        if host.readRemoteAgents {
+            section("agents", remoteAgentsScript(signatures: agentSignatures))
+        }
         lines.append("printf '\(marker)END\\n'")
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// 只读采集远端 AI Agent（Antigravity / Claude Code / Codex / OpenCode）近期用量与会话状态（最近 8 天）。
+    static func remoteAgentsScript(signatures: [String: String] = [:]) -> String {
+        let sigPayload = signatures
+            .filter { !$0.key.contains("\t") && !$0.key.contains("\n") }
+            .sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
+            .map { "\($0.key)\t\($0.value)" }
+            .joined(separator: "\n")
+        let envPrefix = sigPayload.isEmpty ? "" : "SI_ASIG=\(SSHRunner.shellQuote(sigPayload)) "
+        return "if command -v python3 >/dev/null 2>&1 && { [ -d \"$HOME/.gemini\" ] || [ -d \"$HOME/.claude/projects\" ] || [ -d \"$HOME/.codex/sessions\" ] || [ -f \"$HOME/.local/share/opencode/opencode.db\" ]; }; then\n"
+            + envPrefix + "python3 - <<'SI_AGENTS_PY'\n"
+            + #"""
+    import glob, json, os, sqlite3, time
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    now = time.time()
+    cutoff = now - 8 * 86400
+    cached = {}
+    for row in os.environ.get("SI_ASIG", "").splitlines():
+        if "\t" in row:
+            p, sig = row.split("\t", 1)
+            cached[p] = sig
+
+    def tsv(s):
+        return str(s or "").replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+    def parse_ts(v):
+        if isinstance(v, (int, float)):
+            t = float(v)
+            return t / 1000.0 if t > 1e12 else t
+        if not isinstance(v, str) or len(v) < 19:
+            return 0.0
+        try:
+            dt = datetime.strptime(v[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+            rest = v[19:]
+            if rest.startswith("."):
+                i = 1
+                while i < len(rest) and rest[i].isdigit():
+                    i += 1
+                rest = rest[i:]
+            if rest.startswith("+") or rest.startswith("-"):
+                sgn = -1 if rest[0] == "-" else 1
+                z = rest[1:].replace(":", "")
+                if len(z) >= 4 and z[:4].isdigit():
+                    return dt.timestamp() - sgn * (int(z[:2]) * 3600 + int(z[2:4]) * 60)
+            return dt.timestamp()
+        except Exception:
+            return 0.0
+
+    def hour_utc(ts):
+        return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H")
+
+    def clean_title(s):
+        if not s:
+            return ""
+        s = str(s).replace("<USER_REQUEST>", "").replace("</USER_REQUEST>", "")
+        if "<ADDITIONAL_METADATA>" in s:
+            s = s.split("<ADDITIONAL_METADATA>", 1)[0]
+        for ln in s.splitlines():
+            ln = " ".join(ln.split())
+            if ln:
+                return ln[:60]
+        return ""
+
+    def file_sig(p, wal=False):
+        try:
+            st = os.stat(p)
+        except OSError:
+            return None
+        mtime = st.st_mtime
+        sig = f"{getattr(st, 'st_mtime_ns', int(mtime * 1e9))}:{st.st_size}"
+        if wal:
+            try:
+                ws = os.stat(p + "-wal")
+                mtime = max(mtime, ws.st_mtime)
+                sig += f":{getattr(ws, 'st_mtime_ns', int(ws.st_mtime * 1e9))}:{ws.st_size}"
+            except OSError:
+                pass
+        return sig if mtime >= cutoff else None
+
+    def add_bucket(fb, hour, model, in_t, out_t, cr_t, cw_t=0):
+        k = (hour, model)
+        b = fb.get(k)
+        if b is None:
+            fb[k] = [1, in_t, out_t, cr_t, cw_t]
+        else:
+            b[0] += 1
+            b[1] += in_t
+            b[2] += out_t
+            b[3] += cr_t
+            b[4] += cw_t
+
+    def emit_file(p, sig, tool, fbuckets, slist):
+        print(f"F\t{tsv(p)}\t{sig}")
+        for (hour, model), b in sorted(fbuckets.items()):
+            print(f"U\t{tool}\t{hour}\t{tsv(model)}\t{b[0]}\t{b[1]}\t{b[2]}\t{b[3]}\t{b[4]}")
+        for st_ts, sid, st, cwd, model, tok, title in slist:
+            print(f"S\t{tool}\t{tsv(sid)}\t{st}\t{int(st_ts)}\t{tsv(cwd)}\t{tsv(model)}\t{int(tok)}\t{tsv(title)}")
+
+    def scan_antigravity(p, sig):
+        sid = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(p))))
+        title = ""
+        cwd = ""
+        steps = {}
+        last_type = ""
+        last_status = ""
+        last_ts = 0.0
+        last_tools = []
+        last_model = ""
+        try:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                for idx_no, raw in enumerate(f):
+                    if not raw.strip():
+                        continue
+                    try:
+                        d = json.loads(raw)
+                    except Exception:
+                        continue
+                    if not cwd and isinstance(d.get("cwd"), str):
+                        cwd = d["cwd"]
+                    t = d.get("type") or ""
+                    ts_s = d.get("created_at") or ""
+                    ts = parse_ts(ts_s)
+                    if t == "USER_INPUT" and not title:
+                        title = clean_title(d.get("content") or "")
+                    if t != "SYSTEM_MESSAGE" and ts >= last_ts:
+                        last_type = t
+                        last_status = d.get("status") or ""
+                        last_ts = ts
+                        tcs = d.get("tool_calls") or []
+                        last_tools = [tc.get("name") or "" for tc in tcs if isinstance(tc, dict)]
+                        m = (d.get("model") or "").strip()
+                        if m:
+                            last_model = m
+                    if t == "PLANNER_RESPONSE" and ts > 0:
+                        idx = d.get("step_index")
+                        key = idx if idx is not None else f"{ts_s}#{idx_no}"
+                        steps[key] = (
+                            ts,
+                            (d.get("model") or "").strip(),
+                            int(d.get("input_tokens") or 0),
+                            int(d.get("output_tokens") or 0),
+                            int(d.get("cache_read_tokens") or 0),
+                            int(d.get("cache_write_tokens") or d.get("cache_creation_tokens") or 0),
+                        )
+        except OSError:
+            return
+        fb = {}
+        sess_tok = 0
+        for st_ts, model, in_t, out_t, cr_t, cw_t in steps.values():
+            sess_tok += in_t + out_t + cr_t + cw_t
+            if st_ts >= cutoff:
+                add_bucket(fb, hour_utc(st_ts), model, in_t, out_t, cr_t, cw_t)
+        slist = []
+        if last_ts > 0 and (now - last_ts) < 7200:
+            age = now - last_ts
+            if last_type == "PLANNER_RESPONSE" and "ask_question" in last_tools and age < 1800:
+                st = "attention"
+            elif last_status == "ERROR":
+                st = "error"
+            elif (last_type in ("USER_INPUT", "GENERIC") or (last_type == "PLANNER_RESPONSE" and last_tools)) and age < 300:
+                st = "working"
+            else:
+                st = "done"
+            slist.append((last_ts, sid, st, cwd, last_model, sess_tok, title))
+        emit_file(p, sig, "antigravity", fb, slist)
+
+    def claude_text(content):
+        if isinstance(content, str):
+            s = content.strip()
+            if s.startswith("<command-") or s.startswith("<local-command") or s.startswith("<system-reminder"):
+                return "", False
+            return clean_title(s), False
+        if isinstance(content, list):
+            texts = [b.get("text") or "" for b in content if isinstance(b, dict) and b.get("type") == "text"]
+            has_tr = any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+            for tx in texts:
+                s = tx.strip()
+                if s and not s.startswith("<system-reminder") and not s.startswith("<command-") and not s.startswith("<local-command"):
+                    ct = clean_title(s)
+                    if ct:
+                        return ct, False
+            return "", has_tr and not texts
+        return "", False
+
+    def scan_claude(p, sig):
+        sid = os.path.basename(p)[:-6]
+        title = ""
+        cwd = ""
+        msgs = {}
+        last_ts = 0.0
+        last_type = ""
+        last_tools = []
+        last_stop = None
+        last_model = ""
+        last_err = False
+        try:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                for line_no, raw in enumerate(f):
+                    if not raw.strip():
+                        continue
+                    try:
+                        d = json.loads(raw)
+                    except Exception:
+                        continue
+                    if d.get("isSidechain"):
+                        continue
+                    t = d.get("type") or ""
+                    ts = parse_ts(d.get("timestamp"))
+                    if d.get("sessionId"):
+                        sid = str(d["sessionId"])
+                    if not cwd and isinstance(d.get("cwd"), str):
+                        cwd = d["cwd"]
+                    if t == "user" and not d.get("isMeta"):
+                        msg = d.get("message") or {}
+                        txt, only_tr = claude_text(msg.get("content") if isinstance(msg, dict) else d.get("content"))
+                        if txt and not title:
+                            title = txt
+                        if ts >= last_ts:
+                            last_ts = ts
+                            last_type = "tool_result" if only_tr else "user"
+                            last_tools = []
+                            last_stop = None
+                            last_err = False
+                    elif t == "assistant" and isinstance(d.get("message"), dict):
+                        msg = d["message"]
+                        model = str(msg.get("model") or "").strip()
+                        mid = str(msg.get("id") or f"__line_{line_no}")
+                        stop = msg.get("stop_reason")
+                        u = msg.get("usage") or {}
+                        in_t = int(u.get("input_tokens") or 0)
+                        out_t = int(u.get("output_tokens") or 0)
+                        cr_t = int(u.get("cache_read_input_tokens") or 0)
+                        cw_t = int(u.get("cache_creation_input_tokens") or 0)
+                        if model != "<synthetic>":
+                            msgs[mid] = (ts, model, in_t, out_t, cr_t, cw_t)
+                        if ts >= last_ts:
+                            last_ts = ts
+                            last_type = "assistant"
+                            if model and model != "<synthetic>":
+                                last_model = model
+                            cnt = msg.get("content") or []
+                            last_tools = [b.get("name") or "" for b in cnt if isinstance(b, dict) and b.get("type") == "tool_use"] if isinstance(cnt, list) else []
+                            last_stop = stop
+                            last_err = bool(d.get("isApiErrorMessage") or msg.get("error"))
+        except OSError:
+            return
+        fb = {}
+        sess_tok = 0
+        for m_ts, model, in_t, out_t, cr_t, cw_t in msgs.values():
+            tok = in_t + out_t + cr_t + cw_t
+            sess_tok += tok
+            if m_ts >= cutoff and tok > 0:
+                add_bucket(fb, hour_utc(m_ts), model, in_t, out_t, cr_t, cw_t)
+        slist = []
+        if last_ts > 0 and (now - last_ts) < 7200:
+            age = now - last_ts
+            if last_err:
+                st = "error"
+            elif last_type == "assistant" and ("AskUserQuestion" in last_tools or "ExitPlanMode" in last_tools) and age < 1800:
+                st = "attention"
+            elif (last_type in ("user", "tool_result") or (last_type == "assistant" and (last_stop is None or last_stop == "tool_use"))) and age < 300:
+                st = "working"
+            else:
+                st = "done"
+            slist.append((last_ts, sid, st, cwd, last_model, sess_tok, title))
+        emit_file(p, sig, "claude", fb, slist)
+
+    def scan_codex(p, sig):
+        sid = os.path.basename(p)[:-6]
+        title = ""
+        cwd = ""
+        cur_model = ""
+        is_user = True
+        in_turn = False
+        open_reqs = {}
+        last_ts = 0.0
+        prev_tot = (0, 0, 0)
+        sess_tok = 0
+        fb = {}
+        try:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                for raw in f:
+                    if not raw.strip():
+                        continue
+                    try:
+                        o = json.loads(raw)
+                    except Exception:
+                        continue
+                    t = o.get("type") or ""
+                    pl = o.get("payload") or {}
+                    pt = pl.get("type") or ""
+                    ts = parse_ts(o.get("timestamp"))
+                    if t == "session_meta":
+                        if pl.get("id"):
+                            sid = str(pl["id"])
+                        if not cwd and isinstance(pl.get("cwd"), str):
+                            cwd = pl["cwd"]
+                        if pl.get("parent_thread_id") or pl.get("source") == "subagent":
+                            is_user = False
+                    elif t == "turn_context":
+                        m = str(pl.get("model") or "").strip()
+                        if m:
+                            cur_model = m
+                    elif t == "event_msg":
+                        if pt == "user_message":
+                            if not title:
+                                title = clean_title(pl.get("message") or "")
+                            last_ts = max(last_ts, ts)
+                        elif pt == "task_started":
+                            in_turn = True
+                            last_ts = max(last_ts, ts)
+                        elif pt == "task_complete":
+                            in_turn = False
+                            last_ts = max(last_ts, ts)
+                        elif pt == "turn_aborted":
+                            in_turn = False
+                            open_reqs.clear()
+                            last_ts = max(last_ts, ts)
+                        elif pt == "token_count":
+                            last_ts = max(last_ts, ts)
+                            tot = (pl.get("info") or {}).get("total_token_usage")
+                            if isinstance(tot, dict):
+                                ci = int(tot.get("input_tokens") or 0)
+                                cc = int(tot.get("cached_input_tokens") or 0)
+                                co = int(tot.get("output_tokens") or 0)
+                                if (ci, cc, co) != prev_tot:
+                                    if ci < prev_tot[0] or cc < prev_tot[1] or co < prev_tot[2]:
+                                        di, dc, do = ci, cc, co
+                                    else:
+                                        di, dc, do = ci - prev_tot[0], cc - prev_tot[1], co - prev_tot[2]
+                                    prev_tot = (ci, cc, co)
+                                    cr_t = min(di, dc)
+                                    fresh_in = max(0, di - cr_t)
+                                    tok = fresh_in + do + cr_t
+                                    sess_tok += tok
+                                    if ts >= cutoff and tok > 0:
+                                        add_bucket(fb, hour_utc(ts), cur_model, fresh_in, do, cr_t)
+                    elif t == "response_item":
+                        last_ts = max(last_ts, ts)
+                        if pt == "function_call":
+                            name = str(pl.get("name") or "").split(".")[-1]
+                            cid = pl.get("call_id") or ""
+                            if name in ("request_user_input", "request_user_input_async") and cid:
+                                open_reqs[cid] = name.endswith("_async")
+                        elif pt == "function_call_output":
+                            cid = pl.get("call_id") or ""
+                            if cid in open_reqs and not open_reqs[cid]:
+                                del open_reqs[cid]
+                        elif pt == "message" and pl.get("role") == "user":
+                            cnt = pl.get("content") or []
+                            body = "\n".join(b.get("text") or "" for b in cnt if isinstance(b, dict))
+                            if body.strip() and not body.strip().startswith("<"):
+                                open_reqs.clear()
+                                if not title:
+                                    title = clean_title(body)
+        except OSError:
+            return
+        slist = []
+        if is_user and last_ts > 0 and (now - last_ts) < 7200:
+            age = now - last_ts
+            if open_reqs and age < 1800:
+                st = "attention"
+            elif in_turn and age < 300:
+                st = "working"
+            else:
+                st = "done"
+            slist.append((last_ts, sid, st, cwd, cur_model, sess_tok, title))
+        emit_file(p, sig, "codex", fb, slist)
+
+    def scan_opencode(p, sig):
+        fb = {}
+        sinfo = {}
+        mstate = {}
+        stoks = {}
+        try:
+            conn = sqlite3.connect(Path(os.path.abspath(p)).as_uri() + "?mode=ro", uri=True, timeout=0.5)
+        except Exception:
+            return
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(message)")}
+            if not {"session_id", "time_created", "data"}.issubset(cols):
+                return
+            mx_row = conn.execute("SELECT MAX(time_created) FROM message").fetchone()
+            mx = float(mx_row[0] or 0) if mx_row else 0.0
+            cut_arg = int(cutoff * 1000) if mx > 1e12 else int(cutoff)
+            scols = {r[1] for r in conn.execute("PRAGMA table_info(session)")}
+            if "id" in scols:
+                sel = ["id", "title" if "title" in scols else "''", "directory" if "directory" in scols else "''",
+                       "parent_id" if "parent_id" in scols else "''"]
+                for sid, stitle, sdir, sparent in conn.execute(f"SELECT {', '.join(sel)} FROM session"):
+                    sinfo[str(sid)] = (str(stitle or ""), str(sdir or ""), str(sparent or ""))
+            for sid, tc, raw in conn.execute("SELECT session_id, time_created, data FROM message WHERE time_created >= ? ORDER BY time_created ASC", (cut_arg,)):
+                ts = parse_ts(tc)
+                if ts < cutoff or not raw:
+                    continue
+                try:
+                    d = json.loads(raw)
+                except Exception:
+                    continue
+                sid = str(sid)
+                role = d.get("role") or ""
+                model = str(d.get("modelID") or (d.get("model") or {}).get("modelID") or "").strip()
+                err = bool(d.get("error"))
+                completed = bool((d.get("time") or {}).get("completed"))
+                mstate[sid] = (ts, role, model or (mstate.get(sid) or (0, "", "", False, False))[2], err, completed)
+                if role == "assistant":
+                    tok = d.get("tokens") or {}
+                    in_t = int(tok.get("input") or 0)
+                    out_t = int(tok.get("output") or 0) + int(tok.get("reasoning") or 0)
+                    cache = tok.get("cache") or {}
+                    cr_t = int(cache.get("read") or 0)
+                    cw_t = int(cache.get("write") or 0)
+                    tot = in_t + out_t + cr_t + cw_t
+                    if tot > 0:
+                        stoks[sid] = stoks.get(sid, 0) + tot
+                        add_bucket(fb, hour_utc(ts), model, in_t, out_t, cr_t, cw_t)
+        except Exception:
+            conn.close()
+            return
+        conn.close()
+        slist = []
+        for sid, (ts, role, model, err, completed) in mstate.items():
+            if (now - ts) >= 7200:
+                continue
+            stitle, sdir, sparent = sinfo.get(sid, ("", "", ""))
+            if sparent:
+                continue
+            age = now - ts
+            if err:
+                st = "error"
+            elif (role == "user" or not completed) and age < 300:
+                st = "working"
+            else:
+                st = "done"
+            slist.append((ts, sid, st, sdir, model, stoks.get(sid, 0), clean_title(stitle)))
+        slist.sort(reverse=True)
+        emit_file(p, sig, "opencode", fb, slist[:12])
+
+    for root in ("antigravity-cli", "antigravity", "antigravity-ide"):
+        for p in sorted(glob.glob(os.path.expanduser(f"~/.gemini/{root}/brain/*/.system_generated/logs/transcript.jsonl"))):
+            sig = file_sig(p)
+            if sig is None:
+                continue
+            if cached.get(p) == sig:
+                print(f"K\t{tsv(p)}")
+            else:
+                scan_antigravity(p, sig)
+
+    for p in sorted(glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl"))):
+        if os.path.basename(p).startswith("agent-"):
+            continue
+        sig = file_sig(p)
+        if sig is None:
+            continue
+        if cached.get(p) == sig:
+            print(f"K\t{tsv(p)}")
+        else:
+            scan_claude(p, sig)
+
+    codex_root = os.path.expanduser("~/.codex/sessions")
+    if os.path.isdir(codex_root):
+        codex_seen = set()
+        for back in range(-1, 9):
+            dt = datetime.fromtimestamp(now - back * 86400)
+            for p in sorted(glob.glob(os.path.join(codex_root, dt.strftime("%Y"), dt.strftime("%m"), dt.strftime("%d"), "*.jsonl"))):
+                if p in codex_seen:
+                    continue
+                codex_seen.add(p)
+                sig = file_sig(p)
+                if sig is None:
+                    continue
+                if cached.get(p) == sig:
+                    print(f"K\t{tsv(p)}")
+                else:
+                    scan_codex(p, sig)
+
+    oc_db = os.path.expanduser("~/.local/share/opencode/opencode.db")
+    if os.path.isfile(oc_db):
+        sig = file_sig(oc_db, wal=True)
+        if sig is not None:
+            if cached.get(oc_db) == sig:
+                print(f"K\t{tsv(oc_db)}")
+            else:
+                scan_opencode(oc_db, sig)
+    SI_AGENTS_PY
+    fi
+    """#
     }
 
     static func sacctScript(for host: HostConfig, jobIDs: [String]) -> String {
@@ -252,6 +747,54 @@ enum RemoteScript {
     static func historyScript(host: HostConfig) -> String {
         // WorkDir 列是后来才有的，老版本 sacct 不认识这一列时去掉它再查一次
         wrap(host, [("history", #"sacct -n -X -P -S now-24hours -u "$(id -un)" -o JobID,JobName,State,Elapsed,End,ExitCode,WorkDir 2>/dev/null || sacct -n -X -P -S now-24hours -u "$(id -un)" -o JobID,JobName,State,Elapsed,End,ExitCode"#)])
+    }
+
+    /// 失败/超时的作业在确认离开队列后按需拉取末尾几行错误输出（绝不轮询，只在确认失败后调一次）。
+    static func failureLogScript(host: HostConfig, jobID: String, dir: String?, lines: Int = 20) -> String? {
+        let cleanDir = dir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let qDir = cleanDir.isEmpty ? nil : SSHRunner.shellQuote(cleanDir)
+        let sid = (host.kind == .slurm || host.kind == .pbs) ? safeSlurmID(jobID) : nil
+        guard sid != nil || qDir != nil else { return nil }
+
+        var body = ""
+        if host.kind == .pbs, let sid {
+            let q = SSHRunner.shellQuote(pbsID(sid))
+            let full = "{ qstat -x -f \(q) 2>/dev/null || qstat -f \(q) 2>/dev/null; }"
+            body += pbsFunction
+            body += "SI_E=$(\(full) | si_pbsval Error_Path); SI_E=${SI_E#*:}\n"
+            body += "SI_O=$(\(full) | si_pbsval Output_Path); SI_O=${SI_O#*:}\n"
+        } else if host.kind == .slurm, let sid {
+            body += "SI_F=$(scontrol show job -o \(sid) 2>/dev/null | tr ' ' '\\n')\n"
+            body += "SI_E=$(printf '%s\\n' \"$SI_F\" | sed -n 's/^StdErr=//p' | head -n 1)\n"
+            body += "SI_O=$(printf '%s\\n' \"$SI_F\" | sed -n 's/^StdOut=//p' | head -n 1)\n"
+        } else {
+            body += "SI_E=''; SI_O=''\n"
+        }
+
+        body += """
+        SI_P=''
+        for SI_C in "$SI_E" "$SI_O"; do
+          if [ -n "$SI_C" ] && [ -f "$SI_C" ] && [ -r "$SI_C" ] && grep -q '[^[:space:]]' "$SI_C" 2>/dev/null; then SI_P="$SI_C"; break; fi
+        done
+        """
+        if let qDir {
+            var candidates: [String] = []
+            if host.kind == .slurm, let sid {
+                candidates += ["\(qDir)/slurm-\(sid).err", "\(qDir)/slurm-\(sid).out"]
+            }
+            candidates += ["\(qDir)/stderr", "\(qDir)/log", "\(qDir)/nohup.out"]
+            body += "\nif [ -z \"$SI_P\" ] && [ -d \(qDir) ]; then\n"
+            body += "  for SI_C in \(candidates.joined(separator: " ")); do\n"
+            body += "    if [ -f \"$SI_C\" ] && [ -r \"$SI_C\" ] && grep -q '[^[:space:]]' \"$SI_C\" 2>/dev/null; then SI_P=\"$SI_C\"; break; fi\n"
+            body += "  done\n"
+            body += "  if [ -z \"$SI_P\" ]; then\n"
+            body += "    SI_C=$(find \(qDir) -maxdepth 1 -type f -mmin -20 \\( -name '*.err' -o -name '*.out' -o -name '*.log' -o -name 'log.*' \\) -size +0c 2>/dev/null | head -n 1)\n"
+            body += "    if [ -n \"$SI_C\" ] && [ -f \"$SI_C\" ] && [ -r \"$SI_C\" ]; then SI_P=\"$SI_C\"; fi\n"
+            body += "  fi\n"
+            body += "fi"
+        }
+        body += "\nif [ -n \"$SI_P\" ] && [ -f \"$SI_P\" ] && [ -r \"$SI_P\" ]; then tail -n \(lines) \"$SI_P\" | cut -c1-400; fi"
+        return wrap(host, [("errlog", body)])
     }
 
     /// PBS 的队列列表（设置页填单价用）。

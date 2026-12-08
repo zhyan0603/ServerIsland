@@ -34,6 +34,7 @@ enum IslandLayout {
     static let maxJobs = 5
     static let emptyState: CGFloat = 104
     /// 二级页面（详情 / 历史 / 监听）的固定高度。
+    static let agentHeight: CGFloat = 410
     static let pageHeight: CGFloat = 420
 
     struct CardParts: Equatable {
@@ -113,11 +114,22 @@ enum IslandLayout {
         }
     }
 
+    static func prefersAgentMode(running: Int, states: [AgentSession.State]) -> Bool {
+        running == 0 && states.contains { $0 == .working || $0 == .attention }
+    }
+
     @MainActor
-    static func mode(hovering: Bool, engine: MonitorEngine, style: CollapsedStyle) -> IslandMode {
+    static func prefersAgentMode(engine: MonitorEngine) -> Bool {
+        prefersAgentMode(running: engine.totalRunning, states: engine.allAgentSessions.map(\.state))
+    }
+
+    @MainActor
+    static func mode(hovering: Bool, engine: MonitorEngine, style: CollapsedStyle, agentMode: Bool? = nil) -> IslandMode {
         if hovering { return .expanded }
         if engine.currentEvent != nil { return .toast }
-        return wingsVisible(engine: engine, style: style) ? .collapsed : .hidden
+        let showsAgents = agentMode ?? prefersAgentMode(engine: engine)
+        let visible = showsAgents ? style != .never : wingsVisible(engine: engine, style: style)
+        return visible ? .collapsed : .hidden
     }
 
     struct ShapeSpec: Equatable {

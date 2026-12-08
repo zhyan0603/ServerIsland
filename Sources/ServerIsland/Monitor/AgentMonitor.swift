@@ -1,10 +1,11 @@
+import Combine
 import Foundation
 
-/// AI 编程工具（Claude Code、Codex、OpenCode）的会话状态，给 USB 副屏的 Agents 页面和提醒用。
-/// - Claude Code / OpenCode：装了钩子 / 插件后，每个事件会运行 `ServerIsland --agent-event <工具>`，
+/// AI 编程工具（Claude Code、Codex、OpenCode、Antigravity）的会话状态，给 USB 副屏的 Agents 页面和提醒用。
+/// - Claude Code / OpenCode / Antigravity：装了钩子 / 插件后，每个事件会运行 `ServerIsland --agent-event <工具>`，
 ///   往 `agent-events.jsonl` 追加一行（`AgentEvents.record`）；App 读这个文件。
 /// - Codex：它的 notify 只能设一个程序（常被别的工具占用），所以不装东西，直接读 ~/.codex/sessions 里最近的会话记录。
-/// 只读这些工具的记录，不改它们的行为；钩子都是异步的，不会拖慢它们，也从不替用户批准或拒绝权限请求。
+/// 只读这些工具的记录，不改它们的行为；钩子不干预运行，也不替用户批准或拒绝权限请求。
 enum AgentEvents {
     static var fileURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -13,9 +14,48 @@ enum AgentEvents {
 
     /// 命令行入口：钩子把事件 JSON 从标准输入（OpenCode 插件放在参数里）传进来。整理成一行写进事件文件。
     /// 不往标准输出打印任何东西（对 Claude 的 PermissionRequest 来说，有输出就可能被当成决定）。
-    static func record(tool: String, argument: String?) {
+    static func record(tool: String, argument: String?, hook: String? = nil, at url: URL = fileURL) {
         let raw: Data = argument.map { Data($0.utf8) } ?? FileHandle.standardInput.readDataToEndOfFile()
-        guard let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else { return }
+        guard var obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else { return }
+        if tool == "antigravity" {
+            guard let sid = obj["conversationId"] as? String, !sid.isEmpty else { return }
+            let event: String
+            var toolName: String?
+            switch hook {
+            case "PreInvocation":
+                event = "PreInvocation"
+            case "PreToolUse":
+                let name = (obj["toolCall"] as? [String: Any])?["name"] as? String ?? ""
+                guard name == "ask_question" else { return }
+                event = "PreToolUse"
+                toolName = "AskUserQuestion"
+            case "Stop":
+                guard obj["fullyIdle"] as? Bool == true else { return }
+                switch obj["terminationReason"] as? String {
+                case "NO_TOOL_CALL", "INJECTED_RESPONSE", "TERMINAL_STEP_TYPE", "model_stop":
+                    event = "Stop"
+                case "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED", "error", "max_steps_exceeded":
+                    event = "StopFailure"
+                default:
+                    event = "Stopped"
+                }
+            default: return
+            }
+            let cwd = (obj["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (obj["workspacePaths"] as? [String])?.first ?? ""
+            var mapped: [String: Any] = ["session_id": sid, "cwd": cwd, "hook_event_name": event]
+            if let prompt = obj["lastUserInput"] as? String, !prompt.isEmpty { mapped["prompt"] = prompt }
+            if let toolName { mapped["tool_name"] = toolName }
+            obj = mapped
+        }
+        if ["dsh", "kimi", "workbuddy"].contains(tool) {
+            // 这些工具共用 Claude 风格的 stdin 字段。没有会话 ID 时不能安全匹配开始和结束。
+            guard let sid = obj["session_id"] as? String, !sid.isEmpty,
+                  let event = obj["hook_event_name"] as? String,
+                  ["UserPromptSubmit", "Stop", "StopFailure", "Interrupt"].contains(event) else { return }
+            obj = ["session_id": sid, "cwd": obj["cwd"] as? String ?? "",
+                   "hook_event_name": event == "Interrupt" ? "Stopped" : event]
+        }
         var line: [String: Any] = ["tool": tool, "at": Date().timeIntervalSince1970]
         line["session"] = obj["session_id"] ?? obj["sessionID"] ?? obj["session"] ?? ""
         line["cwd"] = obj["cwd"] ?? obj["directory"] ?? ""
@@ -37,7 +77,6 @@ enum AgentEvents {
         }
         guard var data = try? JSONSerialization.data(withJSONObject: line) else { return }
         data.append(0x0A)
-        let url = fileURL
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         // O_APPEND：多个钩子同时写也不会交错（单次写入很小）。
         let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT, 0o600)
@@ -59,12 +98,17 @@ struct AgentSession: Equatable {
     var state: State
     var message: String
     var changedAt: Date
+    var hostName: String = ""
+    var hostID: UUID? = nil
+    var model: String = ""
+    var tokens: Int64 = 0
     var plan = AgentPlan()
     var planAt = Date.distantPast
+    var sessionKey: String { (hostName.isEmpty ? "" : hostName + "|") + tool + "|" + id }
 }
 
 @MainActor
-final class AgentMonitor {
+final class AgentMonitor: ObservableObject {
     private let reader = AgentReader()
     private let queue = DispatchQueue(label: "ServerIsland.agents", qos: .utility)
     private var timer: Timer?
@@ -73,7 +117,7 @@ final class AgentMonitor {
     private var reading = false
     private var active = false
     private var initial = true
-    private(set) var list: [AgentSession] = []
+    @Published private(set) var list: [AgentSession] = []
     var onAlert: ((AgentSession) -> Void)?
     var onChange: (() -> Void)?
 
@@ -93,6 +137,7 @@ final class AgentMonitor {
     }
 
     func stop() {
+        guard active else { return }
         active = false
         list = []
         generation += 1
@@ -120,7 +165,7 @@ final class AgentMonitor {
                 guard token == self.generation else { self.poll(); return }
                 self.initial = false
                 let changed = self.list != result
-                self.list = result
+                if changed { self.list = result }
                 if silent || changed { self.onChange?() }
                 for alert in notifications { self.onAlert?(alert) }
             }
@@ -148,6 +193,8 @@ final class AgentReader {
     private var codexOffsets: [String: UInt64] = [:]
     private var codexUserSessions: [String: Bool] = [:]
     private var codexDirectories: [String: String] = [:]
+    private var codexModels: [String: String] = [:]
+    private var codexTokens: [String: Int64] = [:]
     private var codexTurns: [String: String] = [:]
     private struct Question {
         var unanswered: Set<Int>
@@ -228,8 +275,9 @@ final class AgentReader {
         case ("claude", "SessionEnd"), ("opencode", "session.deleted"):
             sessions[key] = nil
             return
-        case ("claude", "UserPromptSubmit"), ("claude", "PostToolUse"), ("claude", "PostToolUseFailure"), ("claude", "SessionStart"),
-             ("claude", "ElicitationResult"), ("opencode", "question.replied"), ("opencode", "question.rejected"), ("opencode", "permission.replied"):
+        case ("dsh", "UserPromptSubmit"), ("kimi", "UserPromptSubmit"), ("workbuddy", "UserPromptSubmit"),
+             ("claude", "UserPromptSubmit"), ("claude", "PostToolUse"), ("claude", "PostToolUseFailure"), ("claude", "SessionStart"),
+             ("antigravity", "PreInvocation"), ("claude", "ElicitationResult"), ("opencode", "question.replied"), ("opencode", "question.rejected"), ("opencode", "permission.replied"):
             s.state = event == "SessionStart" ? .done : .working
             s.message = ""
         case ("opencode", "session.status"):
@@ -238,7 +286,7 @@ final class AgentReader {
             else if status == "busy" || status == "retry" { s.state = .working }
             else { return }
             s.message = ""
-        case ("claude", "PreToolUse"):
+        case ("claude", "PreToolUse"), ("antigravity", "PreToolUse"):
             guard ["AskUserQuestion", "ExitPlanMode"].contains(o["toolName"] as? String ?? "") else { return }
             s.state = .attention
             s.message = o["message"] as? String ?? L("有问题等你回答", "Waiting for your answer")
@@ -259,10 +307,12 @@ final class AgentReader {
             } else if kind == "idle_prompt" {
                 s.state = .done
             }
-        case ("claude", "Stop"), ("opencode", "session.idle"):
+        case ("claude", "Stop"), ("opencode", "session.idle"), ("antigravity", "Stop"), ("antigravity", "Stopped"),
+             ("dsh", "Stop"), ("kimi", "Stop"), ("workbuddy", "Stop"), ("kimi", "Stopped"), ("workbuddy", "Stopped"):
             s.state = .done
             s.message = ""
-        case ("claude", "StopFailure"), ("opencode", "session.error"):
+        case ("claude", "StopFailure"), ("opencode", "session.error"), ("antigravity", "StopFailure"),
+             ("kimi", "StopFailure"), ("workbuddy", "StopFailure"):
             s.state = .error
             s.message = L("出错了", "Error")
         default:
@@ -272,7 +322,7 @@ final class AgentReader {
         sessions[key] = s
         activity[key] = max(activity[key] ?? .distantPast, at)
         // 提醒：变成"需要你确认"，或者从"工作中"变成"完成 / 出错"。
-        if alert, s.state != old, s.state == .attention || (old == .working && (s.state == .done || s.state == .error)) {
+        if alert, event != "Stopped", s.state != old, s.state == .attention || (old == .working && (s.state == .done || s.state == .error)) {
             onAlert?(s)
         }
     }
@@ -339,19 +389,28 @@ final class AgentReader {
             // 先粗筛，避免每行都解析大段 JSON。
             guard line.count < 200_000 else { continue }
             let text = String(decoding: line, as: UTF8.self)
-            guard text.contains("\"session_meta\"") || text.contains("\"task_started\"") || text.contains("\"task_complete\"")
+            guard text.contains("\"session_meta\"") || text.contains("\"turn_context\"") || text.contains("\"token_count\"")
+                    || text.contains("\"task_started\"") || text.contains("\"task_complete\"")
                     || text.contains("\"turn_aborted\"") || text.contains("\"user_message\"")
                     || text.contains("\"function_call\"") || text.contains("\"function_call_output\"")
                     || (text.contains("\"message\"") && text.contains("\"user\"")),
                   let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
             let payload = o["payload"] as? [String: Any] ?? [:]
             let at = (o["timestamp"] as? String).flatMap { ISO8601DateFormatter.fractional.date(from: $0) } ?? Date()
-            var s = sessions[key] ?? AgentSession(tool: "codex", id: key, cwd: codexDirectories[path] ?? "", title: "", state: .done, message: "", changedAt: at)
+            var s = sessions[key] ?? AgentSession(tool: "codex", id: key, cwd: codexDirectories[path] ?? "", title: "", state: .done, message: "", changedAt: at, model: codexModels[path] ?? "", tokens: codexTokens[path] ?? 0)
             let old = sessions[key]?.state ?? (codexTurns[key] != nil ? .working : s.state)
             var newQuestion = false
             switch (o["type"] as? String, payload["type"] as? String) {
             case ("session_meta", _):
                 s.cwd = payload["cwd"] as? String ?? s.cwd
+            case ("turn_context", _):
+                if let m = payload["model"] as? String, !m.isEmpty { s.model = m; codexModels[path] = m }
+            case ("event_msg", "token_count"):
+                if let info = payload["info"] as? [String: Any],
+                   let tot = info["total_token_usage"] as? [String: Any] {
+                    let t = Int64(tot["total_tokens"] as? Int ?? ((tot["input_tokens"] as? Int ?? 0) + (tot["output_tokens"] as? Int ?? 0)))
+                    if t > s.tokens { s.tokens = t; codexTokens[path] = t }
+                }
             case ("event_msg", "user_message"):
                 if let m = payload["message"] as? String {
                     s.title = String(m.split(whereSeparator: \.isNewline).first.map(String.init)?.prefix(60) ?? "")
@@ -515,6 +574,91 @@ enum AgentHooks {
         }
         do { try out.write(to: url, options: .atomic) } catch { return error.localizedDescription }
         return nil
+    }
+
+    static var antigravitySettings: URL {
+        URL(fileURLWithPath: NSHomeDirectory() + "/.gemini/config/hooks.json")
+    }
+    private static let antigravityKey = "serverisland-agent-alerts"
+    private static let antigravityEvents = ["PreInvocation", "Stop"]
+
+    static var antigravityAvailable: Bool {
+        ["antigravity", "antigravity-ide", "antigravity-cli"].contains {
+            FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.gemini/" + $0)
+        } || antigravityPresent()
+    }
+
+    private static func antigravityCommand(_ event: String, executable: String) -> String {
+        let quoted = executable.replacingOccurrences(of: "'", with: "'\"'\"'")
+        return "'\(quoted)' --agent-event antigravity \(event)"
+    }
+
+    private static func antigravityGroup(at url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return obj[antigravityKey] as? [String: Any]
+    }
+
+    static func antigravityPresent(at url: URL = antigravitySettings) -> Bool {
+        antigravityGroup(at: url) != nil
+    }
+
+    static func antigravityCurrent(at url: URL = antigravitySettings, executable exe: String = executable) -> Bool {
+        guard let group = antigravityGroup(at: url), group["enabled"] as? Bool != false else { return false }
+        let flatOk = antigravityEvents.allSatisfy { ev in
+            (group[ev] as? [[String: Any]])?.contains { $0["command"] as? String == antigravityCommand(ev, executable: exe) } == true
+        }
+        let preToolOk = (group["PreToolUse"] as? [[String: Any]])?.contains { entry in
+            entry["matcher"] as? String == "ask_question" &&
+            (entry["hooks"] as? [[String: Any]])?.contains { $0["command"] as? String == antigravityCommand("PreToolUse", executable: exe) } == true
+        } == true
+        return flatOk && preToolOk
+    }
+
+    static func setAntigravity(installed: Bool, at url: URL = antigravitySettings, executable exe: String = executable) -> String? {
+        let fm = FileManager.default
+        do {
+            var obj: [String: Any] = [:]
+            if fm.fileExists(atPath: url.path) {
+                guard let existing = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] else {
+                    return L("hooks.json 不是 JSON 对象，未修改", "hooks.json isn't a JSON object; left unchanged")
+                }
+                obj = existing
+            }
+            if installed {
+                var spec: [String: Any] = Dictionary(uniqueKeysWithValues: antigravityEvents.map { ev in
+                    (ev, [["type": "command", "command": antigravityCommand(ev, executable: exe), "timeout": 5] as [String: Any]])
+                })
+                spec["PreToolUse"] = [[
+                    "matcher": "ask_question",
+                    "hooks": [["type": "command", "command": antigravityCommand("PreToolUse", executable: exe), "timeout": 5] as [String: Any]],
+                ] as [String: Any]]
+                obj[antigravityKey] = spec
+            } else {
+                guard obj.removeValue(forKey: antigravityKey) != nil else { return nil }
+            }
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                .write(to: url, options: .atomic)
+            return nil
+        } catch { return error.localizedDescription }
+    }
+
+    static func manualConfig(_ tool: String) -> String {
+        let quoted = executable.replacingOccurrences(of: "'", with: "'\"'\"'")
+        let command = "'\(quoted)' --agent-event \(tool)"
+        let events = ["UserPromptSubmit", "Stop"]
+        if tool == "kimi" {
+            let encoded = try! JSONEncoder().encode(command)
+            let literal = String(decoding: encoded, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
+            return (events + ["StopFailure", "Interrupt"]).map {
+                "[[hooks]]\nevent = \"\($0)\"\ncommand = \(literal)\ntimeout = 5\n"
+            }.joined(separator: "\n")
+        }
+        let handlers: [[String: Any]] = [["hooks": [["type": "command", "command": command, "timeout": 5]]]]
+        let hooks = Dictionary(uniqueKeysWithValues: events.map { ($0, handlers) })
+        let data = try! JSONSerialization.data(withJSONObject: ["hooks": hooks], options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
     }
 
     static var opencodeInstalled: Bool { FileManager.default.fileExists(atPath: opencodePlugin.path) }

@@ -27,6 +27,12 @@ final class MonitorEngine: ObservableObject {
     /// 自定义规则改了以后整个清掉。
     private var appCache: [UUID: [String: AppProgress]] = [:]
     private var appCacheRules: [ProgressRule] = []
+    /// 远端 AI Agent 日志的增量解析缓存（主机 → 文件路径 → 上次解析结果）。
+    private var agentFileCache: [UUID: [String: RemoteAgentFile]] = [:]
+    /// 上次看到的远端 Agent 会话状态（`主机UUID|工具|会话ID` → 状态），用于检测跨状态提醒。
+    private var prevRemoteAgentStates: [String: AgentSession.State] = [:]
+    /// 长时间无新输出的关注 / 监听任务（`主机UUID|作业ID` → 上次已知 `updatedAt`），避免同一个停滞期重复弹窗。
+    private var stalledAlerted: [String: Date] = [:]
     let history: HistoryStore
     /// 费用账本（打开计费后，作业结束时记一笔）。
     let costs: CostLedger
@@ -122,6 +128,8 @@ final class MonitorEngine: ObservableObject {
             loops[id] = nil
             runningConfig[id] = nil
             snapshots[id] = nil
+            agentFileCache[id] = nil
+            diskAlerted[id] = nil
         }
         // 全局开关 / 默认间隔变化：重新安排所有机器（打开自动刷新时立刻刷一次）。
         let globalChanged = lastAutoRefresh != nil
@@ -261,8 +269,10 @@ final class MonitorEngine: ObservableObject {
             appCacheRules = ProgressRule.active
         }
         let withDisk = Date().timeIntervalSince(diskCheckedAt[id] ?? .distantPast) >= Self.diskInterval
+        let agentSigs = host.readRemoteAgents ? (agentFileCache[id] ?? [:]).mapValues(\.sig) : [:]
         let result = await SSHRunner.run(host: host, remoteCommand: host.commands.shell,
                                          script: RemoteScript.build(for: host, appSignatures: (appCache[id] ?? [:]).compactMapValues(\.signature),
+                                                                    agentSignatures: agentSigs,
                                                                     includeDisk: withDisk, alloc: allocQuery(host)))
         guard !Task.isCancelled else { snapshots[id]?.isRefreshing = false; return }
 
@@ -310,6 +320,10 @@ final class MonitorEngine: ObservableObject {
         DebugLog.log("[\(host.displayName)] 轮询成功 \(String(format: "%.2fs", latency))：运行 \(snap.runningCount) 排队 \(snap.pendingCount)"
                      + (snap.jobs.isEmpty ? "" : " · " + snap.jobs.prefix(8).map { "\($0.id)(\($0.name.prefix(24)),\(Int($0.elapsed ?? -1))s)" }.joined(separator: " ")))
         await detectEvents(host: host, old: previous, new: snap)
+        checkRemoteAgents(host: host, old: previous, new: snap)
+        if host.readRemoteAgents, snap.remoteAgents?.sessions != previous.remoteAgents?.sessions {
+            displayLink?.sendAgents()
+        }
         // 关注的任务结束后自动取消关注（在提醒发出之后；列表没读全时不动）
         if listed { pruneStarred(host.id, keep: Set(snap.jobs.map(\.id))) }
         // 任务列表读全了才更新"上次看到的任务"（squeue 出错时列表是空的，不能当成全部结束）
@@ -344,6 +358,38 @@ final class MonitorEngine: ObservableObject {
         }
         if host.kind == .direct, host.watched.contains(where: { Int($0.pid) != nil }) { names.append("watch") }
         return names.allSatisfy { parsed.sections[$0]?.exitCode == 0 }
+    }
+
+    /// 当前处于活跃状态且开启了远端 Agent 采集的服务器及其数据（按设置页顺序）。
+    var remoteAgentHosts: [(id: UUID, name: String, data: RemoteAgentData)] {
+        store.settings.hosts.compactMap { host in
+            guard host.enabled, let data = snapshots[host.id]?.remoteAgents,
+                  !data.buckets.isEmpty || !data.sessions.isEmpty else { return nil }
+            return (host.id, host.displayName, data)
+        }
+    }
+
+    /// 远端服务器采集到的只读 AI Agent 会话（带主机名与主机 ID）。
+    var remoteAgentSessions: [AgentSession] {
+        remoteAgentHosts.flatMap { id, name, data in
+            data.sessions.map { s in
+                AgentSession(
+                    tool: s.tool, id: s.id, cwd: s.cwd, title: s.title,
+                    state: AgentSession.State(rawValue: s.state) ?? .done,
+                    message: "", changedAt: s.changedAt, hostName: name, hostID: id,
+                    model: s.model, tokens: s.tokens
+                )
+            }
+        }
+    }
+
+    /// 本地 + 远端全部 AI Agent 会话，按需要确认 > 运行中 > 出错 > 已完成排序。
+    var allAgentSessions: [AgentSession] {
+        let order: [AgentSession.State: Int] = [.attention: 0, .working: 1, .error: 2, .done: 3]
+        let local = demo ? DemoData.agentSessions : (displayLink?.agents.list ?? [])
+        return (local + remoteAgentSessions).sorted {
+            (order[$0.state] ?? 9, -$0.changedAt.timeIntervalSince1970) < (order[$1.state] ?? 9, -$1.changedAt.timeIntervalSince1970)
+        }
     }
 
     /// 启动后第一次连上服务器：上次退出时还在运行 / 排队、现在不在了的任务，补记到历史里（不弹提醒）。
@@ -506,6 +552,15 @@ final class MonitorEngine: ObservableObject {
                 }
             }
         }
+        if host.readRemoteAgents {
+            if let sec = parsed.sections["agents"], sec.exitCode == 0 {
+                snap.remoteAgents = resolveRemoteAgents(host.id, Parsers.remoteAgents(sec.lines))
+            } else {
+                snap.remoteAgents = previous.remoteAgents.map { Self.decayRemoteAgents($0) }
+            }
+        } else {
+            agentFileCache[host.id] = nil
+        }
 
         // 计算软件进度（NEP / GPUMD）：合并到对应任务，用两次采样估算速度和剩余时间。
         if !apps.isEmpty {
@@ -538,6 +593,75 @@ final class MonitorEngine: ObservableObject {
         snap.jobs = jobs.sorted { order($0) < order($1) }
         snap.warnings = Array(warnings.prefix(2))
         return snap
+    }
+
+    /// 合并本轮远端新增/修改（`F`）与未变化（`K`）的 Agent 文件缓存，并按本机时间衰减过期会话。
+    private func resolveRemoteAgents(_ id: UUID, _ parsed: RemoteAgentData) -> RemoteAgentData {
+        let res = Self.resolveRemoteAgents(cache: agentFileCache[id], parsed: parsed)
+        agentFileCache[id] = res.cache
+        return res.data
+    }
+
+    nonisolated static func resolveRemoteAgents(cache: [String: RemoteAgentFile]?, parsed: RemoteAgentData,
+                                                now: Date = Date()) -> (data: RemoteAgentData, cache: [String: RemoteAgentFile]) {
+        if parsed.files.isEmpty && parsed.keptPaths.isEmpty {
+            return (decayRemoteAgents(parsed, now: now), cache ?? [:])
+        }
+        var nextCache: [String: RemoteAgentFile] = [:]
+        for path in parsed.keptPaths {
+            if let old = cache?[path] { nextCache[path] = old }
+        }
+        for file in parsed.files {
+            nextCache[file.path] = file
+        }
+        struct BKey: Hashable { var tool: String; var hourUTC: String; var model: String }
+        var bucketMap: [BKey: RemoteAgentBucket] = [:]
+        var sessMap: [String: RemoteAgentSession] = [:]
+        for file in nextCache.values {
+            for b in file.buckets {
+                let k = BKey(tool: b.tool, hourUTC: b.hourUTC, model: b.model)
+                if var cur = bucketMap[k] {
+                    cur.calls += b.calls
+                    cur.inputTokens += b.inputTokens
+                    cur.outputTokens += b.outputTokens
+                    cur.cacheReadTokens += b.cacheReadTokens
+                    cur.cacheWriteTokens += b.cacheWriteTokens
+                    bucketMap[k] = cur
+                } else {
+                    bucketMap[k] = b
+                }
+            }
+            for rawSess in file.sessions {
+                guard let decayed = decayRemoteAgentSession(rawSess, now: now) else { continue }
+                let sk = decayed.tool + "|" + decayed.id
+                if let existing = sessMap[sk], existing.changedAt >= decayed.changedAt { continue }
+                sessMap[sk] = decayed
+            }
+        }
+        let buckets = bucketMap.values.sorted {
+            ($0.tool, $0.hourUTC, $0.model) < ($1.tool, $1.hourUTC, $1.model)
+        }
+        let sessions = Array(sessMap.values.sorted { $0.changedAt > $1.changedAt }.prefix(24))
+        return (RemoteAgentData(buckets: buckets, sessions: sessions), nextCache)
+    }
+
+    nonisolated static func decayRemoteAgents(_ data: RemoteAgentData, now: Date = Date()) -> RemoteAgentData {
+        var copy = data
+        copy.sessions = data.sessions.compactMap { decayRemoteAgentSession($0, now: now) }
+            .sorted { $0.changedAt > $1.changedAt }
+        return copy
+    }
+
+    nonisolated static func decayRemoteAgentSession(_ s: RemoteAgentSession, now: Date = Date()) -> RemoteAgentSession? {
+        let age = now.timeIntervalSince(s.changedAt)
+        guard age < 7200 else { return nil }
+        var copy = s
+        if s.state == "working", age >= 300 {
+            copy.state = "done"
+        } else if s.state == "attention", age >= 1800 {
+            copy.state = "done"
+        }
+        return copy
     }
 
     /// 服务器说文件没变（`same=1`）的目录换成上次的结果，再记下这一轮带签名的结果。
@@ -658,6 +782,7 @@ final class MonitorEngine: ObservableObject {
         var batch: [IslandEvent] = []
         defer { flush(batch, host: host) }
         checkDisks(host: host, new: new, batch: &batch)
+        checkStalledJobs(host: host, new: new, batch: &batch)
         let newByID = Dictionary(new.jobs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
         var vanished: [RemoteJob] = []
@@ -758,6 +883,7 @@ final class MonitorEngine: ObservableObject {
                                                          elapsed: job.elapsed, endedAt: Date(), exitCode: nil,
                                                          note: L("按 \(final.title) 输出判断：\(posText)", "from \(final.title) output: \(posText)"),
                                                          dir: job.workdir ?? app.dir))
+                    if !done { attachFailureTail(host: host, jobID: job.id, dir: job.workdir ?? app.dir) }
                     p.setApp(final)
                     if !done { p.appNote = Self.appStopNote(final) }
                     p.note = L("集群没有作业记录，按 \(final.title) 的输出判断", "no job accounting; judged from \(final.title) output")
@@ -780,6 +906,7 @@ final class MonitorEngine: ObservableObject {
                 let elapsed = f?.elapsed ?? job.elapsed
                 let time = elapsed.map { L("用时 ", "took ") + Format.duration($0) } ?? ""
                 if outcome.kind == .failed, let app = job.app { p.appNote = Self.appStopNote(app) }
+                if outcome.kind == .failed { attachFailureTail(host: host, jobID: job.id, dir: job.workdir ?? job.app?.dir) }
                 if outcome.kind != .failed { p.state = nil; p.exitCode = nil }
                 switch outcome.kind {
                 case .failed:
@@ -819,7 +946,10 @@ final class MonitorEngine: ObservableObject {
                     let done = app.finished
                     let folder = (app.dir as NSString).lastPathComponent
                     let pos = AppProgress.compact(c) + (app.total.map { "/" + AppProgress.compact($0) } ?? "") + " " + app.unit
-                    if !done { p.appNote = Self.appStopNote(app) }
+                    if !done {
+                        p.appNote = Self.appStopNote(app)
+                        attachFailureTail(host: host, jobID: job.id, dir: job.workdir ?? app.dir)
+                    }
                     batch.append(.init(kind: done ? .finished : .failed,
                                        title: app.title + (done ? L("完成", " finished") : L("提前结束", " ended early")),
                                        subtitle: (done ? pos : L("停在 ", "stopped at ") + pos) + " · " + folder,
@@ -923,6 +1053,19 @@ final class MonitorEngine: ObservableObject {
         }
     }
 
+    /// 确认任务异常结束 / 超时后在后台抓取末尾错误输出，绝不堵塞主轮询循环或开启常驻轮询。
+    private func attachFailureTail(host: HostConfig, jobID: String, dir: String?) {
+        guard host.enabled, !host.alias.isEmpty, !demo,
+              let script = RemoteScript.failureLogScript(host: host, jobID: jobID, dir: dir) else { return }
+        Task { [weak self] in
+            let r = await SSHRunner.run(host: host, remoteCommand: host.commands.shell, script: script, timeout: 12)
+            guard let self,
+                  let sec = RemoteScript.parse(r.stdout).sections["errlog"],
+                  let tail = Parsers.failureTail(sec.lines) else { return }
+            self.history.updateErrorTail(host: host.id, id: jobID, tail: tail)
+        }
+    }
+
     /// 同一次轮询里事件太多时合并成一条，避免连续弹窗。先按提醒设置（种类、关注范围）过滤，再合并。
     private func flush(_ batch: [IslandEvent], host: HostConfig) {
         // 手机推送有自己的范围设置（默认只推送关注的任务），先拿到完整的一批再各自过滤。
@@ -1020,6 +1163,93 @@ final class MonitorEngine: ObservableObject {
         guard store.settings.islandAlerts else { return }
         eventQueue.append(event)
         if currentEvent == nil { showNextEvent() }
+    }
+
+    func emitAgentDesktopAlert(_ s: AgentSession) {
+        guard store.settings.agentDesktopAlerts else { return }
+        let name = DisplayLink.toolName(s.tool)
+        let proj = DisplayLink.project(s.cwd)
+        let title: String, detail: String, desktopKind: IslandEvent.Kind
+        switch s.state {
+        case .attention:
+            desktopKind = .warning
+            title = L("\(name) 需要你确认", "\(name) needs you")
+            detail = s.message
+        case .error:
+            desktopKind = .failed
+            title = L("\(name) 出错了", "\(name) hit an error")
+            detail = s.title
+        default:
+            desktopKind = .finished
+            title = L("\(name) 回答完了", "\(name) is done")
+            detail = s.title
+        }
+        let sub = [proj, detail].filter { !$0.isEmpty }.joined(separator: " · ")
+        var event = IslandEvent(kind: desktopKind, title: title, subtitle: sub,
+                                hostName: s.hostName.isEmpty ? "Agent" : s.hostName, hostID: s.hostID)
+        event.isAgent = true
+        emit(event)
+    }
+
+    /// 检测远端 Agent 会话的状态流转，触发与本地一致的桌面弹窗 / 副屏 / 企业微信提醒。
+    private func checkRemoteAgents(host: HostConfig, old: HostSnapshot, new: HostSnapshot) {
+        let prefix = host.id.uuidString + "|"
+        var activeKeys: Set<String> = []
+        let initial = old.lastUpdate == nil
+        for rs in new.remoteAgents?.sessions ?? [] {
+            let state = AgentSession.State(rawValue: rs.state) ?? .done
+            let k = prefix + rs.tool + "|" + rs.id
+            activeKeys.insert(k)
+            let oldState = prevRemoteAgentStates[k]
+            prevRemoteAgentStates[k] = state
+            guard !initial, !host.muted, oldState != state else { continue }
+            let transitionedToDone = oldState == .working && (state == .done || state == .error)
+            guard state == .attention || transitionedToDone else { continue }
+            let session = AgentSession(
+                tool: rs.tool, id: rs.id, cwd: rs.cwd, title: rs.title,
+                state: state, message: state == .attention ? L("等待你确认", "Needs your OK") : "",
+                changedAt: rs.changedAt, hostName: host.displayName, hostID: host.id,
+                model: rs.model, tokens: rs.tokens
+            )
+            emitAgentDesktopAlert(session)
+            displayLink?.sendAgentHardwareAlert(session)
+            phonePush.agent(session)
+        }
+        for k in prevRemoteAgentStates.keys where k.hasPrefix(prefix) && !activeKeys.contains(k) {
+            prevRemoteAgentStates[k] = nil
+        }
+    }
+
+    private func checkStalledJobs(host: HostConfig, new: HostSnapshot, batch: inout [IslandEvent], now: Date = Date()) {
+        let prefix = host.id.uuidString + "|"
+        let activeIDs = Set(new.jobs.filter { $0.state == .running }.map(\.id))
+        for k in stalledAlerted.keys where k.hasPrefix(prefix) {
+            let jid = String(k.dropFirst(prefix.count))
+            if !activeIDs.contains(jid) { stalledAlerted[k] = nil }
+        }
+        guard store.settings.alertStalled else { return }
+        let threshold = max(1800, Double(store.interval(for: host)) * 10)
+        for job in new.jobs where job.state == .running {
+            guard job.watched || isStarred(host.id, job.id),
+                  let app = job.app, !app.finished, let updatedAt = app.updatedAt else { continue }
+            let k = prefix + job.id
+            let quiet = now.timeIntervalSince(updatedAt)
+            if quiet >= threshold {
+                guard stalledAlerted[k] != updatedAt else { continue }
+                stalledAlerted[k] = updatedAt
+                var p = PushInfo(job: job)
+                p.appNote = Self.appStopNote(app, now: now)
+                batch.append(.init(
+                    kind: .warning,
+                    title: L("\(job.name) 疑似卡住", "\(job.name) may be stalled"),
+                    subtitle: L("已超过 \(Format.shortDuration(quiet)) 没有新输出 · \(app.title)",
+                                "no output for \(Format.shortDuration(quiet)) · \(app.title)"),
+                    hostName: host.displayName, hostID: host.id, jobID: job.id, push: p
+                ))
+            } else {
+                stalledAlerted[k] = nil
+            }
+        }
     }
 
     private func showNextEvent() {

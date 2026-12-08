@@ -30,6 +30,7 @@ enum ReferenceScripts {
         let cluster = HostConfig(alias: "c", kind: .slurm)
         var custom = HostConfig(alias: "c", kind: .slurm)
         custom.commands.squeue = #"squeue -u "$(id -un)" -h -o '%i|%j|%T|%M|%l|%D|%R|%P'"#
+        var agentsHost = HostConfig(alias: "c", kind: .slurm); agentsHost.readRemoteAgents = true
         return [
             ("poll-slurm.sh", RemoteScript.build(for: slurm)),
             ("poll-direct.sh", RemoteScript.build(for: direct)),
@@ -38,6 +39,7 @@ enum ReferenceScripts {
             ("cancel-slurm.sh", RemoteScript.cancelScript(host: slurm, job: sj, expectedElapsed: nil, force: false)!),
             ("cancel-process.sh", RemoteScript.cancelScript(host: direct, job: pj, expectedElapsed: 9250, force: true)!),
             ("history.sh", RemoteScript.historyScript(host: slurm)),
+            ("failure-log-slurm.sh", RemoteScript.failureLogScript(host: slurm, jobID: "12345", dir: "/scratch/u/run") ?? ""),
             ("top.sh", RemoteScript.topProcessesScript(host: direct)),
             ("sacct.sh", RemoteScript.sacctScript(for: slurm, jobIDs: ["1", "2_3"])),
             ("final-state.sh", AppDetectors.finalStateScript(id: "123", dir: "/home/u/it's dir")),
@@ -53,6 +55,7 @@ enum ReferenceScripts {
             ("poll-pbs.sh", RemoteScript.build(for: pbs)),
             ("poll-direct-filtered.sh", RemoteScript.build(for: filtered)),
             ("detail-pbs.sh", RemoteScript.detailScript(host: pbs, job: pbsJob)),
+            ("failure-log-pbs.sh", RemoteScript.failureLogScript(host: pbs, jobID: "123_5", dir: "/scratch/u/run") ?? ""),
             ("cancel-pbs.sh", RemoteScript.cancelScript(host: pbs, job: pbsJob, expectedElapsed: nil, force: false)!),
             ("sacct-pbs.sh", RemoteScript.sacctScript(for: pbs, jobIDs: ["1001", "1003_2"])),
             ("curve-neb.sh", AppCurves.script(.neb(dir: "/home/u/neb run"), offset: 0, head: "")),
@@ -63,6 +66,8 @@ enum ReferenceScripts {
             ("poll-cluster-custom-billing.sh", RemoteScript.build(for: custom, alloc: .init(query: ["4821337", "8812300_16", "x;y"], known: ["2"]))),
             ("poll-pbs-billing.sh", RemoteScript.build(for: pbs, alloc: .init())),
             ("pbs-queues.sh", RemoteScript.pbsQueuesScript(host: pbs)),
+            ("poll-cluster-agents.sh", RemoteScript.build(for: agentsHost)),
+            ("poll-cluster-agents-cached.sh", RemoteScript.build(for: agentsHost, agentSignatures: ["/home/demo/.claude/projects/p1/s1.jsonl": "123:456"])),
         ]
     }
 }

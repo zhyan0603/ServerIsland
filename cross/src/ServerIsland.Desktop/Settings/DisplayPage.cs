@@ -10,7 +10,7 @@ using static ServerIsland.Core.Lang;
 
 namespace ServerIsland.Desktop.Settings;
 
-/// 设置 → 副屏（和 Mac 版 DisplaySettingsView.swift 对应）：连接、板子上的设置、Wi-Fi 与热点、截止日期、天气、Agent 提醒、AI 用量。
+/// 设置 → 副屏（和 Mac 版 DisplaySettingsView.swift 对应）：连接、板子上的设置、Wi-Fi 与热点、截止日期、天气、AI 用量。
 /// 只在通用页底部打开"外接副屏"以后才出现在侧栏。
 public sealed class DisplayPage(SettingsWindow window, SettingsKit k, ConfigStore store, MonitorEngine engine)
 {
@@ -95,7 +95,6 @@ public sealed class DisplayPage(SettingsWindow window, SettingsKit k, ConfigStor
         }
         col.Children.Add(DeadlineSection());
         col.Children.Add(WeatherSection());
-        col.Children.Add(AgentSection());
         col.Children.Add(k.Section(L("AI 用量", "AI Usage"), "chart", Color.Parse("#34C759"), [
             k.Row(L("AI 用量", "AI Usage"),
                 L("只读 CC Switch 的本地记录（~/.cc-switch），每 3 分钟更新副屏上的调用、token 和费用。",
@@ -345,45 +344,4 @@ public sealed class DisplayPage(SettingsWindow window, SettingsKit k, ConfigStor
         ]);
     }
 
-    /// 一键安装 / 卸载 Claude Code 的钩子和 OpenCode 的插件；Codex 不用装（直接读它的会话记录）。手机推送页也用（换一句说明）。
-    public Control AgentSection(string? footer = null)
-    {
-        var error = k.Status(Color.Parse("#E5484D"));
-        Control Row(string name, bool available, bool installed, bool current, Func<string?> update, Func<string?> toggle, string help)
-        {
-            Control right;
-            if (!available) right = k.Text(L("未安装", "Not installed"), 13, c: k.P.Secondary);
-            else
-            {
-                var box = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                if (installed)
-                {
-                    box.Children.Add(k.Text(current ? L("已开启", "On") : L("需要更新", "Update needed"), 13,
-                                            c: current ? Color.Parse("#2EAD87") : Color.Parse("#E8890C")));
-                    if (!current) box.Children.Add(k.Button(L("更新", "Update"), () => { error.Text = update() ?? ""; if (error.Text.Length == 0) window.RefreshPage(); }));
-                }
-                box.Children.Add(k.Button(installed ? L("卸载", "Uninstall") : L("安装", "Install"), () => { error.Text = toggle() ?? ""; if (error.Text.Length == 0) window.RefreshPage(); }));
-                right = box;
-            }
-            return k.Row(L($"{name} 提醒", $"{name} Alerts"), help, right);
-        }
-        var claude = AgentHooks.ClaudePresent();
-        var opencode = AgentHooks.OpenCodeInstalled;
-        return k.Section(L("Agent 提醒", "Agent Alerts"), "terminal", Color.Parse("#FF9500"), [
-            Row("Claude Code", AgentHooks.ClaudeAvailable, claude, AgentHooks.ClaudeInstalled() && AgentHooks.ClaudePointsHere(),
-                () => AgentHooks.SetClaude(true), () => AgentHooks.SetClaude(!claude),
-                L("在 ~/.claude/settings.json 里追加几条异步钩子（原有的配置不动，改之前备份为 settings.json.serverisland-backup）。对话回答完、需要你确认时，副屏会提醒。钩子从不替你批准或拒绝权限请求。",
-                  "Adds a few async hooks to ~/.claude/settings.json (existing hooks are kept; a backup is saved as settings.json.serverisland-backup). The display then tells you when a reply is done or Claude needs your OK. The hooks never approve or deny anything.")),
-            Row("OpenCode", AgentHooks.OpenCodeAvailable, opencode, AgentHooks.OpenCodeCurrent,
-                () => AgentHooks.SetOpenCode(true), () => AgentHooks.SetOpenCode(!opencode),
-                L("在 ~/.config/opencode/plugins/ 里放一个小插件，会话空闲、需要确认时通知副屏。卸载会删除这个文件。",
-                  "Puts a small plugin in ~/.config/opencode/plugins/ that tells the display when a session is idle or needs your OK. Uninstall deletes it.")),
-            AgentHooks.CodexAvailable ? k.Row("Codex",
-                L("Codex 的提醒程序只能设一个（常被别的工具占用），所以直接读 ~/.codex/sessions 里的会话记录，只读。",
-                  "Codex allows only one notify program, so ServerIsland reads ~/.codex/sessions instead (read-only)."),
-                k.Text(L("自动读取会话记录，无需安装", "Read automatically, nothing to install"), 13, c: k.P.Secondary)) : null,
-            error,
-        ], footer ?? L("Claude Code、Codex、OpenCode 的对话需要你确认、回答完了时，副屏会提醒。钩子调用的是正在运行的这个 ServerIsland；挪动或更新了程序位置后，点一下“更新”。",
-             "The display tells you when a Claude Code, Codex or OpenCode session needs your OK or has finished. The hooks call this copy of ServerIsland; if you move or update it, click Update."));
-    }
 }

@@ -88,9 +88,9 @@ public sealed class PhonePushPage(SettingsWindow window, SettingsKit k, ConfigSt
             k.ToggleRow(L("服务器警告", "Server Warnings"),
                 L("磁盘快满等服务器级的提醒，不受上面的任务范围影响。", "Server-level alerts such as a nearly full disk. Not affected by the job scope above."),
                 s.ServerWarnings, v => { s.ServerWarnings = v; Touch(); }),
-            k.ToggleRow(L("Agent（Claude Code / Codex / OpenCode）", "Agents (Claude Code / Codex / OpenCode)"),
-                L("对话需要你确认、回答完了、出错时推送。Claude Code 和 OpenCode 需要先在下面装上钩子；Codex 不用装。",
-                  "Push when a session needs your OK, is done, or hits an error. Claude Code and OpenCode need the hooks below; Codex needs nothing."),
+            k.ToggleRow(L("Agent", "Agents"),
+                L("对话需要你确认、回答完了、出错时推送。在设置的 Agent 页管理钩子。",
+                  "Push when a session needs your OK, is done, or hits an error. Manage hooks on the Agents settings page."),
                 s.Agents, v => { s.Agents = v; Touch(); window.RefreshPage(); }),
         };
         if (s.Agents)
@@ -102,11 +102,6 @@ public sealed class PhonePushPage(SettingsWindow window, SettingsKit k, ConfigSt
         }
         col.Children.Add(k.Section(L("推送内容", "What to Push"), "list", Color.Parse("#0A84FF"), what,
             L("静音的服务器（卡片上的铃铛）不推送。", "Muted servers (the bell on a card) never push.")));
-        if (s.Agents)
-            col.Children.Add(new DisplayPage(window, k, store, engine).AgentSection(
-                L("Claude Code、Codex、OpenCode 的对话需要你确认、回答完了时，会推送到手机。钩子调用的是正在运行的这个 ServerIsland；挪动或更新了程序位置后，点一下“更新”。",
-                  "Your phone is told when a Claude Code, Codex or OpenCode session needs your OK or has finished. The hooks call this copy of ServerIsland; if you move or update it, click Update.")));
-
         // —— 消息 ——
         var msg = new List<Control?>
         {

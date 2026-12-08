@@ -443,7 +443,7 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
             if (entries.Count == 0) list.Children.Add(Centered(L("还没有结束的任务", "No finished jobs yet")));
             bool billing = engine.BillingActive(host);
             foreach (var e in entries)
-                list.Children.Add(HistoryRow(host, e, billing ? engine.Costs.CostOf(host.Id, e.Id) : null, billing, engine.Store.Settings.Currency));
+                list.Children.Add(HistoryRow(host, e, billing ? engine.Costs.CostOf(host.Id, e.Id) : null, billing, engine.Store.Settings.Currency, s.ExpandedErrors, st.RequestRebuild));
         }
         else list.Children.Add(Loading());
         return Rows("Auto,10,*", PageHeader(L("历史记录", "History"), host.DisplayName + " · " + source, Back, trailing), Scroll(list));
@@ -458,7 +458,7 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
         st.RequestRebuild();
     }
 
-    static Control HistoryRow(HostConfig host, HistoryEntry e, double? cost, bool billing, string currency)
+    static Control HistoryRow(HostConfig host, HistoryEntry e, double? cost, bool billing, string currency, HashSet<string> expandedErrors, Action rebuild)
     {
         var state = e.JobState;
         bool unknown = e.State == HistoryEntry.EndedUnknown;
@@ -488,18 +488,28 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
         }
         right.Children.Add(when);
         Control top = Row(6, Fill(left), right);
-        if (e.Dir is not { Length: > 0 } dir) return RoundedCard(top, 10, Hue.Card, 0).WithPadding(10, 6);
-        // 工作目录：复制，或在终端里 ssh 到这个目录
-        var path = new TextBlock
+        var col = V(3, top);
+        if (e.Dir is { Length: > 0 } dir)
         {
-            Text = dir, FontSize = 9.5, FontFamily = Hue.Mono, Foreground = Hue.Tertiary.B(),
-            TextTrimming = TextTrimming.PrefixCharacterEllipsis, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center,
-        }.Tip(dir);
-        var dirRow = Row(6, new Icon("folder", 9, Hue.Tertiary.B(), 1.8), Fill(path),
-            CopyButton(dir, L("复制目录", "Copy directory")),
-            SmallIconButton("terminal", L("在终端中打开（ssh 到这个目录）", "Open in Terminal (ssh to this directory)"), () => Shell.OpenShellInTerminal(host, dir)));
-        dirRow.Margin = new Thickness(30, 0, 0, 0);
-        return RoundedCard(V(3, top, dirRow), 10, Hue.Card, 0).WithPadding(10, 6);
+            // 工作目录：复制，或在终端里 ssh 到这个目录
+            var path = new TextBlock
+            {
+                Text = dir, FontSize = 9.5, FontFamily = Hue.Mono, Foreground = Hue.Tertiary.B(),
+                TextTrimming = TextTrimming.PrefixCharacterEllipsis, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center,
+            }.Tip(dir);
+            var dirRow = Row(6, new Icon("folder", 9, Hue.Tertiary.B(), 1.8), Fill(path),
+                CopyButton(dir, L("复制目录", "Copy directory")),
+                SmallIconButton("terminal", L("在终端中打开（ssh 到这个目录）", "Open in Terminal (ssh to this directory)"), () => Shell.OpenShellInTerminal(host, dir)));
+            dirRow.Margin = new Thickness(30, 0, 0, 0);
+            col.Children.Add(dirRow);
+        }
+        if (e.ErrorTail is { Length: > 0 } tail)
+        {
+            var box = ErrorTailBox(tail, expandedErrors, e.Id, rebuild);
+            box.Margin = new Thickness(30, 0, 0, 0);
+            col.Children.Add(box);
+        }
+        return RoundedCard(col, 10, Hue.Card, 0).WithPadding(10, 6);
     }
 
     // MARK: - 选择要监听的进程
@@ -574,7 +584,24 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
             .Select(h => (h.Host, h.Snap, Jobs: engine.DisplayJobs(h.Host.Id, h.Snap.Jobs)
                 .Where(j => f.Matches(j, engine.IsStarred(h.Host.Id, j.Id), h.Host.DisplayName)).ToList()))
             .Where(g => g.Jobs.Count > 0).ToList();
-        int count = groups.Sum(g => g.Jobs.Count);
+        var qLower = f.Query.Trim().ToLowerInvariant();
+        var historyItems = s.ShowHistory ? hosts
+            .Where(h => f.Host == null || f.Host == h.Host.Id)
+            .SelectMany(h => engine.History.Entries(h.Host.Id).Select(e => (h.Host, Entry: e)))
+            .Where(x =>
+            {
+                if (s.HistoryOutcome == 1 && x.Entry.JobState != JobState.Completed) return false;
+                if (s.HistoryOutcome == 2 && x.Entry.JobState is not (JobState.Failed or JobState.Timeout)) return false;
+                if (qLower.Length == 0) return true;
+                return x.Entry.Name.ToLowerInvariant().Contains(qLower) || x.Entry.Id.ToLowerInvariant().Contains(qLower)
+                    || x.Host.DisplayName.ToLowerInvariant().Contains(qLower)
+                    || (x.Entry.Dir?.ToLowerInvariant().Contains(qLower) ?? false)
+                    || (x.Entry.Note?.ToLowerInvariant().Contains(qLower) ?? false)
+                    || (x.Entry.ErrorTail?.ToLowerInvariant().Contains(qLower) ?? false);
+            })
+            .OrderByDescending(x => x.Entry.EndedAt)
+            .ToList() : [];
+        int count = s.ShowHistory ? historyItems.Count : groups.Sum(g => g.Jobs.Count);
         int starredCount = engine.Store.Settings.StarredJobs.Count(x => hosts.Any(h => h.Host.Id == x.HostID));
         void Set(JobsFilter nf) { st.Jobs = nf; st.RequestRebuild(); }
 
@@ -594,9 +621,10 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
         Control? clear = f.Query.Length == 0 ? null
             : new Clickable(() => { s.SearchBox.Text = ""; }) { Child = new Icon("xmark", 9, Hue.Tertiary.B(), 2.8) };
         var search = Capsule(H(6, new Icon("search", 10.5, Hue.Tertiary.B()), s.SearchBox, clear), Hue.W(0.09), 10, 4);
-        var header = PageHeader(L("全部任务", "All Jobs"),
-            L($"{hosts.Count} 台服务器 · 运行 {engine.TotalRunning} · 排队 {engine.TotalPending}",
-              $"{hosts.Count} servers · {engine.TotalRunning} running · {engine.TotalPending} pending"), Back, search);
+        var subtitle = s.ShowHistory
+            ? L($"{hosts.Count} 台服务器 · 近 7 天本机记录 {historyItems.Count} 条", $"{hosts.Count} servers · {historyItems.Count} local records (7d)")
+            : L($"{hosts.Count} 台服务器 · 运行 {engine.TotalRunning} · 排队 {engine.TotalPending}", $"{hosts.Count} servers · {engine.TotalRunning} running · {engine.TotalPending} pending");
+        var header = PageHeader(L("全部任务", "All Jobs"), subtitle, Back, search);
 
         Control Chip(string label, bool selected, Action action, string? icon = null, Color? tint = null)
         {
@@ -610,45 +638,197 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
                 Child = H(4, icon == null ? null : new Icon(icon, 10, fg.B(), 2.6), T(label, 10.5, FontWeight.SemiBold, fg)),
             };
         }
-        var filters = H(6);
-        foreach (var status in Enum.GetValues<JobsStatus>())
+        Control ModePill(string title, bool sel, Action onClick) => new Clickable(onClick)
         {
-            var label = status switch { JobsStatus.All => L("全部", "All"), JobsStatus.Running => L("运行中", "Running"), JobsStatus.Pending => L("排队中", "Pending"), _ => L("数组", "Arrays") };
-            var ss = status;
-            filters.Children.Add(Chip(label, f.Status == status, () => Set(st.Jobs with { Status = ss })));
+            CornerRadius = new CornerRadius(100), Padding = new Thickness(8, 3),
+            Normal = sel ? Hue.W(0.14) : Colors.Transparent, Hover = sel ? Hue.W(0.18) : Hue.W(0.08),
+            Child = T(title, 10.5, sel ? FontWeight.SemiBold : FontWeight.Medium, sel ? Hue.Text : Hue.Tertiary),
+        };
+        var modeSwitch = new Border
+        {
+            CornerRadius = new CornerRadius(100), Background = Hue.W(0.05).B(), Padding = new Thickness(2),
+            Child = H(2,
+                ModePill(L("进行中", "Active"), !s.ShowHistory, () => { s.ShowHistory = false; st.RequestRebuild(); }),
+                ModePill(L("历史", "History"), s.ShowHistory, () => { s.ShowHistory = true; st.RequestRebuild(); })),
+        };
+        var filters = H(6, modeSwitch, new Border { Width = 1, Height = 14, Background = Hue.W(0.1).B(), Margin = new Thickness(1, 0) });
+        if (s.ShowHistory)
+        {
+            (int Id, string Label, Color? Tint)[] opts = [(0, L("全部", "All"), null), (1, L("已完成", "Completed"), null), (2, L("失败 / 超时", "Failed"), Hue.Coral)];
+            foreach (var o in opts)
+            {
+                var oid = o.Id;
+                filters.Children.Add(Chip(o.Label, s.HistoryOutcome == oid, () => { s.HistoryOutcome = oid; st.RequestRebuild(); }, tint: o.Tint));
+            }
         }
-        filters.Children.Add(new Border { Width = 1, Height = 14, Background = Hue.W(0.1).B(), Margin = new Thickness(2, 0) });
-        filters.Children.Add(Chip(L("关注", "Starred") + (starredCount > 0 ? $" {starredCount}" : ""), f.StarredOnly,
-            () => Set(st.Jobs with { StarredOnly = !st.Jobs.StarredOnly }), f.StarredOnly ? "starFill" : "star", Hue.Amber)
-            .Tip(L("只看关注的任务", "Show starred jobs only")));
-        var filterRow = Row(6, filters, Spacer, HostFilterMenu(hosts.Select(h => h.Host).ToList(), f.Host, id => Set(st.Jobs with { Host = id })),
+        else
+        {
+            foreach (var status in Enum.GetValues<JobsStatus>())
+            {
+                var label = status switch { JobsStatus.All => L("全部", "All"), JobsStatus.Running => L("运行中", "Running"), JobsStatus.Pending => L("排队中", "Pending"), _ => L("数组", "Arrays") };
+                var ss = status;
+                filters.Children.Add(Chip(label, f.Status == status, () => Set(st.Jobs with { Status = ss })));
+            }
+            filters.Children.Add(new Border { Width = 1, Height = 14, Background = Hue.W(0.1).B(), Margin = new Thickness(1, 0) });
+            filters.Children.Add(Chip(L("关注", "Starred") + (starredCount > 0 ? $" {starredCount}" : ""), f.StarredOnly,
+                () => Set(st.Jobs with { StarredOnly = !st.Jobs.StarredOnly }), f.StarredOnly ? "starFill" : "star", Hue.Amber)
+                .Tip(L("只看关注的任务", "Show starred jobs only")));
+        }
+        var filterRow = Row(4, filters, Spacer, HostFilterMenu(hosts.Select(h => h.Host).ToList(), f.Host, id => Set(st.Jobs with { Host = id })),
             T(L($"{count} 项", $"{count} items"), 10.5, color: Hue.Tertiary));
 
-        var list = new StackPanel { Spacing = IslandLayout.JobGap, Margin = new Thickness(6, 0) };
-        if (groups.Count == 0) list.Children.Add(JobsEmpty(f, () => { if (s.SearchBox != null) s.SearchBox.Text = ""; Set(new JobsFilter()); }));
-        foreach (var (host, snap, jobs) in groups)
+        var list = new StackPanel { Spacing = s.ShowHistory ? 4 : IslandLayout.JobGap, Margin = new Thickness(6, 0) };
+        if (s.ShowHistory)
         {
-            list.Children.Add(Row(7,
-                StatusDot(host.Paused ? Hue.Tertiary : Hue.For(snap.Health), 5.5),
-                T(host.DisplayName, 11, FontWeight.SemiBold, Hue.Secondary).Middle(),
-                KindBadge(host.Kind),
-                snap.RunningCount + snap.PendingCount > 0 ? JobCountChips(snap.RunningCount, snap.PendingCount, host.Paused) : null,
-                Spacer,
-                snap.LastUpdate is { } lu ? LiveT(() => Format.Relative(lu), 10, color: Hue.Tertiary) : null).Hgt(20).Margin(0, 2, 0, 0));
-            foreach (var j in jobs)
+            if (historyItems.Count == 0)
+                list.Children.Add(V(8, new PetView(PetMood.Idle, 26).HA(HorizontalAlignment.Center),
+                    T(L("近 7 天还没有匹配的历史记录", "No matching 7-day history"), 12, FontWeight.SemiBold, Hue.Secondary).HA(HorizontalAlignment.Center)).Margin(0, 50, 0, 0));
+            foreach (var (host, e) in historyItems)
+                list.Children.Add(AllJobsHistoryRow(host, e, engine.BillingActive(host) ? engine.Costs.CostOf(host.Id, e.Id) : null, engine.Store.Settings.Currency, s.ExpandedErrors, st.RequestRebuild));
+        }
+        else
+        {
+            if (groups.Count == 0) list.Children.Add(JobsEmpty(f, () => { if (s.SearchBox != null) s.SearchBox.Text = ""; Set(new JobsFilter()); }));
+            foreach (var (host, snap, jobs) in groups)
             {
-                var job = j;
-                var h = host;
-                list.Children.Add(HostCardView.JobRowButton(job, host.Kind, host.Paused ? null : snap.LastUpdate, () => open(h, job), st,
-                        engine.IsStarred(host.Id, job.Id), () => engine.ToggleStar(h.Id, job))
-                    .Hgt(IslandLayout.JobRow).Op(host.Paused ? 0.45 : 1));
+                list.Children.Add(Row(7,
+                    StatusDot(host.Paused ? Hue.Tertiary : Hue.For(snap.Health), 5.5),
+                    T(host.DisplayName, 11, FontWeight.SemiBold, Hue.Secondary).Middle(),
+                    KindBadge(host.Kind),
+                    snap.RunningCount + snap.PendingCount > 0 ? JobCountChips(snap.RunningCount, snap.PendingCount, host.Paused) : null,
+                    Spacer,
+                    snap.LastUpdate is { } lu ? LiveT(() => Format.Relative(lu), 10, color: Hue.Tertiary) : null).Hgt(20).Margin(0, 2, 0, 0));
+                foreach (var j in jobs)
+                {
+                    var job = j;
+                    var h = host;
+                    list.Children.Add(HostCardView.JobRowButton(job, host.Kind, host.Paused ? null : snap.LastUpdate, () => open(h, job), st,
+                            engine.IsStarred(host.Id, job.Id), () => engine.ToggleStar(h.Id, job))
+                        .Hgt(IslandLayout.JobRow).Op(host.Paused ? 0.45 : 1));
+                }
             }
         }
         var scroll = Scroll(list);
         var restore = s.ScrollOffset;
         scroll.ScrollChanged += (_, _) => s.ScrollOffset = scroll.Offset;
         Dispatcher.UIThread.Post(() => scroll.Offset = restore, DispatcherPriority.Loaded);
+        if (s.ShowHistory && historyItems.Count > 0)
+            return Rows("Auto,10,Auto,8,Auto,10,*", header, filterRow, HistorySummaryBar(historyItems), scroll);
         return Rows("Auto,10,Auto,10,*", header, filterRow, scroll);
+    }
+
+    Control HistorySummaryBar(List<(HostConfig Host, HistoryEntry Entry)> items)
+    {
+        int doneCount = items.Count(x => x.Entry.JobState == JobState.Completed);
+        int failedCount = items.Count(x => x.Entry.JobState is JobState.Failed or JobState.Timeout);
+        int known = doneCount + failedCount;
+        int? passRate = known > 0 ? (int)Math.Round((double)doneCount / known * 100) : null;
+        double totalElapsed = items.Sum(x => x.Entry.Elapsed ?? 0);
+        double totalCost = 0;
+        bool hasCost = false;
+        foreach (var (host, e) in items)
+        {
+            if (engine.BillingActive(host) && engine.Costs.CostOf(host.Id, e.Id) is { } c)
+            {
+                totalCost += c;
+                hasCost = true;
+            }
+        }
+        return RoundedCard(Row(10,
+            H(4, new Icon("check", 8.5, Hue.Mint.B(), 2.8), T($"{doneCount}", 10.5, FontWeight.Medium, Hue.Mint)),
+            H(4, new Icon("xmark", 8.5, (failedCount > 0 ? Hue.Coral : Hue.Tertiary).B(), 2.8), T($"{failedCount}", 10.5, FontWeight.Medium, failedCount > 0 ? Hue.Coral : Hue.Tertiary)),
+            passRate is { } pr ? T(L($"通过率 {pr}%", $"Pass {pr}%"), 10.5, FontWeight.Medium, Hue.Cyan) : null,
+            Spacer,
+            totalElapsed > 0 ? H(3.5, new Icon("timer", 8.5, Hue.Secondary.B(), 2), T(Format.Duration(totalElapsed), 10.5, FontWeight.Medium, Hue.Secondary)) : null,
+            hasCost ? T(Billing.Money(totalCost, engine.Store.Settings.Currency), 10.5, FontWeight.SemiBold, Hue.Amber) : null),
+            9, Hue.Card, 0).WithPadding(10, 5).Margin(6, 0, 6, 0);
+    }
+
+    static Control AllJobsHistoryRow(HostConfig host, HistoryEntry e, double? cost, string currency, HashSet<string> expandedErrors, Action rebuild)
+    {
+        var state = e.JobState;
+        bool unknown = e.State == HistoryEntry.EndedUnknown;
+        var c = unknown ? Hue.Secondary : Hue.For(state);
+        var icon = new Border
+        {
+            Width = 20, Height = 20, CornerRadius = new CornerRadius(10), Background = c.WithAlpha(0.15).B(),
+            Child = unknown ? T("?", 10, FontWeight.Bold, c).HA(HorizontalAlignment.Center)
+                : new Icon(state is JobState.Failed or JobState.Timeout ? "xmark" : state == JobState.Cancelled ? "minus" : "check", 9.5, c.B(), 3)
+            { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+        };
+        var hostBadge = Capsule(T(host.DisplayName, 9.5, FontWeight.SemiBold, Hue.Cyan), Hue.Cyan.WithAlpha(0.14), 5.5, 1);
+        var left = new ShrinkRow(8, 1, icon, T(e.Name, 12, FontWeight.Medium), T(e.Id, 9.5, color: Hue.Tertiary, mono: true), hostBadge);
+        var right = H(8, T(e.StateLabel, 10.5, FontWeight.Medium, c));
+        var el = T(e.Elapsed is { } d ? Format.Duration(d) : "—", 10.5, color: Hue.Secondary).W(60);
+        el.TextAlignment = TextAlignment.Right;
+        right.Children.Add(el);
+        if (cost is { } v)
+        {
+            var ct = T(Billing.Money(v, currency), 10.5, FontWeight.Medium, Hue.Amber).W(54);
+            ct.TextAlignment = TextAlignment.Right;
+            right.Children.Add(ct);
+        }
+        var when = T(Format.Relative(e.EndedAt), 10.5, color: Hue.Tertiary).W(56).Tip(e.EndedAt.ToString("g"));
+        when.TextAlignment = TextAlignment.Right;
+        right.Children.Add(when);
+        Control top = Row(6, Fill(left), right);
+        var col = V(3, top);
+        if (e.Dir is { Length: > 0 } dir)
+        {
+            var path = new TextBlock
+            {
+                Text = dir, FontSize = 9.5, FontFamily = Hue.Mono, Foreground = Hue.Tertiary.B(),
+                TextTrimming = TextTrimming.PrefixCharacterEllipsis, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center,
+            }.Tip(dir);
+            var dirRow = Row(6, new Icon("folder", 9, Hue.Tertiary.B(), 1.8), Fill(path),
+                CopyButton(dir, L("复制目录", "Copy directory")),
+                SmallIconButton("terminal", L("在终端中打开（ssh 到这个目录）", "Open in Terminal (ssh to this directory)"), () => Shell.OpenShellInTerminal(host, dir)));
+            dirRow.Margin = new Thickness(28, 0, 0, 0);
+            col.Children.Add(dirRow);
+        }
+        if (e.ErrorTail is { Length: > 0 } tail)
+        {
+            var box = ErrorTailBox(tail, expandedErrors, $"{host.Id}|{e.Id}", rebuild);
+            box.Margin = new Thickness(28, 0, 0, 0);
+            col.Children.Add(box);
+        }
+        return RoundedCard(col, 10, Hue.Card, 0).WithPadding(10, 6);
+    }
+
+    static Border ErrorTailBox(string tail, HashSet<string> expandedErrors, string key, Action rebuild)
+    {
+        bool expanded = expandedErrors.Contains(key);
+        int lineCount = tail.Split('\n').Length;
+        bool collapsible = lineCount > 2 || tail.Length > 85;
+        var text = new TextBlock
+        {
+            Text = tail, FontSize = 9.5, FontFamily = Hue.Mono, Foreground = Hue.Text.WithAlpha(0.86).B(),
+            TextWrapping = TextWrapping.Wrap, MaxLines = expanded ? 12 : 2,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        var actions = H(4);
+        if (collapsible)
+        {
+            actions.Children.Add(new Clickable(() =>
+            {
+                if (!expandedErrors.Remove(key)) expandedErrors.Add(key);
+                rebuild();
+            })
+            {
+                Child = new Icon(expanded ? "chevronUp" : "chevronDown", 8.5, Hue.Coral.WithAlpha(0.85).B(), 2.8),
+                Normal = Colors.Transparent, Hover = Hue.W(0.08), CornerRadius = new CornerRadius(4), Padding = new Thickness(3),
+            }.Tip(expanded ? L("收起错误详情", "Collapse error tail") : L("展开完整片段", "Expand error tail")));
+        }
+        actions.Children.Add(CopyButton(tail, L("复制错误片段", "Copy error tail")));
+        return new Border
+        {
+            Child = Row(6, Fill(text), actions),
+            Background = Hue.Coral.WithAlpha(0.075).B(),
+            BorderBrush = Hue.Coral.WithAlpha(0.20).B(),
+            BorderThickness = new Thickness(0.75),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(7, 5),
+        };
     }
 
     Control JobsEmpty(JobsFilter f, Action clear)

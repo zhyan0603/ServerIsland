@@ -41,6 +41,7 @@ enum SettingsPage: Hashable {
     case rules
     case billing
     case push
+    case agents
     case display
     case local
     case host(UUID)
@@ -108,6 +109,9 @@ struct SettingsView: View {
                                    : L("任务结束推送到微信", "Job alerts to WeChat / WeCom"),
                                symbol: "iphone.radiowaves.left.and.right", tint: .green)
                         .tag(SettingsPage.push)
+                    SidebarRow(title: L("Agent", "Agents"), subtitle: L("会话、钩子、桌面提醒", "Sessions, hooks, desktop alerts"),
+                               symbol: "terminal.fill", tint: .orange)
+                        .tag(SettingsPage.agents)
                     // 外接副屏：只有在通用页底部打开以后才出现。
                     if store.settings.usbDisplay {
                         SidebarRow(title: L("副屏", "Display"),
@@ -194,6 +198,8 @@ struct SettingsView: View {
                     BillingSettingsView(store: store, engine: engine)
                 case .push:
                     PhonePushSettingsView(store: store, push: engine.phonePush)
+                case .agents:
+                    AgentSettingsView(store: store, link: engine.displayLink)
                 case .display:
                     if store.settings.usbDisplay {
                         DisplaySettingsView(store: store, link: engine.displayLink)
@@ -446,9 +452,15 @@ struct GeneralSettingsView: View {
             } header: { SettingsHeader(title: L("轮询", "Refresh"), symbol: "arrow.triangle.2.circlepath", tint: .blue) }
 
             Section {
+                Picker(L("显示为", "Show as"), selection: $store.settings.displayMode) {
+                    Text(L("灵动岛", "Island")).tag(DisplayMode.island)
+                    Text(L("桌面小章鱼", "Desktop Pet")).tag(DisplayMode.pet)
+                }
+                .pickerStyle(.segmented)
                 Picker(L("收起时", "When Collapsed"), selection: $store.settings.collapsedStyle) {
                     ForEach(CollapsedStyle.allCases) { Text($0.label).tag($0) }
                 }
+                .disabled(store.settings.displayMode == .pet)
                 Picker(selection: $store.settings.islandScreen) {
                     ForEach(screenChoices, id: \.value) { Text($0.label).tag($0.value) }
                 } label: {
@@ -456,15 +468,16 @@ struct GeneralSettingsView: View {
                               help: L("灵动岛放在哪块屏幕上。自动：有刘海的屏幕优先，其次是内建屏幕，再其次是主屏幕（菜单栏所在的那块）。选了某块显示器但它没连接时，按自动处理。",
                                       "Which screen the island lives on. Automatic: the screen with a notch, then the built-in screen, then the main screen (the one with the menu bar). If the chosen display isn't connected, Automatic is used."))
                 }
+                .disabled(store.settings.displayMode == .pet)
                 Toggle(isOn: $store.settings.foldIdleHosts) {
                     HelpLabel(L("合并空闲的服务器", "Group Idle Servers"),
                               help: L("展开面板里，没有任务的服务器合并成一行，点击可以展开。全部空闲时照常显示。",
                                       "Servers with no jobs are grouped into one line you can click to expand. All cards show when everything is idle."))
                 }
-            } header: { SettingsHeader(title: L("刘海", "Island"), symbol: "rectangle.topthird.inset.filled", tint: .indigo) }
+            } header: { SettingsHeader(title: L("显示方式", "Display Mode"), symbol: "rectangle.topthird.inset.filled", tint: .indigo) }
 
             Section {
-                Toggle(L("在刘海弹出提示", "Island Pop-ups"), isOn: $store.settings.islandAlerts)
+                Toggle(L("在面板弹出提示", "Panel Pop-ups"), isOn: $store.settings.islandAlerts)
                 Toggle(L("系统通知", "System Notifications"), isOn: $store.settings.systemNotifications)
                 Picker(selection: $store.settings.alertScope) {
                     ForEach(AlertScope.allCases) { Text($0.label).tag($0) }
@@ -507,6 +520,11 @@ struct GeneralSettingsView: View {
                     HelpLabel(L("数组作业首个失败立即提醒", "Alert on First Array Failure"),
                               help: L("数组作业平时只在全部结束时提醒一次；打开后第一个元素失败时会额外提醒一次。",
                                       "Job arrays normally alert once when all elements finish; this adds one alert when the first element fails."))
+                }
+                Toggle(isOn: $store.settings.alertStalled) {
+                    HelpLabel(L("关注任务长时间无输出时提醒", "Alert When Starred Job Stalls"),
+                              help: L("关注（⭐）或手动监听的运行中计算任务超过一定时间（至少 30 分钟且达到 10 倍刷新间隔）没有新输出时提醒一次，也支持手机推送。",
+                                      "Alerts once when a starred or watched running job stops producing new output for at least 30 minutes (and 10× the polling interval); also supports phone push."))
                 }
                 Picker(selection: $store.settings.diskWarnThreshold) {
                     ForEach([0.8, 0.85, 0.9, 0.95], id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
@@ -616,7 +634,8 @@ struct GeneralSettingsView: View {
                                 DebugLog.clear { logCleared = true }
                             }
                         } message: {
-                            Text(L("当前 \(Format.bytes(Double(DebugLog.size)))。不影响设置和任务历史。", "Currently \(Format.bytes(Double(DebugLog.size))). Settings and job history are kept."))
+                            let size = ByteCountFormatter.string(fromByteCount: Int64(DebugLog.size), countStyle: .file)
+                            Text(L("当前 \(size)。不影响设置和任务历史。", "Currently \(size). Settings and job history are kept."))
                         }
                     if logCleared { Text(L("已清除", "Cleared")).font(.caption).foregroundStyle(.secondary) }
                     Button(L("清除历史记录…", "Clear History…")) { confirmClearHistory = true }

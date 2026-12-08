@@ -481,6 +481,68 @@ enum Parsers {
         return entries
     }
 
+    /// 解析 `agents` 段的只读采集输出：
+    /// `F\tpath\tsig` / `K\tpath` / `U\ttool\thourUTC\tmodel\tcalls\tin\tout\tcr\tcw` / `S\ttool\tsid\tstate\tepoch\tcwd\tmodel\ttokens\ttitle`
+    /// （也兼容无前缀 `F`、或旧 7 列 `U` / 5 列 `S` 测试样例）。
+    static func remoteAgents(_ lines: [String]) -> RemoteAgentData {
+        var data = RemoteAgentData()
+        for line in lines {
+            let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard let kind = f.first else { continue }
+            if kind == "F", f.count >= 3 {
+                data.files.append(RemoteAgentFile(path: f[1], sig: f[2]))
+            } else if kind == "K", f.count >= 2 {
+                data.keptPaths.insert(f[1])
+            } else if kind == "U", f.count >= 9,
+                      let calls = Int(f[4]), let inT = Int64(f[5]), let outT = Int64(f[6]),
+                      let crT = Int64(f[7]), let cwT = Int64(f[8]) {
+                let b = RemoteAgentBucket(
+                    tool: f[1], hourUTC: f[2], model: f[3], calls: calls,
+                    inputTokens: inT, outputTokens: outT, cacheReadTokens: crT, cacheWriteTokens: cwT
+                )
+                data.buckets.append(b)
+                if !data.files.isEmpty { data.files[data.files.count - 1].buckets.append(b) }
+            } else if kind == "U", f.count >= 7,
+                      let calls = Int(f[3]), let inT = Int64(f[4]), let outT = Int64(f[5]), let crT = Int64(f[6]) {
+                let b = RemoteAgentBucket(
+                    tool: "antigravity", hourUTC: f[1], model: f[2], calls: calls,
+                    inputTokens: inT, outputTokens: outT, cacheReadTokens: crT, cacheWriteTokens: 0
+                )
+                data.buckets.append(b)
+                if !data.files.isEmpty { data.files[data.files.count - 1].buckets.append(b) }
+            } else if kind == "S", f.count >= 9, let epoch = Double(f[4]) {
+                let s = RemoteAgentSession(
+                    id: f[2], tool: f[1], state: f[3], changedAt: Date(timeIntervalSince1970: epoch),
+                    cwd: f[5], model: f[6], tokens: Int64(f[7]) ?? 0, title: f[8]
+                )
+                data.sessions.append(s)
+                if !data.files.isEmpty { data.files[data.files.count - 1].sessions.append(s) }
+            } else if kind == "S", f.count >= 5, let epoch = Double(f[3]) {
+                let s = RemoteAgentSession(
+                    id: f[1], tool: "antigravity", state: f[2],
+                    changedAt: Date(timeIntervalSince1970: epoch), title: f[4]
+                )
+                data.sessions.append(s)
+                if !data.files.isEmpty { data.files[data.files.count - 1].sessions.append(s) }
+            }
+        }
+        data.sessions.sort { $0.changedAt > $1.changedAt }
+        return data
+    }
+
+    /// 整理失败任务的末尾日志：去空行 / 标记行，还原 `\r` 覆盖，只留最后几行精简摘要。
+    static func failureTail(_ lines: [String], maxLines: Int = 5) -> String? {
+        var cleaned: [String] = []
+        for raw in lines {
+            let seg = raw.split(separator: "\r", omittingEmptySubsequences: false).last.map(String.init) ?? raw
+            let trimmed = seg.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix(RemoteScript.marker) else { continue }
+            cleaned.append(trimmed.count > 180 ? String(trimmed.prefix(179)) + "…" : trimmed)
+        }
+        guard !cleaned.isEmpty else { return nil }
+        return cleaned.suffix(maxLines).joined(separator: "\n")
+    }
+
     private static func number(_ v: Any?) -> Double? {
         if let d = v as? Double { return d }
         if let i = v as? Int { return Double(i) }

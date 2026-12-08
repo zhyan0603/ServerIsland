@@ -157,4 +157,4 @@
 | Settings/*.swift | ServerIsland.Desktop/Settings/*.cs |
 | App/AppDelegate.swift、main.swift | ServerIsland.Desktop/App.cs、Program.cs |
 | App/PreviewRenderer.swift | ServerIsland.Desktop/Preview/PreviewRenderer.cs、UiSmoke.cs |
-| — | ServerIsland.Desktop/Island/PetWindow.cs（桌宠模式，只有跨平台版有） |
+| Notch/DesktopPet.swift | ServerIsland.Desktop/Island/PetWindow.cs（桌宠模式） |

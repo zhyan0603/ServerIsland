@@ -32,13 +32,27 @@ enum PreviewRenderer {
                                      screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982))
 
         /// bare：不画桌面，只留黑色的岛（透明背景），README 截图用，之后裁掉透明边。
-        func shot(_ name: String, hovering: Bool, width: CGFloat = 820, height: CGFloat, bare: Bool = false) {
+        func shot(_ name: String, hovering: Bool, width: CGFloat = 820, height: CGFloat,
+                  bare: Bool = false, floating: Bool = false, agentMode: Bool = false) {
             let vm = IslandViewModel()
-            vm.geometry = geometry
+            vm.geometry = floating
+                ? NotchGeometry(notchWidth: 0, notchHeight: 32, hasNotch: false, screenFrame: geometry.screenFrame)
+                : geometry
+            vm.floating = floating
             vm.hovering = hovering
-            let view = ZStack(alignment: .top) {
-                if !(bare || bareAll) { Desktop(notchWidth: geometry.notchWidth, notchHeight: geometry.notchHeight) }
-                IslandRootView(vm: vm, engine: engine, store: store)
+            vm.isAgentMode = agentMode
+            let view = ZStack {
+                if !(bare || bareAll) {
+                    Desktop(notchWidth: floating ? 0 : geometry.notchWidth, notchHeight: geometry.notchHeight)
+                }
+                VStack(spacing: 4) {
+                    if floating && hovering { Spacer().frame(height: 45) }
+                    if !floating || hovering || engine.currentEvent != nil {
+                        IslandRootView(vm: vm, engine: engine, store: store)
+                    }
+                    if floating { DesktopPetView(engine: engine) }
+                    if floating && hovering { Spacer().frame(height: 24) }
+                }
             }
             .frame(width: width, height: height)
             .transaction { $0.disablesAnimations = true }
@@ -78,6 +92,8 @@ enum PreviewRenderer {
         shot("toast-failed", hovering: false, height: 150)
         engine.currentEvent = nil
         shot("expanded", hovering: true, height: 560)
+        shot("desktop-pet", hovering: false, width: 64, height: 64, bare: true, floating: true)
+        shot("desktop-pet-panel", hovering: true, height: 700, floating: true)
 
         // README 动图用的三帧：同一尺寸的 收起 → 完成提示 → 展开（scripts/readme_gif.sh 拼成 GIF）
         shot("gif-1-collapsed", hovering: false, height: 560)
@@ -89,21 +105,21 @@ enum PreviewRenderer {
         shot("gif-3-expanded", hovering: true, height: 560)
 
         // 二级页面
-        func page(_ name: String, _ content: some View, bare: Bool = false) {
+        func page(_ name: String, _ content: some View, bare: Bool = false, height: CGFloat = IslandLayout.pageHeight) {
             let g = geometry
-            let w = IslandLayout.spec(mode: .expanded, geometry: g, contentHeight: IslandLayout.pageHeight).size.width
+            let w = IslandLayout.spec(mode: .expanded, geometry: g, contentHeight: height).size.width
             let v = ZStack(alignment: .top) {
                 if !(bare || bareAll) { Desktop(notchWidth: g.notchWidth, notchHeight: g.notchHeight) }
                 VStack(spacing: 0) {
                     Color.clear.frame(height: g.notchHeight + IslandLayout.topGap)
-                    content.frame(height: IslandLayout.pageHeight)
+                    content.frame(height: height)
                     Color.clear.frame(height: IslandLayout.bottomPad)
                 }
                 .padding(.horizontal, IslandLayout.sidePad + 14)
                 .frame(width: w)
                 .background(NotchShape(topRadius: 14, bottomRadius: 26).fill(Color.black))
             }
-            .frame(width: 820, height: g.notchHeight + IslandLayout.pageHeight + 60)
+            .frame(width: 820, height: g.notchHeight + height + 60)
             .environment(\.colorScheme, .dark)
             let r = ImageRenderer(content: v); r.scale = 2
             if let img = r.nsImage, let tiff = img.tiffRepresentation,
@@ -136,23 +152,35 @@ enum PreviewRenderer {
         page("detail-confirm", JobDetailPage(host: slurmHost, job: job, sampledAt: Date(), stillListed: true, engine: engine,
                                              onBack: {}, openSettings: {}, preloaded: detail, previewStage: .confirm(force: false)))
         let now = Date()
-        page("history", HistoryPage(host: slurmHost, engine: engine, onBack: {}, preloaded: [
+        let demoHistoryEntries = [
             HistoryEntry(id: "8811990", name: "relax_Li3PS4_pbe", state: "COMPLETED", elapsed: 7_412, endedAt: now.addingTimeInterval(-1_800), exitCode: "0:0",
                          dir: "/home/demo/projects/Li3PS4/relax"),
             HistoryEntry(id: "8811987", name: "phonon_LiCoO2_222", state: "OUT_OF_MEMORY", elapsed: 2_538, endedAt: now.addingTimeInterval(-5_400), exitCode: "0:125",
-                         dir: "/home/demo/projects/LiCoO2/phonon_222"),
+                         dir: "/home/demo/projects/LiCoO2/phonon_222",
+                         errorTail: "slurmstepd: error: Detected 1 oom_kill event in StepId=8811987.batch.\nMemory cgroup out of memory: Killed process 41208 (vasp_std)"),
             HistoryEntry(id: "8811950", name: "scf_LiCoO2_kmesh", state: "COMPLETED", elapsed: 3_301, endedAt: now.addingTimeInterval(-14_000), exitCode: "0:0"),
             HistoryEntry(id: "8811901", name: "neb_Li_vacancy", state: "CANCELLED by 1000", elapsed: 412, endedAt: now.addingTimeInterval(-30_000), exitCode: "0:15"),
-            HistoryEntry(id: "8811877", name: "aimd_LGPS_1200K", state: "TIMEOUT", elapsed: 172_800, endedAt: now.addingTimeInterval(-60_000), exitCode: "0:0"),
+            HistoryEntry(id: "8811877", name: "aimd_LGPS_1200K", state: "TIMEOUT", elapsed: 172_800, endedAt: now.addingTimeInterval(-60_000), exitCode: "0:0",
+                         errorTail: "slurmstepd: error: *** JOB 8811877 ON cn014 CANCELLED AT 2026-12-08T04:12:00 DUE TO TIME LIMIT ***"),
             HistoryEntry(id: "8810412", name: "nep_train_LiF", state: HistoryEntry.endedUnknown, elapsed: 86_400, endedAt: now.addingTimeInterval(-3 * 86_400),
                          note: L("ServerIsland 未运行时结束", "ended while ServerIsland wasn't running"), dir: "/home/demo/nep/LiF"),
-        ]))
+        ]
+        page("history", HistoryPage(host: slurmHost, engine: engine, onBack: {}, preloaded: demoHistoryEntries))
+        for e in demoHistoryEntries.reversed() { engine.history.record(slurmHost.id, e) }
+        engine.history.record(store.settings.hosts[1].id,
+                              HistoryEntry(id: "31009", name: "nep_train_LLZO", state: "COMPLETED", elapsed: 18_400,
+                                           endedAt: now.addingTimeInterval(-900), dir: "/home/demo/Li3PS4/nep-train"))
 
         page("jobs", AllJobsPage(engine: engine, store: store, filter: .constant(JobsFilter()), onBack: {}, onOpen: { _, _ in }))
+        page("jobs-history", AllJobsPage(engine: engine, store: store, filter: .constant(JobsFilter()), onBack: {}, onOpen: { _, _ in }, initialShowHistory: true))
         page("jobs-starred", AllJobsPage(engine: engine, store: store, filter: .constant(JobsFilter(status: .running, starredOnly: true)),
                                          onBack: {}, onOpen: { _, _ in }))
         page("jobs-empty", AllJobsPage(engine: engine, store: store, filter: .constant(JobsFilter(query: "zzz", host: slurmHost.id)),
                                        onBack: {}, onOpen: { _, _ in }))
+        shot("agents", hovering: true, height: 560, agentMode: true)
+        page("agents-sessions", AgentIslandPage(engine: engine, initialTab: .sessions), height: IslandLayout.agentHeight)
+        shot("agents-collapsed", hovering: false, height: 120, agentMode: true)
+        shot("agents-pet", hovering: true, height: 620, floating: true, agentMode: true)
         if let starredJob = engine.snapshots[slurmHost.id]?.jobs.first(where: { engine.isStarred(slurmHost.id, $0.id) }) {
             page("detail-starred", JobDetailPage(host: slurmHost, job: starredJob, sampledAt: Date(), stillListed: true, engine: engine,
                                                  onBack: {}, openSettings: {}, preloaded: detail))
@@ -204,6 +232,7 @@ enum PreviewRenderer {
         settingsShot("settings-display", .display, dark: true, height: 2600)
         settingsShot("settings-campus", .display, dark: true, height: 1000, campusOnly: true)
         store.settings.usbDisplay = false
+        settingsShot("settings-agents", .agents, dark: true, height: 830)
         store.settings.hosts[0].pathFilter = "~/projects/LiCoO2"
         settingsShot("settings-host-full", .host(store.settings.hosts[0].id), dark: true, height: 3600)
         store.settings.hosts[0].pathFilter = ""
@@ -255,7 +284,10 @@ enum PreviewRenderer {
             var relaxApp = AppProgress(kind: .vasp, dir: DemoData.home + "/LiCoO2/relax-hse"); relaxApp.vaspMode = .relax; relaxApp.current = 23
             var relaxJob = RemoteJob(id: "31022", name: "vasp_std", state: .running, source: .process)
             relaxJob.app = relaxApp; relaxJob.message = relaxApp.title + " · " + relaxApp.summary
-            let eRows: [[Double]] = (1...23).map { k in [Double(k), -432.1 - 3.2 * (1 - exp(-Double(k) / 5))] }
+            let eRows: [[Double]] = (1...23).map { k -> [Double] in
+                let x = Double(k)
+                return [x, -432.1 - 3.2 * (1.0 - exp(-x / 5.0))]
+            }
             let fRows: [[Double]] = (1...23).map { k -> [Double] in
                 let x = Double(k)
                 let f: Double = 1.8 * exp(-x / 4.5) + 0.012 + 0.004 * sin(x)
@@ -381,7 +413,8 @@ enum PreviewRenderer {
         }
         page("history-cost", HistoryPage(host: costHost, engine: engine, onBack: {}, preloaded: [
             HistoryEntry(id: "8811911", name: "relax_Li3PS4_pbe", state: "COMPLETED", elapsed: 7_560, endedAt: now.addingTimeInterval(-1_800), exitCode: "0:0"),
-            HistoryEntry(id: "8811912", name: "phonon_LiCoO2_222", state: "OUT_OF_MEMORY", elapsed: 2_520, endedAt: now.addingTimeInterval(-5_400), exitCode: "0:125"),
+            HistoryEntry(id: "8811912", name: "phonon_LiCoO2_222", state: "OUT_OF_MEMORY", elapsed: 2_520, endedAt: now.addingTimeInterval(-5_400), exitCode: "0:125",
+                         errorTail: "slurmstepd: error: Detected 1 oom_kill event in StepId=8811912.batch.\nMemory cgroup out of memory: Killed process 41208 (vasp_std)"),
             HistoryEntry(id: "8811914", name: "gpumd_kappa_250K", state: "COMPLETED", elapsed: 41_400, endedAt: now.addingTimeInterval(-90_000), exitCode: "0:0"),
             HistoryEntry(id: "8811901", name: "neb_Li_vacancy", state: "CANCELLED by 1000", elapsed: 412, endedAt: now.addingTimeInterval(-30_000), exitCode: "0:15"),
         ], preloadedCosts: ["8811911": 10.08, "8811912": 1.79, "8811914": 28.75]))

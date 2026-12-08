@@ -62,6 +62,15 @@ final class HistoryStore {
         save()
     }
 
+    func updateErrorTail(host: UUID, id: String, tail: String) {
+        let trimmed = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var list = entries[host],
+              let i = list.firstIndex(where: { $0.id == id }) else { return }
+        list[i].errorTail = trimmed
+        entries[host] = list
+        save()
+    }
+
     func entries(for host: UUID) -> [HistoryEntry] {
         let cutoff = Date().addingTimeInterval(-Self.retention)
         return (entries[host] ?? []).filter { $0.endedAt > cutoff }

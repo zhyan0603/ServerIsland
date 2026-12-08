@@ -18,18 +18,33 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
 {
     readonly IslandPages _pages = new(engine, st);
 
+    public void RefreshAgentUsage() => _pages.RefreshAgentUsage();
+
     // MARK: - 收起：两侧的小翅膀
 
-    public Control Collapsed()
+    public Control Collapsed(bool? agentMode = null)
     {
+        bool showAgents = agentMode ?? IslandLayout.PrefersAgentMode(engine);
         int running = engine.TotalRunning, pending = engine.TotalPending;
-        var left = H(5, new PetView(engine.PetMood, 17));
-        if (engine.HasProblem && running == 0) left.Children.Add(new Icon("exclamation", 11, LeftColor().B(), 3.2));
+        var sessions = _pages.AgentSessions;
+        int attention = sessions.Count(s => s.State is AgentState.Attention or AgentState.Error);
+        int working = sessions.Count(s => s.State == AgentState.Working);
+        var left = H(5, new PetView(showAgents ? engine.AgentPetMood : engine.PetMood,
+            17, role: showAgents ? PetRole.Agent : PetRole.Server));
+        if (showAgents) left.Children.Add(T($"{working}", 12.5, FontWeight.SemiBold, working > 0 ? Hue.Mint : Hue.Secondary));
+        else if (engine.HasProblem && running == 0) left.Children.Add(new Icon("exclamation", 11, LeftColor().B(), 3.2));
         else if (running > 0) left.Children.Add(T($"{running}", 12.5, FontWeight.SemiBold));
+        if (!showAgents && sessions.Any(s => s.State == AgentState.Attention))
+            left.Children.Add(new Border { Width = 4, Height = 4, CornerRadius = new CornerRadius(2),
+                Background = Hue.Amber.B(), VerticalAlignment = VerticalAlignment.Center });
         left.HorizontalAlignment = HorizontalAlignment.Center;
 
         Control right;
-        if (engine.LeadJob is { Fraction: { } f } lead)
+        if (showAgents)
+            right = attention > 0
+                ? H(4, new Icon("warning", 10, Hue.Amber.B(), 2.8), T($"{attention}", 12, FontWeight.SemiBold, Hue.Amber))
+                : new Border { Width = 5, Height = 5, CornerRadius = new CornerRadius(2.5), Background = Hue.Mint.WithAlpha(0.7).B() };
+        else if (engine.LeadJob is { Fraction: { } f } lead)
             right = H(5, new ProgressRing { Fraction = f, LineWidth = 2.4, Width = 13, Height = 13 }, T(Format.Percent(f), 11, FontWeight.SemiBold, lead.HasRealProgress ? Hue.Mint : Hue.Secondary));
         else if (pending > 0)
             right = H(4, new Icon("hourglass", 10, Hue.Amber.B(), 2.8), T($"{pending}", 12, FontWeight.SemiBold, Hue.Amber));
@@ -140,7 +155,8 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
     {
         var hosts = engine.OrderedHosts;
         Control body;
-        if (st.Page.Kind != PageKind.List) body = Page();
+        if (st.IsAgentMode) body = _pages.AgentsPage();
+        else if (st.Page.Kind != PageKind.List) body = Page();
         else if (hosts.Count == 0) body = EmptyState();
         else if (scrolls)
         {
@@ -240,24 +256,52 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
         double sideWidth = Math.Max(0, (shapeWidth - 2 * ear - 2 * IslandLayout.SidePad - st.Geometry.NotchWidth) / 2 - 6);
         Control Summary(string icon, int value, Color c, string help) =>
             H(3, new Icon(icon, 9.5, (value > 0 ? c : Hue.Tertiary).B(), 2.8), T($"{value}", 11, FontWeight.SemiBold, value > 0 ? c : Hue.Tertiary)).Tip(help);
-        var left = H(7, new PetView(engine.PetMood, 15), T("ServerIsland", 12.5, FontWeight.SemiBold),
-            Summary("bolt", engine.TotalRunning, Hue.Mint, L("运行中", "Running")).Margin(4, 0, 0, 0),
-            Summary("hourglass", engine.TotalPending, Hue.Amber, L("排队中", "Pending")));
+
+        bool isAgent = st.IsAgentMode;
+        var pet = new PetView(isAgent ? engine.AgentPetMood : engine.PetMood, 15, role: isAgent ? PetRole.Agent : PetRole.Server);
+        var modeSwitch = new Clickable(st.ToggleAgentMode)
+        {
+            Child = H(5, pet, T(isAgent ? "AgentIsland" : "ServerIsland", 12.5, FontWeight.SemiBold),
+                new Icon("swap", 9, Hue.Secondary.B(), 2.8)),
+            Normal = Hue.Card,
+            CornerRadius = new CornerRadius(16),
+            BorderBrush = Hue.Hairline.B(),
+            BorderThickness = new Avalonia.Thickness(0.75),
+            Padding = new Thickness(8, 4),
+        }.Tip(isAgent ? L("切换到 ServerIsland", "Switch to ServerIsland") : L("切换到 AgentIsland", "Switch to AgentIsland"));
+        var left = H(7, modeSwitch);
+        var waiting = _pages.AgentSessions.Count(s => s.State == AgentState.Attention);
+        if (isAgent)
+        {
+            int working = _pages.AgentSessions.Count(s => s.State == AgentState.Working);
+            left.Children.Add(Summary("bolt", working, Hue.Mint, L("会话运行中", "Working sessions")).Margin(4, 0, 0, 0));
+            if (waiting > 0)
+                left.Children.Add(Summary("warning", waiting, Hue.Amber, L($"{waiting} 个 Agent 会话待处理", $"{waiting} agent sessions need attention")));
+        }
+        else
+        {
+            left.Children.Add(Summary("bolt", engine.TotalRunning, Hue.Mint, L("运行中", "Running")).Margin(4, 0, 0, 0));
+            left.Children.Add(Summary("hourglass", engine.TotalPending, Hue.Amber, L("排队中", "Pending")));
+            if (waiting > 0)
+                left.Children.Add(new Border { Width = 5, Height = 5, CornerRadius = new CornerRadius(2.5),
+                    Background = Hue.Amber.B(), VerticalAlignment = VerticalAlignment.Center }
+                    .Tip(L($"{waiting} 个 Agent 会话待处理", $"{waiting} agent sessions need attention")));
+        }
         if (store.Settings.IsQuiet())
             left.Children.Add(new Icon("moon", 10, Hue.Tertiary.B())
                 .Tip(L($"勿扰时段（{store.Settings.QuietLabel}）：不响铃、不弹窗", $"Quiet hours ({store.Settings.QuietLabel}): no sounds or pop-ups")));
-        if (engine.Demo) left.Children.Add(Capsule(T(L("演示", "Demo"), 9, FontWeight.Bold, Hue.Amber), Hue.Amber.WithAlpha(0.16), 5, 1.5));
+        if (engine.Demo && !isAgent) left.Children.Add(Capsule(T(L("演示", "Demo"), 9, FontWeight.Bold, Hue.Amber), Hue.Amber.WithAlpha(0.16), 5, 1.5));
         left.Width = sideWidth;
 
         bool onJobs = st.Page.Kind == PageKind.Jobs;
         bool onCosts = st.Page.Kind == PageKind.Costs;
         var right = H(8,
-            GlobalPollMenu(),
-            store.Settings.BillingEnabled
+            isAgent ? null : GlobalPollMenu(),
+            !isAgent && store.Settings.BillingEnabled
                 ? IconButton(Billing.IconFor(store.Settings.Currency), L("费用：今天、本月、按分区和作业（估算）", "Costs: today, this month, by partition and job (estimate)"),
                              () => st.Page = onCosts ? IslandPage.List : new IslandPage(PageKind.Costs), active: onCosts)
                 : null,
-            IconButton("list", L("全部任务：所有服务器的任务，可搜索、筛选", "All jobs across servers: search and filter"), () =>
+            isAgent ? null : IconButton("list", L("全部任务：所有服务器的任务，可搜索、筛选", "All jobs across servers: search and filter"), () =>
             {
                 if (onJobs) st.Page = IslandPage.List; else st.OpenAllJobs();
             }, active: onJobs),
@@ -267,8 +311,9 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
                 if (!st.Pinned) st.Unpinned();
                 st.RequestRebuild();
             }, active: st.Pinned),
-            IconButton("refresh", L("立即刷新", "Refresh now"), engine.RefreshAll, spinning: engine.IsRefreshing),
-            IconButton("gear", L("设置", "Settings"), st.OpenSettings));
+            isAgent ? null : IconButton("refresh", L("立即刷新", "Refresh now"), engine.RefreshAll, spinning: engine.IsRefreshing),
+            isAgent ? IconButton("gear", L("Agent 设置", "Agent Settings"), () => st.OpenSettingsPage("agents"))
+                    : IconButton("gear", L("设置", "Settings"), st.OpenSettings));
         right.HorizontalAlignment = HorizontalAlignment.Right;
         var rightBox = new Border { Width = sideWidth, Child = right };
         return Row(0, left, Spacer, rightBox).Margin(0, 2, 0, 0);

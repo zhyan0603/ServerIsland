@@ -159,12 +159,52 @@ enum HostHealth: Equatable {
     }
 }
 
+/// 远端 AI Agent 按工具、UTC 小时和模型聚合的 Token 用量。
+struct RemoteAgentBucket: Equatable {
+    var tool: String = "antigravity"
+    var hourUTC: String   // "YYYY-MM-DDTHH"
+    var model: String
+    var calls: Int
+    var inputTokens: Int64
+    var outputTokens: Int64
+    var cacheReadTokens: Int64
+    var cacheWriteTokens: Int64 = 0
+}
+
+/// 远端 AI Agent 的只读会话状态。
+struct RemoteAgentSession: Equatable {
+    var id: String
+    var tool: String
+    var state: String     // working / attention / done / error
+    var changedAt: Date
+    var cwd: String = ""
+    var model: String = ""
+    var tokens: Int64 = 0
+    var title: String
+}
+
+/// 单个远端会话日志文件（或数据库）的增量解析结果，用于服务端签名未变时复用。
+struct RemoteAgentFile: Equatable {
+    var path: String
+    var sig: String
+    var buckets: [RemoteAgentBucket] = []
+    var sessions: [RemoteAgentSession] = []
+}
+
+struct RemoteAgentData: Equatable {
+    var buckets: [RemoteAgentBucket] = []
+    var sessions: [RemoteAgentSession] = []
+    var files: [RemoteAgentFile] = []
+    var keptPaths: Set<String> = []
+}
+
 struct HostSnapshot: Equatable {
     var health: HostHealth = .unknown
     var metrics = HostMetrics()
     var gpus: [GPUStat] = []
     var disks: [DiskStat] = []
     var jobs: [RemoteJob] = []
+    var remoteAgents: RemoteAgentData?
     var lastUpdate: Date?
     var latency: TimeInterval?
     /// 某个命令执行失败等非致命问题，显示在卡片里，方便用户去设置里调整。
@@ -188,6 +228,7 @@ struct IslandEvent: Identifiable, Equatable {
     var subtitle: String
     var hostName: String
     var date = Date()
+    var isAgent = false
     /// 手机推送用的详细信息（刘海和系统通知不用）。
     var push: PushInfo?
 
@@ -278,6 +319,8 @@ struct HistoryEntry: Codable, Identifiable, Equatable {
     var note: String?
     /// 工作目录（历史页上可以直接在终端打开）。
     var dir: String?
+    /// 任务失败或超时后抓取的末尾错误输出（按需仅查一次，不轮询）。
+    var errorTail: String?
 
     /// ServerIsland 没在运行时结束的任务，不知道结果（state 写这个值）。
     static let endedUnknown = "ENDED"

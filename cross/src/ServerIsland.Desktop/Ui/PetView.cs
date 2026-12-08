@@ -6,10 +6,13 @@ using ServerIsland.Core;
 
 namespace ServerIsland.Desktop.Ui;
 
+public enum PetRole { Server, Agent }
+
 /// 刘海里的小宠物：像素小章鱼 "Tako"（与 Swift 版 Pet.swift 的网格、配色、动画完全一致）。
 public static class PetSprite
 {
     public const int Width = 16, Height = 14;
+    public const int AgentWidth = 20, AgentHeight = 16;
 
     static readonly string[] Head =
     [
@@ -29,8 +32,60 @@ public static class PetSprite
     /// 收拢的腿（开心蹦起来时）
     static readonly string[] LegsTucked = [".SBBBBB..BBBBBS.", "..BB.BB..BB.BB..", "...B.B....B.B...", "................"];
 
-    public static char[][] Frame(PetMood mood, int tick)
+    static readonly string[] Agent =
+    [
+        "....................",
+        "....BBBBB...........",
+        "..BBHBBBBBB.........",
+        ".BBHBBBBBBBB........",
+        ".BHBBBBBBBBBB.......",
+        "BBBBBBBBBBBBB.......",
+        "BBBBBBBBBWEBB.......",
+        "BBBBBBBBBEEBB..UUUUU",
+        "BBBBBBBBBBCBB.UIDDUI",
+        ".BBBBBBBBBBE..UIDDII",
+        ".SBBBBBBBBB...UILDII",
+        ".BBSBBSBB.BB.UIIDII.",
+        "BB.BB..BB..BBBUUUUU.",
+        "B..B....BB..BIUDUII.",
+        "............UUUUUUU.",
+        "....................",
+    ];
+
+    /// 每次只动触手和光标，电脑留在原位。
+    static char[][] AgentFrame(PetMood mood, int tick)
     {
+        var grid = Agent.Select(row => row.ToCharArray()).ToArray();
+        switch (mood)
+        {
+            case PetMood.Working when tick % 2 != 0:
+                grid[11][12] = 'B';
+                grid[12][13] = 'U';
+                grid[12][14] = 'B';
+                grid[10][15] = 'U';
+                break;
+            case PetMood.Idle when tick % 14 == 0:
+            case PetMood.Waiting:
+                grid[6][9] = 'B';
+                grid[6][10] = 'B';
+                break;
+            case PetMood.Happy:
+                grid[6][9] = 'B';
+                grid[7][9] = 'B';
+                grid[7][11] = 'E';
+                break;
+            case PetMood.Sad:
+            case PetMood.Worried:
+                grid[4][13] = 'R';
+                grid[5][14] = 'R';
+                break;
+        }
+        return grid;
+    }
+
+    public static char[][] Frame(PetMood mood, int tick, PetRole role = PetRole.Server)
+    {
+        if (role == PetRole.Agent) return AgentFrame(mood, tick);
         var legs = mood switch
         {
             PetMood.Working => tick % 2 == 0 ? LegsA : LegsB,
@@ -87,6 +142,10 @@ public static class PetSprite
             'W' => Colors.White,
             'C' => Rgb(1.00, 0.56, 0.67),
             'R' => Rgb(0.49, 0.78, 1.00),
+            'U' => Rgb(0.60, 0.73, 1.00),
+            'I' => Rgb(0.32, 0.48, 0.78),
+            'D' => Rgb(0.16, 0.19, 0.28),
+            'L' => Rgb(0.51, 0.84, 1.00),
             _ => null,
         };
     }
@@ -105,18 +164,20 @@ public static class PetSprite
 public sealed class PetView : Control
 {
     public PetMood Mood { get; set; }
+    public PetRole Role { get; }
     readonly double _size;
     readonly bool _animated;
     int _tick = 1;
     DispatcherTimer? _timer;
 
-    public PetView(PetMood mood, double size = 20, bool animated = true)
+    public PetView(PetMood mood, double size = 20, bool animated = true, PetRole role = PetRole.Server)
     {
         Mood = mood;
+        Role = role;
         _size = size;
         _animated = animated && !Preview.PreviewRenderer.Active;
-        double px = size / PetSprite.Height;
-        Width = px * PetSprite.Width;
+        double px = size / (role == PetRole.Agent ? PetSprite.AgentHeight : PetSprite.Height);
+        Width = px * (role == PetRole.Agent ? PetSprite.AgentWidth : PetSprite.Width);
         Height = size + px * 2;
         IsHitTestVisible = false;
         ClipToBounds = false;
@@ -144,9 +205,11 @@ public sealed class PetView : Control
 
     public override void Render(DrawingContext ctx)
     {
-        double px = _size / PetSprite.Height;
-        var grid = PetSprite.Frame(Mood, _tick);
-        double bob = Mood switch
+        base.Render(ctx);
+        double px = _size / (Role == PetRole.Agent ? PetSprite.AgentHeight : PetSprite.Height);
+        double overlap = Role == PetRole.Agent ? 0.12 : 0.5;
+        var grid = PetSprite.Frame(Mood, _tick, Role);
+        double bob = Role == PetRole.Agent ? 0 : Mood switch
         {
             PetMood.Working => _tick % 2 == 0 ? 0 : -px,
             PetMood.Happy => _tick % 2 == 0 ? -px * 2 : 0,
@@ -164,7 +227,7 @@ public sealed class PetView : Control
         for (int r = 0; r < grid.Length; r++)
             for (int c = 0; c < grid[r].Length; c++)
                 if (PetSprite.ColorOf(grid[r][c], Mood) is { } color)
-                    ctx.DrawRectangle(color.B(), null, new Rect(c * px, r * px + bob + px * 2, px + 0.5, px + 0.5));
+                    ctx.DrawRectangle(color.B(), null, new Rect(c * px, r * px + bob + px * 2, px + overlap, px + overlap));
         if (Mood == PetMood.Waiting)
         {
             var z = new FormattedText(_tick % 2 == 0 ? "z" : "Z", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,

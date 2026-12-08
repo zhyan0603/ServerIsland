@@ -152,6 +152,7 @@ final class PhonePush: ObservableObject {
     /// Agent 会话的提醒（AgentMonitor 发现"需要确认 / 回答完了 / 出错"时调用）。
     func agent(_ s: AgentSession) {
         guard settings.wantsAgents, hasKey, !keyRejected, !demo else { return }
+        if let hid = s.hostID, store.host(hid)?.muted == true { return }
         let attention = s.state == .attention
         if attention ? !settings.agentAttention : !settings.agentDone { return }
         if settings.followQuietHours && store.settings.isQuiet() { return }
@@ -413,6 +414,10 @@ final class PhonePush: ObservableObject {
         case "claude": name = "Claude Code"
         case "codex": name = "Codex"
         case "opencode": name = "OpenCode"
+        case "antigravity": name = "Antigravity"
+        case "dsh": name = "DeepSeek Harness"
+        case "kimi": name = "Kimi Code"
+        case "workbuddy": name = "WorkBuddy"
         default: name = s.tool
         }
         let head: String, detail: String
@@ -423,10 +428,12 @@ final class PhonePush: ObservableObject {
         }
         let project = s.cwd.isEmpty ? "" : (s.cwd as NSString).lastPathComponent
         var lines = [head]
+        if !s.hostName.isEmpty { lines.append(L("服务器：", "Server: ") + s.hostName) }
         if !project.isEmpty { lines.append(L("项目：", "Project: ") + project) }
         if detailed, !detail.isEmpty { lines.append(String(detail.prefix(300))) }
-        let line = head + (project.isEmpty ? "" : " · " + project)
-        return Item(text: lines.joined(separator: "\n"), line: line, hostID: nil, failure: s.state == .error)
+        let suffix = [s.hostName, project].filter { !$0.isEmpty }.joined(separator: " · ")
+        let line = head + (suffix.isEmpty ? "" : " · " + suffix)
+        return Item(text: lines.joined(separator: "\n"), line: line, hostID: s.hostID, failure: s.state == .error)
     }
 
     /// 合并成一条：同一台服务器时标题写服务器名，每行省略服务器；多台时每行带上服务器名。

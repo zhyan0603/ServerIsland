@@ -509,6 +509,7 @@ struct HistoryPage: View {
     var preloadedCosts: [String: Double]?
     @State private var entries: [HistoryEntry]?
     @State private var fromServer = false
+    @State private var expandedErrors: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -578,6 +579,15 @@ struct HistoryPage: View {
                     CopyButton(value: dir, help: L("复制目录", "Copy directory"))
                     SmallIconButton(systemName: "terminal", help: L("在终端中打开（ssh 到这个目录）", "Open in Terminal (ssh to this directory)")) {
                         SSHRunner.openShellInTerminal(host: host, directory: dir)
+                    }
+                }
+                .padding(.leading, 30)
+            }
+            if let tail = e.errorTail, !tail.isEmpty {
+                HistoryErrorTailBox(tail: tail, expanded: expandedErrors.contains(e.id)) {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        if expandedErrors.contains(e.id) { expandedErrors.remove(e.id) }
+                        else { expandedErrors.insert(e.id) }
                     }
                 }
                 .padding(.leading, 30)
@@ -848,6 +858,42 @@ struct JobsFilter: Equatable {
     }
 }
 
+private struct HistoryErrorTailBox: View {
+    var tail: String
+    var expanded: Bool
+    var onToggle: () -> Void
+
+    var body: some View {
+        let lines = tail.components(separatedBy: "\n")
+        let collapsible = lines.count > 2 || tail.count > 85
+        HStack(alignment: .top, spacing: 6) {
+            Text(tail)
+                .font(Theme.mono(9.5))
+                .foregroundStyle(Theme.text.opacity(0.86))
+                .lineLimit(expanded ? 12 : 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+            HStack(spacing: 4) {
+                if collapsible {
+                    Button { onToggle() } label: {
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(Theme.coral.opacity(0.85))
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(expanded ? L("收起错误详情", "Collapse error tail") : L("展开完整片段", "Expand error tail"))
+                }
+                CopyButton(value: tail, help: L("复制错误片段", "Copy error tail"))
+            }
+        }
+        .padding(.horizontal, 7).padding(.vertical, 5)
+        .background(Theme.coral.opacity(0.075), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.coral.opacity(0.20), lineWidth: 0.75))
+    }
+}
+
 /// 所有服务器的任务集中在一页：按服务器分组（顺序同设置），每组里关注的任务在前。
 /// 只用轮询已经拿到的快照，不额外连接服务器。
 struct AllJobsPage: View {
@@ -856,13 +902,44 @@ struct AllJobsPage: View {
     @Binding var filter: JobsFilter
     var onBack: () -> Void
     var onOpen: (HostConfig, RemoteJob) -> Void
+    @State private var showHistory: Bool
+    @State private var historyOutcome: HistoryOutcome = .all
+    @State private var expandedErrors: Set<String> = []
     @FocusState private var searching: Bool
+
+    init(engine: MonitorEngine, store: ConfigStore, filter: Binding<JobsFilter>,
+         onBack: @escaping () -> Void, onOpen: @escaping (HostConfig, RemoteJob) -> Void,
+         initialShowHistory: Bool = false) {
+        self.engine = engine
+        self.store = store
+        self._filter = filter
+        self.onBack = onBack
+        self.onOpen = onOpen
+        self._showHistory = State(initialValue: initialShowHistory)
+    }
+
+    private enum HistoryOutcome: CaseIterable {
+        case all, completed, failed
+        var label: String {
+            switch self {
+            case .all: return L("全部", "All")
+            case .completed: return L("已完成", "Completed")
+            case .failed: return L("失败 / 超时", "Failed")
+            }
+        }
+    }
 
     private struct Group: Identifiable {
         var host: HostConfig
         var snap: HostSnapshot
         var jobs: [RemoteJob]
         var id: UUID { host.id }
+    }
+
+    private struct HistoryItem: Identifiable {
+        var host: HostConfig
+        var entry: HistoryEntry
+        var id: String { host.id.uuidString + "|" + entry.id }
     }
 
     var body: some View {
@@ -873,49 +950,237 @@ struct AllJobsPage: View {
                 .filter { filter.matches($0, starred: engine.isStarred(host.id, $0.id), hostName: host.displayName) }
             return jobs.isEmpty ? nil : Group(host: host, snap: snap, jobs: jobs)
         }
-        let count = groups.reduce(0) { $0 + $1.jobs.count }
+        let historyItems = matchedHistory(hosts: hosts.map(\.0))
+        let count = showHistory ? historyItems.count : groups.reduce(0) { $0 + $1.jobs.count }
         let starredCount = store.settings.starredJobs.filter { s in hosts.contains { $0.0.id == s.hostID } }.count
+        let subtitle = showHistory
+            ? L("\(hosts.count) 台服务器 · 近 7 天本机记录 \(historyItems.count) 条",
+                "\(hosts.count) servers · \(historyItems.count) local records (7d)")
+            : L("\(hosts.count) 台服务器 · 运行 \(engine.totalRunning) · 排队 \(engine.totalPending)",
+                "\(hosts.count) servers · \(engine.totalRunning) running · \(engine.totalPending) pending")
         VStack(alignment: .leading, spacing: 10) {
-            PageHeader(title: L("全部任务", "All Jobs"),
-                       subtitle: L("\(hosts.count) 台服务器 · 运行 \(engine.totalRunning) · 排队 \(engine.totalPending)",
-                                   "\(hosts.count) servers · \(engine.totalRunning) running · \(engine.totalPending) pending"),
-                       onBack: onBack) { searchField }
+            PageHeader(title: L("全部任务", "All Jobs"), subtitle: subtitle, onBack: onBack) { searchField }
             HStack(spacing: 6) {
-                ForEach(JobsFilter.Status.allCases, id: \.self) { f in
-                    chip(f.label, selected: filter.status == f) { filter.status = f }
+                modeToggle
+                Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1, height: 14).padding(.horizontal, 1)
+                if showHistory {
+                    ForEach(HistoryOutcome.allCases, id: \.self) { f in
+                        chip(f.label, selected: historyOutcome == f, tint: f == .failed ? Theme.coral : Theme.text) {
+                            historyOutcome = f
+                        }
+                    }
+                } else {
+                    ForEach(JobsFilter.Status.allCases, id: \.self) { f in
+                        chip(f.label, selected: filter.status == f) { filter.status = f }
+                    }
+                    Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1, height: 14).padding(.horizontal, 1)
+                    chip(L("关注", "Starred") + (starredCount > 0 ? " \(starredCount)" : ""), icon: filter.starredOnly ? "star.fill" : "star",
+                         selected: filter.starredOnly, tint: Theme.amber) { filter.starredOnly.toggle() }
+                        .help(L("只看关注的任务", "Show starred jobs only"))
                 }
-                Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1, height: 14).padding(.horizontal, 2)
-                chip(L("关注", "Starred") + (starredCount > 0 ? " \(starredCount)" : ""), icon: filter.starredOnly ? "star.fill" : "star",
-                     selected: filter.starredOnly, tint: Theme.amber) { filter.starredOnly.toggle() }
-                    .help(L("只看关注的任务", "Show starred jobs only"))
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
                 HostFilterMenu(hosts: hosts.map(\.0), selected: $filter.host)
                 Text(L("\(count) 项", "\(count) items")).font(Theme.rounded(10.5).monospacedDigit()).foregroundStyle(Theme.tertiary)
                     .fixedSize()
             }
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            if showHistory {
+                if !historyItems.isEmpty {
+                    historySummaryBar(historyItems)
+                }
                 MaybeScroll(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: IslandLayout.jobGap) {
-                        if groups.isEmpty { empty }
-                        ForEach(groups) { g in
-                            groupHeader(g)
-                            ForEach(g.jobs) { job in
-                                let starred = engine.isStarred(g.host.id, job.id)
-                                JobRowButton(job: job, kind: g.host.kind, now: ctx.date, sampledAt: g.host.paused ? nil : g.snap.lastUpdate,
-                                             starred: starred, onStar: { engine.toggleStar(hostID: g.host.id, job: job) }) {
-                                    onOpen(g.host, job)
-                                }
-                                .frame(height: IslandLayout.jobRow)
-                                .opacity(g.host.paused ? 0.45 : 1)
-                            }
-                        }
+                    VStack(spacing: 4) {
+                        if historyItems.isEmpty { emptyHistory }
+                        ForEach(historyItems) { historyRow($0) }
                     }
                     .padding(.horizontal, 6)
                 }
+                .frame(maxHeight: .infinity)
+                .clipped()
+            } else {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    MaybeScroll(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: IslandLayout.jobGap) {
+                            if groups.isEmpty { empty }
+                            ForEach(groups) { g in
+                                groupHeader(g)
+                                ForEach(g.jobs) { job in
+                                    let starred = engine.isStarred(g.host.id, job.id)
+                                    JobRowButton(job: job, kind: g.host.kind, now: ctx.date, sampledAt: g.host.paused ? nil : g.snap.lastUpdate,
+                                                 starred: starred, onStar: { engine.toggleStar(hostID: g.host.id, job: job) }) {
+                                        onOpen(g.host, job)
+                                    }
+                                    .frame(height: IslandLayout.jobRow)
+                                    .opacity(g.host.paused ? 0.45 : 1)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                    }
+                }
+                .frame(maxHeight: .infinity)
+                .clipped()
             }
-            .frame(maxHeight: .infinity)
-            .clipped()
         }
+    }
+
+    private var modeToggle: some View {
+        HStack(spacing: 2) {
+            modePill(L("进行中", "Active"), selected: !showHistory) { showHistory = false }
+            modePill(L("历史", "History"), selected: showHistory) { showHistory = true }
+        }
+        .padding(2)
+        .background(Color.white.opacity(0.05), in: Capsule())
+    }
+
+    private func modePill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button { withAnimation(.easeInOut(duration: 0.14)) { action() } } label: {
+            Text(title)
+                .font(Theme.rounded(10.5, selected ? .semibold : .medium))
+                .foregroundStyle(selected ? Theme.text : Theme.tertiary)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(selected ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
+                .fixedSize()
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func historySummaryBar(_ items: [HistoryItem]) -> some View {
+        let doneCount = items.filter { $0.entry.jobState == .completed }.count
+        let failedCount = items.filter { [.failed, .timeout].contains($0.entry.jobState) }.count
+        let known = doneCount + failedCount
+        let passRate = known > 0 ? Int((Double(doneCount) / Double(known) * 100).rounded()) : nil
+        let totalElapsed = items.reduce(0.0) { $0 + ($1.entry.elapsed ?? 0) }
+        var totalCost = 0.0
+        var hasCost = false
+        for item in items where engine.billingActive(item.host) {
+            if let c = engine.costs.cost(host: item.host.id, id: item.entry.id) {
+                totalCost += c
+                hasCost = true
+            }
+        }
+        return HStack(spacing: 10) {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark").font(.system(size: 8.5, weight: .bold))
+                Text("\(doneCount)")
+            }.foregroundStyle(Theme.mint)
+            HStack(spacing: 4) {
+                Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold))
+                Text("\(failedCount)")
+            }.foregroundStyle(failedCount > 0 ? Theme.coral : Theme.tertiary)
+            if let passRate {
+                Text(L("通过率 \(passRate)%", "Pass \(passRate)%")).foregroundStyle(Theme.cyan)
+            }
+            Spacer(minLength: 4)
+            if totalElapsed > 0 {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "clock").font(.system(size: 8.5))
+                    Text(Format.duration(totalElapsed))
+                }.foregroundStyle(Theme.secondary)
+            }
+            if hasCost {
+                Text(Billing.money(totalCost, currency: store.settings.currency))
+                    .font(Theme.rounded(10.5, .semibold).monospacedDigit())
+                    .foregroundStyle(Theme.amber)
+            }
+        }
+        .font(Theme.rounded(10.5, .medium).monospacedDigit())
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.card))
+        .padding(.horizontal, 6)
+    }
+
+    private func matchedHistory(hosts: [HostConfig]) -> [HistoryItem] {
+        let q = filter.query.trimmingCharacters(in: .whitespaces).lowercased()
+        var out: [HistoryItem] = []
+        for h in hosts {
+            if let sel = filter.host, sel != h.id { continue }
+            for e in engine.history.entries(for: h.id) {
+                switch historyOutcome {
+                case .all: break
+                case .completed: if e.jobState != .completed { continue }
+                case .failed: if ![JobState.failed, .timeout].contains(e.jobState) { continue }
+                }
+                if !q.isEmpty {
+                    let ok = e.name.lowercased().contains(q) || e.id.lowercased().contains(q)
+                        || h.displayName.lowercased().contains(q)
+                        || (e.dir?.lowercased().contains(q) ?? false)
+                        || (e.note?.lowercased().contains(q) ?? false)
+                        || (e.errorTail?.lowercased().contains(q) ?? false)
+                    if !ok { continue }
+                }
+                out.append(HistoryItem(host: h, entry: e))
+            }
+        }
+        return out.sorted { $0.entry.endedAt > $1.entry.endedAt }
+    }
+
+    private func historyRow(_ item: HistoryItem) -> some View {
+        let host = item.host, e = item.entry
+        let state = e.jobState
+        let unknown = e.state == HistoryEntry.endedUnknown
+        let c = unknown ? Theme.secondary : Theme.color(for: state)
+        let cost = engine.billingActive(host) ? engine.costs.cost(host: host.id, id: e.id) : nil
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Image(systemName: unknown ? "questionmark" : [.failed, .timeout].contains(state) ? "xmark" : state == .cancelled ? "minus" : "checkmark")
+                    .font(.system(size: 9, weight: .bold)).foregroundStyle(c)
+                    .frame(width: 20, height: 20).background(Circle().fill(c.opacity(0.15)))
+                Text(e.name).font(Theme.rounded(12, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(e.id).font(Theme.mono(9.5)).foregroundStyle(Theme.tertiary)
+                Text(host.displayName)
+                    .font(Theme.rounded(9.5, .semibold))
+                    .foregroundStyle(Theme.cyan)
+                    .padding(.horizontal, 5.5).padding(.vertical, 1)
+                    .background(Theme.cyan.opacity(0.14), in: Capsule())
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(e.stateLabel).font(Theme.rounded(10.5, .medium)).foregroundStyle(c)
+                Text(e.elapsed.map(Format.duration) ?? "—").font(Theme.rounded(10.5).monospacedDigit())
+                    .foregroundStyle(Theme.secondary).frame(width: 60, alignment: .trailing)
+                if let cost {
+                    Text(Billing.money(cost, currency: engine.store.settings.currency))
+                        .font(Theme.rounded(10.5, .medium).monospacedDigit())
+                        .foregroundStyle(Theme.amber).frame(width: 54, alignment: .trailing)
+                }
+                Text(Format.relative(e.endedAt)).font(Theme.rounded(10.5)).foregroundStyle(Theme.tertiary)
+                    .frame(width: 56, alignment: .trailing)
+                    .help(e.endedAt.formatted(date: .abbreviated, time: .shortened))
+            }
+            if let dir = e.dir {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder").font(.system(size: 8.5)).foregroundStyle(Theme.tertiary)
+                    Text(dir).font(Theme.mono(9.5)).foregroundStyle(Theme.tertiary)
+                        .lineLimit(1).truncationMode(.head).help(dir)
+                    Spacer(minLength: 6)
+                    CopyButton(value: dir, help: L("复制目录", "Copy directory"))
+                    SmallIconButton(systemName: "terminal", help: L("在终端中打开（ssh 到这个目录）", "Open in Terminal (ssh to this directory)")) {
+                        SSHRunner.openShellInTerminal(host: host, directory: dir)
+                    }
+                }
+                .padding(.leading, 28)
+            }
+            if let tail = e.errorTail, !tail.isEmpty {
+                HistoryErrorTailBox(tail: tail, expanded: expandedErrors.contains(item.id)) {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        if expandedErrors.contains(item.id) { expandedErrors.remove(item.id) }
+                        else { expandedErrors.insert(item.id) }
+                    }
+                }
+                .padding(.leading, 28)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.card))
+    }
+
+    private var emptyHistory: some View {
+        VStack(spacing: 8) {
+            PetView(mood: .idle, size: 26)
+            Text(L("近 7 天还没有匹配的历史记录", "No matching 7-day history"))
+                .font(Theme.rounded(12, .semibold)).foregroundStyle(Theme.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 50)
     }
 
     private var searchField: some View {

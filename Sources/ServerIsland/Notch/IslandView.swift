@@ -4,6 +4,9 @@ import SwiftUI
 final class IslandViewModel: ObservableObject {
     @Published var hovering = false
     @Published var geometry = NotchGeometry.current()
+    @Published var floating = false
+    @Published var anchorBottom = false
+    @Published var isAgentMode = false
     @Published var page: IslandPage = .list
     /// 固定：鼠标移开也不收起。
     @Published var pinned = false
@@ -22,10 +25,17 @@ final class IslandViewModel: ObservableObject {
         jobsFilter = JobsFilter(host: host)
         page = .jobs
     }
+
+    /// 切换服务器监控与 AI Agent 模式。
+    func toggleAgentMode() {
+        page = .list
+        isAgentMode.toggle()
+    }
     var openSettings: () -> Void = {}
 
     func contentHeight(_ hosts: [(HostConfig, HostSnapshot)], fold: Bool) -> CGFloat {
-        page == .list ? IslandLayout.contentHeight(hosts, fold: fold, showIdle: showIdle) : IslandLayout.pageHeight
+        if isAgentMode { return IslandLayout.agentHeight }
+        return page == .list ? IslandLayout.contentHeight(hosts, fold: fold, showIdle: showIdle) : IslandLayout.pageHeight
     }
 }
 
@@ -34,8 +44,14 @@ struct IslandRootView: View {
     @ObservedObject var engine: MonitorEngine
     @ObservedObject var store: ConfigStore
 
+    private var agentSummary: Bool {
+        if IslandPreview.active { return vm.isAgentMode }
+        return IslandLayout.prefersAgentMode(engine: engine)
+    }
+
     private var mode: IslandMode {
-        IslandLayout.mode(hovering: vm.hovering, engine: engine, style: store.settings.collapsedStyle)
+        IslandLayout.mode(hovering: vm.hovering, engine: engine,
+                          style: vm.floating ? .never : store.settings.collapsedStyle, agentMode: agentSummary)
     }
 
     var body: some View {
@@ -43,7 +59,7 @@ struct IslandRootView: View {
         let hosts = engine.orderedHosts
         let contentHeight = vm.contentHeight(hosts, fold: store.settings.foldIdleHosts)
         let spec = IslandLayout.spec(mode: mode, geometry: vm.geometry, contentHeight: contentHeight)
-        let shape = NotchShape(topRadius: spec.topRadius, bottomRadius: spec.bottomRadius)
+        let shape = IslandShape(floating: vm.floating, topRadius: spec.topRadius, bottomRadius: spec.bottomRadius)
 
         ZStack(alignment: .top) {
             shape
@@ -62,7 +78,7 @@ struct IslandRootView: View {
                 case .hidden:
                     EmptyView()
                 case .collapsed:
-                    CollapsedWings(engine: engine, geometry: vm.geometry)
+                    CollapsedWings(engine: engine, geometry: vm.geometry, agentMode: agentSummary)
                         .transition(.opacity)
                 case .toast:
                     if let event = engine.currentEvent {
@@ -86,10 +102,26 @@ struct IslandRootView: View {
         }
         .frame(width: spec.size.width, height: spec.size.height)
         .opacity(mode == .hidden ? 0 : 1)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: vm.anchorBottom ? .bottom : .top)
         .animation(.spring(response: 0.44, dampingFraction: 0.78), value: spec)
         .animation(.easeOut(duration: 0.2), value: mode)
         .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct IslandShape: Shape {
+    var floating: Bool
+    var topRadius: CGFloat
+    var bottomRadius: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { .init(topRadius, bottomRadius) }
+        set { topRadius = newValue.first; bottomRadius = newValue.second }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        if floating { return RoundedRectangle(cornerRadius: bottomRadius).path(in: rect) }
+        return NotchShape(topRadius: topRadius, bottomRadius: bottomRadius).path(in: rect)
     }
 }
 
@@ -98,15 +130,25 @@ struct IslandRootView: View {
 struct CollapsedWings: View {
     @ObservedObject var engine: MonitorEngine
     var geometry: NotchGeometry
+    var agentMode = false
 
     var body: some View {
         let running = engine.totalRunning
         let pending = engine.totalPending
+        let agents = AgentIslandPage.sessions(for: engine)
+        let attention = agents.filter { $0.state == .attention || $0.state == .error }.count
+        let working = agents.filter { $0.state == .working }.count
+        let waiting = agents.contains { $0.state == .attention }
         HStack(spacing: 0) {
             HStack(spacing: 5) {
-                PetView(mood: engine.petMood, size: 17)
-                if engine.hasProblem && running == 0 {
-                    Image(systemName: "exclamationmark")
+                PetView(mood: agentMode ? engine.agentPetMood : engine.petMood,
+                        role: agentMode ? .agent : .server, size: 17)
+                if agentMode {
+                    Text("\(working)")
+                        .font(Theme.rounded(12.5, .semibold).monospacedDigit())
+                        .foregroundStyle(working > 0 ? Theme.mint : Theme.secondary)
+                } else if engine.hasProblem && running == 0 {
+                    Image(systemName: "exclamation")
                         .font(.system(size: 10, weight: .heavy))
                         .foregroundStyle(leftColor)
                 } else if running > 0 {
@@ -115,13 +157,26 @@ struct CollapsedWings: View {
                         .foregroundStyle(Theme.text)
                         .contentTransition(.numericText())
                 }
+                if !agentMode && waiting {
+                    Circle().fill(Theme.amber).frame(width: 4, height: 4)
+                        .accessibilityLabel(L("有 Agent 等待处理", "Agent needs attention"))
+                }
             }
             .frame(width: IslandLayout.wing, alignment: .center)
 
             Spacer(minLength: geometry.notchWidth)
 
             Group {
-                if let lead = engine.leadJob, let f = lead.fraction {
+                if agentMode && attention > 0 {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.bubble")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("\(attention)").font(Theme.rounded(12, .semibold).monospacedDigit())
+                    }
+                    .foregroundStyle(Theme.amber)
+                } else if agentMode {
+                    Circle().fill(Theme.mint.opacity(0.7)).frame(width: 5, height: 5)
+                } else if let lead = engine.leadJob, let f = lead.fraction {
                     HStack(spacing: 5) {
                         ProgressRing(fraction: f, lineWidth: 2.4)
                             .frame(width: 13, height: 13)
@@ -272,7 +327,10 @@ struct ExpandedContent: View {
                 .frame(height: vm.geometry.notchHeight)
             Spacer().frame(height: IslandLayout.topGap)
             Group {
-                if vm.page != .list {
+                if vm.isAgentMode {
+                    AgentIslandPage(engine: engine)
+                        .transition(.opacity)
+                } else if vm.page != .list {
                     page
                 } else if hosts.isEmpty {
                     emptyState
@@ -380,23 +438,59 @@ struct ExpandedContent: View {
     private var header: some View {
         let sideWidth = max(0, (IslandLayout.spec(mode: .expanded, geometry: vm.geometry, contentHeight: 0).size.width
                                 - 28 - 2 * IslandLayout.sidePad - vm.geometry.notchWidth) / 2 - 6)
+        let isAgentMode = vm.isAgentMode
+        let sessions = AgentIslandPage.sessions(for: engine)
+        let waiting = sessions.filter { $0.state == .attention }.count
         return HStack(spacing: 0) {
             HStack(spacing: 7) {
-                PetView(mood: engine.petMood, size: 15)
-                Text("ServerIsland")
-                    .font(Theme.rounded(12.5, .semibold))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
+                Button {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                        vm.toggleAgentMode()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        PetView(mood: isAgentMode ? engine.agentPetMood : engine.petMood,
+                                role: isAgentMode ? .agent : .server, size: 15)
+                        Text(isAgentMode ? "AgentIsland" : "ServerIsland")
+                            .font(Theme.rounded(12.5, .semibold))
+                            .foregroundStyle(Theme.text)
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(Theme.secondary)
+                    }
                     .fixedSize()
-                summaryChip(icon: "bolt.fill", value: engine.totalRunning, color: Theme.mint, help: L("运行中", "Running"))
-                    .padding(.leading, 4)
-                summaryChip(icon: "hourglass", value: engine.totalPending, color: Theme.amber, help: L("排队中", "Pending"))
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 8)
+                    .background(Capsule().fill(Theme.card))
+                    .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(isAgentMode ? L("切换到 ServerIsland", "Switch to ServerIsland") : L("切换到 AgentIsland", "Switch to AgentIsland"))
+
+                if isAgentMode {
+                    summaryChip(icon: "bolt.fill", value: sessions.filter { $0.state == .working }.count,
+                                color: Theme.mint, help: L("会话运行中", "Working sessions"))
+                        .padding(.leading, 4)
+                    if waiting > 0 {
+                        summaryChip(icon: "exclamationmark.bubble", value: waiting,
+                                    color: Theme.amber, help: L("\(waiting) 个 Agent 会话待处理", "\(waiting) agent sessions need attention"))
+                    }
+                } else {
+                    summaryChip(icon: "bolt.fill", value: engine.totalRunning, color: Theme.mint, help: L("运行中", "Running"))
+                        .padding(.leading, 4)
+                    summaryChip(icon: "hourglass", value: engine.totalPending, color: Theme.amber, help: L("排队中", "Pending"))
+                    if waiting > 0 {
+                        Circle().fill(Theme.amber).frame(width: 5, height: 5)
+                            .help(L("\(waiting) 个 Agent 会话待处理", "\(waiting) agent sessions need attention"))
+                    }
+                }
                 if store.settings.isQuiet() {
                     Image(systemName: "moon.fill").font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(Theme.tertiary)
                         .help(L("勿扰时段（\(store.settings.quietLabel)）：不响铃、不弹窗", "Quiet hours (\(store.settings.quietLabel)): no sounds or pop-ups"))
                 }
-                if engine.demo {
+                if engine.demo && !isAgentMode {
                     Text(L("演示", "Demo"))
                         .font(Theme.rounded(9, .bold))
                         .foregroundStyle(Theme.amber)
@@ -410,27 +504,35 @@ struct ExpandedContent: View {
             Spacer(minLength: 0)
 
             HStack(spacing: 8) {
-                GlobalPollMenu(store: store, engine: engine)
-                if store.settings.billingEnabled {
-                    IslandIconButton(systemName: Billing.symbol(store.settings.currency),
-                                     help: L("费用：今天、本月、按分区和作业（估算）", "Costs: today, this month, by partition and job (estimate)"),
-                                     active: vm.page == .costs) {
-                        vm.page = vm.page == .costs ? .list : .costs
+                if !isAgentMode {
+                    GlobalPollMenu(store: store, engine: engine)
+                    if store.settings.billingEnabled {
+                        IslandIconButton(systemName: Billing.symbol(store.settings.currency),
+                                         help: L("费用：今天、本月、按分区和作业（估算）", "Costs: today, this month, by partition and job (estimate)"),
+                                         active: vm.page == .costs) {
+                            vm.page = vm.page == .costs ? .list : .costs
+                        }
                     }
-                }
-                IslandIconButton(systemName: "list.bullet.rectangle", help: L("全部任务：所有服务器的任务，可搜索、筛选", "All jobs across servers: search and filter"),
-                                 active: vm.page == .jobs) {
-                    if vm.page == .jobs { vm.page = .list } else { vm.openAllJobs() }
+                    IslandIconButton(systemName: "list.bullet.rectangle", help: L("全部任务：所有服务器的任务，可搜索、筛选", "All jobs across servers: search and filter"),
+                                     active: vm.page == .jobs) {
+                        if vm.page == .jobs { vm.page = .list } else { vm.openAllJobs() }
+                    }
                 }
                 IslandIconButton(systemName: vm.pinned ? "pin.fill" : "pin", help: vm.pinned ? L("取消固定", "Unpin") : L("固定面板（鼠标移开也不收起）", "Pin (stay open when the mouse leaves)"),
                                  active: vm.pinned) {
                     vm.pinned.toggle()
                     if !vm.pinned { vm.onUnpin() }
                 }
-                IslandIconButton(systemName: "arrow.clockwise", help: L("立即刷新", "Refresh now"), spinning: engine.isRefreshing) {
-                    engine.refreshAll()
+                if isAgentMode {
+                    IslandIconButton(systemName: "gearshape.fill", help: L("Agent 设置", "Agent Settings")) {
+                        SettingsView.open(.agents, show: vm.openSettings)
+                    }
+                } else {
+                    IslandIconButton(systemName: "arrow.clockwise", help: L("立即刷新", "Refresh now"), spinning: engine.isRefreshing) {
+                        engine.refreshAll()
+                    }
+                    IslandIconButton(systemName: "gearshape.fill", help: L("设置", "Settings")) { vm.openSettings() }
                 }
-                IslandIconButton(systemName: "gearshape.fill", help: L("设置", "Settings")) { vm.openSettings() }
             }
             .frame(width: sideWidth, alignment: .trailing)
         }

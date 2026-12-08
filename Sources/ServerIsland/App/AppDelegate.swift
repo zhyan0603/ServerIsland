@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         island = IslandController(engine: engine, store: store) { [weak self] in self?.settings.show() }
         engine.onEvent = { [weak self] e in self?.postNotification(e) }
         engine.displayLink = DisplayLink(engine: engine, store: store)
+        engine.displayLink?.setAgentIslandActive(true)
         // 按设置的天数清理诊断日志：启动时一次，之后每 6 小时一次。
         DebugLog.prune(days: store.settings.logRetentionDays)
         logPruneTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
@@ -160,6 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
         menu.addItem(item(L("立即刷新", "Refresh Now"), #selector(refresh), "r"))
+        menu.addItem(item(L("Agent 会话…", "Agent Sessions…"), #selector(openAgents), ""))
         menu.addItem(item(L("设置…", "Settings…"), #selector(openSettings), ","))
         menu.addItem(.separator())
         menu.addItem(item(L("退出 ServerIsland", "Quit ServerIsland"), #selector(quit), "q"))
@@ -193,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func openSettings() { settings.show() }
+    @objc private func openAgents() { SettingsView.open(.agents) { settings.show() } }
     @objc private func quit() { NSApp.terminate(nil) }
 
     // MARK: - 系统通知

@@ -56,15 +56,6 @@ struct DisplaySettingsView: View {
             ExtrasSections(store: store, link: link)
 
             Section {
-                AgentHooksRows()
-            } header: { SettingsHeader(title: L("Agent 提醒", "Agent Alerts"), symbol: "terminal.fill", tint: .orange) } footer: {
-                Text(L("Claude Code、Codex、OpenCode 的对话需要你确认、回答完了时，副屏会提醒。",
-                       "The display tells you when a Claude Code, Codex or OpenCode session needs your OK or has finished."))
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            Section {
                 LabeledContent {
                     Text(AIUsage.available ? L("已找到 CC Switch，自动显示", "CC Switch found, shown automatically")
                                            : L("没有安装 CC Switch，不显示", "CC Switch not installed"))

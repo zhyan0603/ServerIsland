@@ -82,9 +82,9 @@ struct PhonePushSettingsView: View {
                               help: L("磁盘快满等服务器级的提醒，不受上面的任务范围影响。", "Server-level alerts such as a nearly full disk. Not affected by the job scope above."))
                 }
                 Toggle(isOn: s.agents) {
-                    HelpLabel(L("Agent（Claude Code / Codex / OpenCode）", "Agents (Claude Code / Codex / OpenCode)"),
-                              help: L("对话需要你确认、回答完了、出错时推送。Claude Code 和 OpenCode 需要先在下面装上钩子；Codex 不用装。",
-                                      "Push when a session needs your OK, is done, or hits an error. Claude Code and OpenCode need the hooks below; Codex needs nothing."))
+                    HelpLabel(L("Agent", "Agents"),
+                              help: L("对话需要你确认、回答完了、出错时推送。在设置的 Agent 页管理钩子。",
+                                      "Push when a session needs your OK, is done, or hits an error. Manage hooks on the Agents settings page."))
                 }
                 if store.settings.phonePush.agents {
                     LabeledContent(L("Agent 事件", "Agent events")) {
@@ -94,7 +94,6 @@ struct PhonePushSettingsView: View {
                         }
                         .toggleStyle(.checkbox)
                     }
-                    AgentHooksRows()
                 }
             } header: {
                 SettingsHeader(title: L("推送内容", "What to Push"), symbol: "line.3.horizontal.decrease.circle.fill", tint: .blue)

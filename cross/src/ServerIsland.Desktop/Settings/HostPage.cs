@@ -328,6 +328,10 @@ public sealed class HostPage(SettingsWindow window, SettingsKit k, ConfigStore s
             host.ShowDisk, v => Edit(h => h.ShowDisk = v)));
         rows.Add(k.ToggleRow(L("进度文件", "Progress Files"), L("读取 ~/.serverisland/progress/*.json，用来显示脚本自己上报的进度。", "Reads ~/.serverisland/progress/*.json to show progress reported by your scripts."),
             host.ReadProgressFiles, v => Edit(h => h.ReadProgressFiles = v)));
+        rows.Add(k.ToggleRow(L("远端 AI Agent", "Remote AI Agents"),
+            L("只读扫描服务器上 Claude Code / Codex / OpenCode / Antigravity 最近 8 天的会话日志，采集 Token 用量与会话状态（按文件签名增量读取，不在服务器安装任何组件）。",
+              "Read-only 8-day scan of Claude Code / Codex / OpenCode / Antigravity transcripts on the server using file-signature caching (installs nothing)."),
+            host.ReadRemoteAgents, v => Edit(h => h.ReadRemoteAgents = v)));
         return k.Section(L("显示内容", "Display"), "layout", Color.Parse("#14B8A6"), rows);
     }
 
@@ -360,7 +364,8 @@ public sealed class HostPage(SettingsWindow window, SettingsKit k, ConfigStore s
                 "Processes with matching names have their working directory checked; so do processes using a GPU, ≥ 50% CPU, or belonging to a Slurm job."),
                 WithReset(k.Field(host.AppProcessNames, v => Edit(h => h.AppProcessNames = v), mono: true), HostConfig.DefaultAppProcessNames)));
         return k.Section(L("计算软件", "Scientific Software"), "atom", Color.Parse("#00C7BE"), rows,
-            L("支持 NEP / GNEP、GPUMD、VASP、LAMMPS；也可以在“进度识别”里加自己的规则。", "Supports NEP / GNEP, GPUMD, VASP and LAMMPS; add your own rules under Progress Detection."));
+            L("还支持 VASP、LAMMPS、TorchNEP、MACE、DeePMD 与自定义识别规则。",
+              "Also supports VASP, LAMMPS, TorchNEP, MACE, DeePMD, and custom rules."));
     }
 
     // MARK: - 监听的进程

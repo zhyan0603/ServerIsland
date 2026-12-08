@@ -27,6 +27,7 @@ public sealed class PetWindow : Window
     bool _pressed;
 
     public const double Size = 64;
+    internal const double SpriteSize = 44;
 
     public PetWindow(MonitorEngine engine, ConfigStore store, IslandWindow island)
     {
@@ -129,16 +130,10 @@ public sealed class PetWindow : Window
         _badgeKey = key;
 
         _root.Children.Clear();
-        var bg = new Border
+        _root.Children.Add(new PetView(mood, SpriteSize)
         {
-            Width = 52, Height = 52, CornerRadius = new CornerRadius(18),
-            Background = Brushes.Black,
-            BorderBrush = Hue.W(0.14).B(), BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            BoxShadow = new BoxShadows(new BoxShadow { Blur = 10, OffsetY = 3, Color = Colors.Black.WithAlpha(0.45) }),
-            Child = new PetView(mood, 30) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
-        };
-        _root.Children.Add(bg);
+        });
 
         Control? badge = null;
         if (problem && running == 0)

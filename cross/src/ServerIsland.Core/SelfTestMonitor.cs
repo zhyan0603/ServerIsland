@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 namespace ServerIsland.Core;
@@ -617,11 +618,15 @@ public static class SelfTestMonitor
                     RemoteAgentData RunAgentsScript(IReadOnlyDictionary<string, string>? sigs)
                     {
                         var body = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.RemoteAgentsScript(sigs) + "\nprintf '@@SI:RC 0\\n@@SI:END\\n'";
+                        var utf8NoBom = new UTF8Encoding(false);
                         var psi = new ProcessStartInfo(SelfTest.BashPath!)
                         {
                             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+                            StandardInputEncoding = utf8NoBom, StandardOutputEncoding = utf8NoBom, StandardErrorEncoding = utf8NoBom,
                         };
                         psi.Environment["HOME"] = rHome;
+                        psi.Environment["USERPROFILE"] = rHome;
+                        psi.Environment["PYTHONIOENCODING"] = "utf-8";
                         psi.ArgumentList.Add("-s");
                         using var p = Process.Start(psi)!;
                         var outTask = p.StandardOutput.ReadToEndAsync();
@@ -887,7 +892,7 @@ public static class SelfTestMonitor
         {
             var dbFile = Path.Combine(tmpRoot, "cc.db");
             var nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            using (var conn = new SqliteConnection($"Data Source={dbFile}"))
+            using (var conn = new SqliteConnection($"Data Source={dbFile};Pooling=False"))
             {
                 conn.Open();
                 using var cmd = conn.CreateCommand();

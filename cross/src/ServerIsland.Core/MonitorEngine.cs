@@ -1440,7 +1440,8 @@ public sealed partial class MonitorEngine
 
     public static RemoteAgentSession? DecayRemoteAgentSession(RemoteAgentSession s, DateTime now)
     {
-        var age = (now - s.ChangedAt).TotalSeconds;
+        static DateTime AsUtc(DateTime d) => d.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(d, DateTimeKind.Utc) : d.ToUniversalTime();
+        var age = (AsUtc(now) - AsUtc(s.ChangedAt)).TotalSeconds;
         if (age >= 7200) return null;
         if (s.State == "working" && age >= 300) return s with { State = "done" };
         if (s.State == "attention" && age >= 1800) return s with { State = "done" };

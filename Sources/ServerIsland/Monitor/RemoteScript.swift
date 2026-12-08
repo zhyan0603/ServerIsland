@@ -147,7 +147,7 @@ enum RemoteScript {
             + #"""
     import glob, json, os, sqlite3, time
     from datetime import datetime, timezone
-    from urllib.parse import quote
+    from pathlib import Path
 
     now = time.time()
     cutoff = now - 8 * 86400
@@ -510,7 +510,7 @@ enum RemoteScript {
         mstate = {}
         stoks = {}
         try:
-            conn = sqlite3.connect(f"file:{quote(p)}?mode=ro", uri=True, timeout=0.5)
+            conn = sqlite3.connect(Path(os.path.abspath(p)).as_uri() + "?mode=ro", uri=True, timeout=0.5)
         except Exception:
             return
         try:
@@ -599,7 +599,7 @@ enum RemoteScript {
         codex_seen = set()
         for back in range(-1, 9):
             dt = datetime.fromtimestamp(now - back * 86400)
-            for p in sorted(glob.glob(os.path.join(codex_root, dt.strftime("%Y/%m/%d"), "*.jsonl"))):
+            for p in sorted(glob.glob(os.path.join(codex_root, dt.strftime("%Y"), dt.strftime("%m"), dt.strftime("%d"), "*.jsonl"))):
                 if p in codex_seen:
                     continue
                 codex_seen.add(p)

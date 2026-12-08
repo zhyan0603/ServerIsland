@@ -264,6 +264,10 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
             quietTimes,
             k.ToggleRow(L("数组作业首个失败立即提醒", "Alert on First Array Failure"), L("数组作业平时只在全部结束时提醒一次；打开后第一个元素失败时会额外提醒一次。",
                 "Job arrays normally alert once when all elements finish; this adds one alert when the first element fails."), S.ArrayFirstFailureAlert, v => { S.ArrayFirstFailureAlert = v; Touch(); }),
+            k.ToggleRow(L("关注任务长时间无输出时提醒", "Alert When Starred Job Stalls"),
+                L("关注（⭐）或手动监听的运行中计算任务超过一定时间（至少 30 分钟且达到 10 倍刷新间隔）没有新输出时提醒一次，也支持手机推送。",
+                  "Alerts once when a starred or watched running job stops producing new output for at least 30 minutes (and 10× the polling interval); also supports phone push."),
+                S.AlertStalled, v => { S.AlertStalled = v; Touch(); }),
             k.Row(L("磁盘提醒阈值", "Disk Alert Threshold"), L("超过时提醒一次；回落后再次超过会重新提醒。不受“提醒哪些任务”影响。", "Alerts once when exceeded, and again after it drops and rises again. Not affected by Alert For."),
                 k.Combo(new[] { 0.8, 0.85, 0.9, 0.95 }.Select(v => (v, $"{(int)Math.Round(v * 100)}%")), S.DiskWarnThreshold, v => { S.DiskWarnThreshold = v; Touch(); }, 100)),
         };

@@ -546,4 +546,70 @@ public static class Parsers
         if (v.ValueKind == JsonValueKind.String) return Text.Dbl(v.GetString());
         return null;
     }
+
+    /// 解析 `agents` 段的只读采集输出：`F\tpath\tsig` / `K\tpath` / `U\t...` / `S\t...`。
+    public static RemoteAgentData RemoteAgents(IEnumerable<string> lines)
+    {
+        var data = new RemoteAgentData();
+        foreach (var line in lines)
+        {
+            var f = line.Split('\t');
+            if (f.Length == 0) continue;
+            var kind = f[0];
+            if (kind == "F" && f.Length >= 3)
+                data.Files.Add(new RemoteAgentFile(f[1], f[2]));
+            else if (kind == "K" && f.Length >= 2)
+                data.KeptPaths.Add(f[1]);
+            else if (kind == "U" && f.Length >= 9 &&
+                     int.TryParse(f[4], out var calls) && long.TryParse(f[5], out var inT) &&
+                     long.TryParse(f[6], out var outT) && long.TryParse(f[7], out var crT) && long.TryParse(f[8], out var cwT))
+            {
+                var b = new RemoteAgentBucket(f[1], f[2], f[3], calls, inT, outT, crT, cwT);
+                data.Buckets.Add(b);
+                if (data.Files.Count > 0) data.Files[^1].Buckets.Add(b);
+            }
+            else if (kind == "U" && f.Length >= 7 &&
+                     int.TryParse(f[3], out var callsLegacy) && long.TryParse(f[4], out var inLegacy) &&
+                     long.TryParse(f[5], out var outLegacy) && long.TryParse(f[6], out var crLegacy))
+            {
+                var b = new RemoteAgentBucket("antigravity", f[1], f[2], callsLegacy, inLegacy, outLegacy, crLegacy, 0);
+                data.Buckets.Add(b);
+                if (data.Files.Count > 0) data.Files[^1].Buckets.Add(b);
+            }
+            else if (kind == "S" && f.Length >= 9 && double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var epoch))
+            {
+                long.TryParse(f[7], out var tok);
+                var at = DateTimeOffset.FromUnixTimeSeconds((long)epoch).LocalDateTime;
+                var s = new RemoteAgentSession(f[2], f[1], f[3], at, f[5], f[6], tok, f[8]);
+                data.Sessions.Add(s);
+                if (data.Files.Count > 0) data.Files[^1].Sessions.Add(s);
+            }
+            else if (kind == "S" && f.Length >= 5 && double.TryParse(f[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var epochLegacy))
+            {
+                var at = DateTimeOffset.FromUnixTimeSeconds((long)epochLegacy).LocalDateTime;
+                var s = new RemoteAgentSession(f[1], "antigravity", f[2], at, f[4]);
+                data.Sessions.Add(s);
+                if (data.Files.Count > 0) data.Files[^1].Sessions.Add(s);
+            }
+        }
+        data.Sessions.Sort((a, b) => b.ChangedAt.CompareTo(a.ChangedAt));
+        return data;
+    }
+
+    /// 整理失败任务的末尾日志：去空行 / 标记行，还原 `\r` 覆盖，只留最后几行精简摘要。
+    public static string? FailureTail(IEnumerable<string> lines, int maxLines = 5)
+    {
+        var cleaned = new List<string>();
+        foreach (var raw in lines)
+        {
+            int cr = raw.LastIndexOf('\r');
+            var seg = cr >= 0 ? raw[(cr + 1)..] : raw;
+            var trimmed = seg.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith(RemoteScript.Marker, StringComparison.Ordinal)) continue;
+            cleaned.Add(trimmed.Length > 180 ? trimmed[..179] + "…" : trimmed);
+        }
+        if (cleaned.Count == 0) return null;
+        int start = Math.Max(0, cleaned.Count - maxLines);
+        return string.Join("\n", cleaned.Skip(start));
+    }
 }

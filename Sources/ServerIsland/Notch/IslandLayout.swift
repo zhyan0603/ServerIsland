@@ -34,7 +34,7 @@ enum IslandLayout {
     static let maxJobs = 5
     static let emptyState: CGFloat = 104
     /// 二级页面（详情 / 历史 / 监听）的固定高度。
-    static let agentHeight: CGFloat = 356
+    static let agentHeight: CGFloat = 410
     static let pageHeight: CGFloat = 420
 
     struct CardParts: Equatable {
@@ -120,8 +120,7 @@ enum IslandLayout {
 
     @MainActor
     static func prefersAgentMode(engine: MonitorEngine) -> Bool {
-        let sessions = engine.demo ? DemoData.agentSessions : engine.displayLink?.agents.list ?? []
-        return prefersAgentMode(running: engine.totalRunning, states: sessions.map(\.state))
+        prefersAgentMode(running: engine.totalRunning, states: engine.allAgentSessions.map(\.state))
     }
 
     @MainActor

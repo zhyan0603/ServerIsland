@@ -47,6 +47,12 @@ public sealed partial class MonitorEngine
     /// 自定义规则改了以后整个清掉。
     readonly Dictionary<Guid, Dictionary<string, AppProgress>> _appCache = [];
     string _appCacheRules = "";
+    /// 远端 AI Agent 日志的增量解析缓存（主机 → 文件路径 → 上次解析结果）。
+    readonly Dictionary<Guid, Dictionary<string, RemoteAgentFile>> _agentFileCache = [];
+    /// 上次看到的远端 Agent 会话状态（`主机GUID|工具|会话ID` → 状态），用于检测跨状态提醒。
+    readonly Dictionary<string, AgentState> _prevRemoteAgentStates = [];
+    /// 长时间无新输出的关注 / 监听任务（`主机GUID|作业ID` → 上次已知 UpdatedAt），避免重复弹窗。
+    readonly Dictionary<string, DateTime> _stalledAlerted = [];
     readonly SynchronizationContext? _context;
 
     /// 数组作业的累计进度（key: 主机|主编号）。
@@ -209,6 +215,8 @@ public sealed partial class MonitorEngine
             _loops.Remove(id);
             _runningConfig.Remove(id);
             Snapshots.Remove(id);
+            _agentFileCache.Remove(id);
+            _diskAlerted.Remove(id);
         }
         foreach (var id in _runningConfig.Keys.Where(k => !ids.Contains(k)).ToList())
         {
@@ -342,7 +350,10 @@ public sealed partial class MonitorEngine
         var signatures = (_appCache.GetValueOrDefault(id) ?? []).Where(kv => kv.Value.Signature != null)
             .ToDictionary(kv => kv.Key, kv => kv.Value.Signature!);
         var withDisk = DateTime.Now - _diskCheckedAt.GetValueOrDefault(id, DateTime.MinValue) >= DiskInterval;
-        var result = await Run(host, RemoteScript.Build(host, signatures, withDisk, AllocQuery(host)));
+        var agentSigs = host.ReadRemoteAgents && _agentFileCache.TryGetValue(id, out var afc)
+            ? afc.ToDictionary(kv => kv.Key, kv => kv.Value.Sig)
+            : null;
+        var result = await Run(host, RemoteScript.Build(host, signatures, withDisk, AllocQuery(host), agentSigs));
         if (ct.IsCancellationRequested)
         {
             if (Snapshots.TryGetValue(id, out var s0)) { s0.IsRefreshing = false; NotifyChanged(); }
@@ -398,6 +409,9 @@ public sealed partial class MonitorEngine
         DebugLog.Log($"[{host.DisplayName}] 轮询成功 {latency:0.00}s：运行 {snap.RunningCount} 排队 {snap.PendingCount}"
                      + (snap.Jobs.Count == 0 ? "" : " · " + string.Join(" ", snap.Jobs.Take(8).Select(j => $"{j.Id}({j.Name.Prefix(24)},{(int)(j.Elapsed ?? -1)}s)"))));
         await DetectEvents(host, previous, snap);
+        CheckRemoteAgents(host, previous, snap);
+        if (host.ReadRemoteAgents && !SameRemoteSessions(snap.RemoteAgents?.Sessions, previous.RemoteAgents?.Sessions))
+            DisplayLink?.SendAgents();
         // 关注的任务结束后自动取消关注（在提醒发出之后；列表没读全时不动）
         if (listed) PruneStarred(id, snap.Jobs.Select(j => j.Id).ToHashSet());
         // 任务列表读全了才更新"上次看到的任务"（squeue 出错时列表是空的，不能当成全部结束）
@@ -605,6 +619,18 @@ public sealed partial class MonitorEngine
             }
         }
 
+        if (host.ReadRemoteAgents)
+        {
+            if (parsed.Get("agents") is { ExitCode: 0 } agentsSec)
+                snap.RemoteAgents = ResolveRemoteAgents(host.Id, Parsers.RemoteAgents(agentsSec.Lines));
+            else if (previous?.RemoteAgents != null)
+                snap.RemoteAgents = DecayRemoteAgents(previous.RemoteAgents);
+        }
+        else
+        {
+            _agentFileCache.Remove(host.Id);
+        }
+
         // 计算软件进度：合并到对应任务，用两次采样估算速度和剩余时间。
         if (apps.Count > 0)
         {
@@ -732,6 +758,7 @@ public sealed partial class MonitorEngine
         try
         {
             CheckDisks(host, nw, batch);
+            CheckStalledJobs(host, nw, batch);
             var newByID = new Dictionary<string, RemoteJob>();
             foreach (var j in nw.Jobs) newByID.TryAdd(j.Id, j);
 
@@ -843,6 +870,7 @@ public sealed partial class MonitorEngine
                                 Note = L($"按 {final.Title} 输出判断：{posText}", $"from {final.Title} output: {posText}"),
                                 Dir = job.Workdir ?? app.Dir,
                             });
+                            if (!done) AttachFailureTail(host, job.Id, job.Workdir ?? app.Dir);
                             p.SetApp(final);
                             if (!done) p.AppNote = AppStopNote(final);
                             p.Note = L($"集群没有作业记录，按 {final.Title} 的输出判断", $"no job accounting; judged from {final.Title} output");
@@ -862,6 +890,7 @@ public sealed partial class MonitorEngine
                         var elapsed = f?.Elapsed ?? job.Elapsed;
                         var time = elapsed is { } el ? L("用时 ", "took ") + Format.Duration(el) : "";
                         if (outcome.Kind == EventKind.Failed && job.App is { } fa) p.AppNote = AppStopNote(fa);
+                        if (outcome.Kind == EventKind.Failed) AttachFailureTail(host, job.Id, job.Workdir ?? job.App?.Dir);
                         if (outcome.Kind != EventKind.Failed) { p.State = null; p.ExitCode = null; }
                         switch (outcome.Kind)
                         {
@@ -908,7 +937,11 @@ public sealed partial class MonitorEngine
                             bool done = finalApp.Finished;
                             var folder = Text.LastPathComponent(finalApp.Dir);
                             var pos = AppProgress.Compact(c) + (finalApp.Total is { } t ? "/" + AppProgress.Compact(t) : "") + " " + finalApp.Unit;
-                            if (!done) pp.AppNote = AppStopNote(finalApp);
+                            if (!done)
+                            {
+                                pp.AppNote = AppStopNote(finalApp);
+                                AttachFailureTail(host, job.Id, job.Workdir ?? finalApp.Dir);
+                            }
                             batch.Add(new IslandEvent(done ? EventKind.Finished : EventKind.Failed,
                                 finalApp.Title + (done ? L("完成", " finished") : L("提前结束", " ended early")),
                                 (done ? pos : L("停在 ", "stopped at ") + pos) + " · " + folder, host.DisplayName, host.Id, job.Id, pp));
@@ -1032,6 +1065,24 @@ public sealed partial class MonitorEngine
                 host.DisplayName, host.Id, a.BaseID, ap));
             ArrayTracks.Remove(key);
         }
+    }
+
+    /// 确认任务异常结束 / 超时后在后台抓取末尾错误输出，绝不堵塞主轮询循环或开启常驻轮询。
+    void AttachFailureTail(HostConfig host, string jobId, string? dir)
+    {
+        if (!host.Enabled || string.IsNullOrEmpty(host.Alias) || Demo) return;
+        if (RemoteScript.FailureLogScript(host, jobId, dir) is not { } script) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var r = await Run(host, script, 12);
+                var sec = RemoteScript.Parse(r.Stdout).Sections.GetValueOrDefault("errlog");
+                if (sec != null && Parsers.FailureTail(sec.Lines) is { } tail)
+                    History.UpdateErrorTail(host.Id, jobId, tail);
+            }
+            catch { }
+        });
     }
 
     /// 数组元素的显示编号：12400_17 → #17。
@@ -1262,20 +1313,212 @@ public sealed partial class MonitorEngine
         }
     }
 
+    /// 当前处于活跃状态且开启了远端 Agent 采集的服务器及其数据。
+    public List<(Guid Id, string Name, RemoteAgentData Data)> RemoteAgentHosts =>
+        Store.Settings.Hosts
+            .Where(h => h.Enabled && Snapshots.GetValueOrDefault(h.Id)?.RemoteAgents is { } ra && (ra.Buckets.Count > 0 || ra.Sessions.Count > 0))
+            .Select(h => (h.Id, h.DisplayName, Snapshots[h.Id].RemoteAgents!))
+            .ToList();
+
+    /// 远端服务器采集到的只读 AI Agent 会话（带主机名与主机 ID）。
+    public List<AgentSession> RemoteAgentSessions
+    {
+        get
+        {
+            var out_ = new List<AgentSession>();
+            foreach (var (id, name, data) in RemoteAgentHosts)
+            {
+                foreach (var s in data.Sessions)
+                {
+                    var st = Enum.TryParse<AgentState>(s.State, ignoreCase: true, out var p) ? p : AgentState.Done;
+                    out_.Add(new AgentSession(s.Tool, s.Id, s.Cwd, s.Title, st, "", s.ChangedAt)
+                    {
+                        HostName = name, HostID = id, Model = s.Model, Tokens = s.Tokens,
+                    });
+                }
+            }
+            return out_;
+        }
+    }
+
+    /// 本地 + 远端全部 AI Agent 会话。
+    public List<AgentSession> AllAgentSessions
+    {
+        get
+        {
+            static int Rank(AgentState st) => st switch { AgentState.Attention => 0, AgentState.Working => 1, AgentState.Error => 2, _ => 3 };
+            var local = Demo ? DemoData.AgentSessions : (DisplayLink?.AgentList ?? []);
+            return local.Concat(RemoteAgentSessions)
+                .OrderBy(s => Rank(s.State))
+                .ThenByDescending(s => s.ChangedAt)
+                .ToList();
+        }
+    }
+
     /// 根据当前 Agent 会话状态决定 Agent 模式下 Tako 的心情。
     public PetMood AgentPetMood
     {
         get
         {
             if (Demo) return PetMood.Working;
-            var list = DisplayLink?.AgentList;
-            if (list == null || list.Count == 0) return PetMood.Idle;
+            var list = AllAgentSessions;
+            if (list.Count == 0) return PetMood.Idle;
             if (list.Any(x => x.State == AgentState.Attention)) return PetMood.Worried;
             if (list.Any(x => x.State == AgentState.Working)) return PetMood.Working;
             if (list.Any(x => x.State == AgentState.Error)) return PetMood.Sad;
-            if (list.FirstOrDefault() is { State: AgentState.Done } first && (DateTime.UtcNow - first.ChangedAt).TotalSeconds < 60)
+            if (list.FirstOrDefault() is { State: AgentState.Done } first && (DateTime.Now - first.ChangedAt).TotalSeconds < 60)
                 return PetMood.Happy;
             return PetMood.Idle;
+        }
+    }
+
+    static bool SameRemoteSessions(List<RemoteAgentSession>? a, List<RemoteAgentSession>? b) =>
+        a == null ? b == null || b.Count == 0 : b != null && a.SequenceEqual(b);
+
+    RemoteAgentData ResolveRemoteAgents(Guid id, RemoteAgentData parsed)
+    {
+        var (data, cache) = ResolveRemoteAgents(_agentFileCache.GetValueOrDefault(id), parsed);
+        _agentFileCache[id] = cache;
+        return data;
+    }
+
+    public static (RemoteAgentData Data, Dictionary<string, RemoteAgentFile> Cache) ResolveRemoteAgents(
+        Dictionary<string, RemoteAgentFile>? cache, RemoteAgentData parsed, DateTime? nowArg = null)
+    {
+        var now = nowArg ?? DateTime.Now;
+        if (parsed.Files.Count == 0 && parsed.KeptPaths.Count == 0)
+            return (DecayRemoteAgents(parsed, now), cache ?? []);
+        var nextCache = new Dictionary<string, RemoteAgentFile>();
+        foreach (var path in parsed.KeptPaths)
+            if (cache != null && cache.TryGetValue(path, out var old)) nextCache[path] = old;
+        foreach (var file in parsed.Files)
+            nextCache[file.Path] = file;
+
+        var bucketMap = new Dictionary<(string Tool, string HourUTC, string Model), RemoteAgentBucket>();
+        var sessMap = new Dictionary<string, RemoteAgentSession>();
+        foreach (var file in nextCache.Values)
+        {
+            foreach (var b in file.Buckets)
+            {
+                var k = (b.Tool, b.HourUTC, b.Model);
+                if (bucketMap.TryGetValue(k, out var cur))
+                    bucketMap[k] = cur with
+                    {
+                        Calls = cur.Calls + b.Calls,
+                        InputTokens = cur.InputTokens + b.InputTokens,
+                        OutputTokens = cur.OutputTokens + b.OutputTokens,
+                        CacheReadTokens = cur.CacheReadTokens + b.CacheReadTokens,
+                        CacheWriteTokens = cur.CacheWriteTokens + b.CacheWriteTokens,
+                    };
+                else bucketMap[k] = b;
+            }
+            foreach (var rawSess in file.Sessions)
+            {
+                var decayed = DecayRemoteAgentSession(rawSess, now);
+                if (decayed == null) continue;
+                var sk = decayed.Tool + "|" + decayed.Id;
+                if (sessMap.TryGetValue(sk, out var existing) && existing.ChangedAt >= decayed.ChangedAt) continue;
+                sessMap[sk] = decayed;
+            }
+        }
+        return (new RemoteAgentData
+        {
+            Buckets = bucketMap.Values.OrderBy(b => b.Tool, StringComparer.Ordinal).ThenBy(b => b.HourUTC, StringComparer.Ordinal).ThenBy(b => b.Model, StringComparer.Ordinal).ToList(),
+            Sessions = sessMap.Values.OrderByDescending(s => s.ChangedAt).Take(24).ToList(),
+        }, nextCache);
+    }
+
+    public static RemoteAgentData DecayRemoteAgents(RemoteAgentData data, DateTime? nowArg = null)
+    {
+        var now = nowArg ?? DateTime.Now;
+        return new RemoteAgentData
+        {
+            Buckets = data.Buckets,
+            Sessions = data.Sessions.Select(s => DecayRemoteAgentSession(s, now)).Where(s => s != null).Cast<RemoteAgentSession>().OrderByDescending(s => s.ChangedAt).ToList(),
+        };
+    }
+
+    public static RemoteAgentSession? DecayRemoteAgentSession(RemoteAgentSession s, DateTime now)
+    {
+        var age = (now - s.ChangedAt).TotalSeconds;
+        if (age >= 7200) return null;
+        if (s.State == "working" && age >= 300) return s with { State = "done" };
+        if (s.State == "attention" && age >= 1800) return s with { State = "done" };
+        return s;
+    }
+
+    public void EmitAgentDesktopAlert(AgentSession s)
+    {
+        if (!Store.Settings.AgentDesktopAlerts) return;
+        var name = DisplayLink.ToolName(s.Tool);
+        var proj = DisplayLink.Project(s.Cwd);
+        var (desktopKind, title, detail) = s.State switch
+        {
+            AgentState.Attention => (EventKind.Warning, L($"{name} 需要你确认", $"{name} needs you"), s.Message),
+            AgentState.Error => (EventKind.Failed, L($"{name} 出错了", $"{name} hit an error"), s.Title),
+            _ => (EventKind.Finished, L($"{name} 回答完了", $"{name} is done"), s.Title),
+        };
+        var sub = string.Join(" · ", new[] { proj, detail }.Where(x => x.Length > 0));
+        Emit(new IslandEvent(desktopKind, title, sub, s.HostName.Length > 0 ? s.HostName : "Agent", s.HostID) { IsAgent = true });
+    }
+
+    void CheckRemoteAgents(HostConfig host, HostSnapshot old, HostSnapshot nw)
+    {
+        var prefix = host.Id + "|";
+        var activeKeys = new HashSet<string>();
+        bool initial = old.LastUpdate == null;
+        foreach (var rs in nw.RemoteAgents?.Sessions ?? [])
+        {
+            var state = Enum.TryParse<AgentState>(rs.State, ignoreCase: true, out var parsed) ? parsed : AgentState.Done;
+            var k = prefix + rs.Tool + "|" + rs.Id;
+            activeKeys.Add(k);
+            bool hadOld = _prevRemoteAgentStates.TryGetValue(k, out var oldState);
+            _prevRemoteAgentStates[k] = state;
+            if (initial || host.Muted || (hadOld && oldState == state)) continue;
+            bool transitionedToDone = hadOld && oldState == AgentState.Working && state is AgentState.Done or AgentState.Error;
+            if (state != AgentState.Attention && !transitionedToDone) continue;
+            var session = new AgentSession(rs.Tool, rs.Id, rs.Cwd, rs.Title, state,
+                state == AgentState.Attention ? L("等待你确认", "Needs your OK") : "", rs.ChangedAt)
+            {
+                HostName = host.DisplayName, HostID = host.Id, Model = rs.Model, Tokens = rs.Tokens,
+            };
+            EmitAgentDesktopAlert(session);
+            DisplayLink?.SendAgentHardwareAlert(session);
+            PhonePush.Agent(session);
+        }
+        foreach (var k in _prevRemoteAgentStates.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal) && !activeKeys.Contains(k)).ToList())
+            _prevRemoteAgentStates.Remove(k);
+    }
+
+    public void CheckStalledJobs(HostConfig host, HostSnapshot nw, List<IslandEvent> batch, DateTime? nowArg = null)
+    {
+        var now = nowArg ?? DateTime.Now;
+        var prefix = host.Id + "|";
+        var activeIds = nw.Jobs.Where(j => j.State == JobState.Running).Select(j => j.Id).ToHashSet();
+        foreach (var k in _stalledAlerted.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList())
+            if (!activeIds.Contains(k[prefix.Length..])) _stalledAlerted.Remove(k);
+        if (!Store.Settings.AlertStalled) return;
+        double threshold = Math.Max(1800, Store.Interval(host) * 10.0);
+        foreach (var job in nw.Jobs.Where(j => j.State == JobState.Running))
+        {
+            if (!(job.Watched || IsStarred(host.Id, job.Id))) continue;
+            if (job.App is not { Finished: false, UpdatedAt: { } updatedAt }) continue;
+            var k = prefix + job.Id;
+            var quiet = (now - updatedAt).TotalSeconds;
+            if (quiet >= threshold)
+            {
+                if (_stalledAlerted.TryGetValue(k, out var prev) && prev == updatedAt) continue;
+                _stalledAlerted[k] = updatedAt;
+                var p = new PushInfo(job) { AppNote = AppStopNote(job.App, now) };
+                batch.Add(new IslandEvent(EventKind.Warning,
+                    L($"{job.Name} 疑似卡住", $"{job.Name} may be stalled"),
+                    L($"已超过 {Format.ShortDuration(quiet)} 没有新输出 · {job.App.Title}", $"no output for {Format.ShortDuration(quiet)} · {job.App.Title}"),
+                    host.DisplayName, host.Id, job.Id, p));
+            }
+            else
+            {
+                _stalledAlerted.Remove(k);
+            }
         }
     }
 

@@ -135,6 +135,43 @@ public static class Shell
         RunInTerminal(argv, host.DisplayName);
     }
 
+    /// 在本机终端里打开某个目录（本地 AI Agent 会话用）。
+    public static void OpenLocalDirectoryInTerminal(string directory)
+    {
+        try
+        {
+            var title = "ServerIsland · " + Text.LastPathComponent(directory);
+            if (OperatingSystem.IsWindows())
+            {
+                if (OnPath("wt.exe"))
+                {
+                    var psi = new ProcessStartInfo("wt.exe") { UseShellExecute = false };
+                    psi.ArgumentList.Add("--title"); psi.ArgumentList.Add(title);
+                    psi.ArgumentList.Add("-d"); psi.ArgumentList.Add(directory);
+                    Process.Start(psi);
+                    return;
+                }
+                Process.Start(new ProcessStartInfo("cmd.exe")
+                {
+                    UseShellExecute = true,
+                    WorkingDirectory = Directory.Exists(directory) ? directory : AppPaths.Home,
+                    Arguments = "/k",
+                });
+                return;
+            }
+            if (OperatingSystem.IsMacOS())
+            {
+                var file = Path.Combine(Path.GetTempPath(), $"serverisland-local-{Guid.NewGuid().ToString("N")[..8]}.command");
+                File.WriteAllText(file, $"#!/bin/bash\nclear\nprintf '\\033]0;%s\\007' {RemoteScript.ShellQuote(title)}\nrm -f \"$0\"\ncd {RemoteScript.ShellQuote(directory)} 2>/dev/null || cd \"$HOME\"\nexec \"${{SHELL:-/bin/zsh}}\" -l\n");
+                File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                Process.Start("open", file);
+                return;
+            }
+            RunInTerminal(["bash", "-c", $"cd {RemoteScript.ShellQuote(directory)} 2>/dev/null || cd \"$HOME\"; exec \"${{SHELL:-bash}}\" -l"], title);
+        }
+        catch (Exception e) { DebugLog.Log("打开本地目录失败：" + e.Message); }
+    }
+
     /// 在终端里登录一次（只用于系统 ssh + ControlMaster），验证成功后主连接转入后台并保持。
     public static void OpenLoginInTerminal(HostConfig host)
     {

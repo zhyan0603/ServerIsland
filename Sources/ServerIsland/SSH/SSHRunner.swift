@@ -293,6 +293,30 @@ enum SSHRunner {
         }
     }
 
+    /// 在本机终端里打开某个目录（本地 Agent 会话点击在终端中打开时使用）。
+    static func openLocalDirectoryInTerminal(_ directory: String) {
+        ensureControlDirectory()
+        let file = URL(fileURLWithPath: controlDirectory).appendingPathComponent("local-\(UUID().uuidString.prefix(8)).command")
+        let title = "ServerIsland · " + (directory as NSString).lastPathComponent
+        let script = """
+        #!/bin/bash
+        clear
+        printf '\\033]0;%s\\007' \(shellQuote(title))
+        echo \(shellQuote("ServerIsland → " + directory))
+        rm -f "$0"
+        cd \(shellQuote(directory)) 2>/dev/null || cd "$HOME"
+        exec "${SHELL:-/bin/zsh}" -l
+
+        """
+        do {
+            try script.write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+            NSWorkspace.shared.open(file)
+        } catch {
+            NSLog("ServerIsland: cannot create local shell script: \(error)")
+        }
+    }
+
     /// 终端打开 .command 时会先打印"路径 ; exit;"这一行：清屏盖掉它，窗口标题换成服务器名，脚本用完就删。
     static func shellScript(host: HostConfig, directory: String?) -> String {
         let remote = directory.map { " " + shellQuote("cd " + shellQuote($0) + " && exec $SHELL -l") } ?? ""

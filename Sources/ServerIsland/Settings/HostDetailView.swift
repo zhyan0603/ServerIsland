@@ -237,6 +237,11 @@ struct HostDetailView: View {
                           help: L("读取 ~/.serverisland/progress/*.json，用来显示脚本自己上报的进度。",
                                   "Reads ~/.serverisland/progress/*.json to show progress reported by your scripts."))
             }
+            Toggle(isOn: $host.readRemoteAgents) {
+                HelpLabel(L("远端 AI Agent", "Remote AI Agents"),
+                          help: L("只读扫描服务器上 Claude Code / Codex / OpenCode / Antigravity 最近 8 天的会话日志，采集 Token 用量与会话状态（按文件签名增量读取，不在服务器安装任何组件）。",
+                                  "Read-only 8-day scan of Claude Code / Codex / OpenCode / Antigravity transcripts on the server using file-signature caching (installs nothing)."))
+            }
         } header: { SettingsHeader(title: L("显示内容", "Display"), symbol: "rectangle.3.group.fill", tint: .teal) }
     }
 
@@ -263,7 +268,8 @@ struct HostDetailView: View {
                                       "Processes with matching names have their working directory checked; so do processes using a GPU, ≥ 50% CPU, or belonging to a Slurm job."))
                 }
             }
-            Text(L("支持 NEP / GNEP 训练和 GPUMD 模拟。", "Supports NEP / GNEP training and GPUMD simulations."))
+            Text(L("还支持 VASP、LAMMPS、TorchNEP、MACE、DeePMD 与自定义识别规则。",
+                   "Also supports VASP, LAMMPS, TorchNEP, MACE, DeePMD, and custom rules."))
                 .font(.caption).foregroundStyle(.secondary)
         } header: { SettingsHeader(title: L("计算软件", "Scientific Software"), symbol: "atom", tint: .mint) }
     }

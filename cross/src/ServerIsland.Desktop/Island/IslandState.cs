@@ -15,6 +15,7 @@ public sealed class IslandState
 {
     public bool Hovering;
     public bool IsAgentMode { get; private set; }
+    public bool AgentSessionsTab;
     public event Action? ModeChanged;
     public bool Pinned;
     /// 合并的空闲机器是否临时展开。
@@ -120,6 +121,7 @@ public sealed class HistoryState : PageStateBase
     public List<HistoryEntry>? Entries;
     public bool FromServer;
     public bool Started;
+    public HashSet<string> ExpandedErrors = new(StringComparer.Ordinal);
 }
 
 public sealed class PickerState : PageStateBase
@@ -162,4 +164,7 @@ public sealed class AllJobsState : PageStateBase
 {
     public Avalonia.Controls.TextBox? SearchBox;
     public Avalonia.Vector ScrollOffset;
+    public bool ShowHistory;
+    public int HistoryOutcome;   // 0=全部 1=已完成 2=失败/超时
+    public HashSet<string> ExpandedErrors = new(StringComparer.Ordinal);
 }

@@ -521,6 +521,11 @@ struct GeneralSettingsView: View {
                               help: L("数组作业平时只在全部结束时提醒一次；打开后第一个元素失败时会额外提醒一次。",
                                       "Job arrays normally alert once when all elements finish; this adds one alert when the first element fails."))
                 }
+                Toggle(isOn: $store.settings.alertStalled) {
+                    HelpLabel(L("关注任务长时间无输出时提醒", "Alert When Starred Job Stalls"),
+                              help: L("关注（⭐）或手动监听的运行中计算任务超过一定时间（至少 30 分钟且达到 10 倍刷新间隔）没有新输出时提醒一次，也支持手机推送。",
+                                      "Alerts once when a starred or watched running job stops producing new output for at least 30 minutes (and 10× the polling interval); also supports phone push."))
+                }
                 Picker(selection: $store.settings.diskWarnThreshold) {
                     ForEach([0.8, 0.85, 0.9, 0.95], id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
                 } label: {

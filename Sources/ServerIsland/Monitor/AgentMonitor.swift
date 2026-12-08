@@ -98,9 +98,13 @@ struct AgentSession: Equatable {
     var state: State
     var message: String
     var changedAt: Date
+    var hostName: String = ""
+    var hostID: UUID? = nil
+    var model: String = ""
+    var tokens: Int64 = 0
     var plan = AgentPlan()
     var planAt = Date.distantPast
-    var sessionKey: String { tool + "|" + id }
+    var sessionKey: String { (hostName.isEmpty ? "" : hostName + "|") + tool + "|" + id }
 }
 
 @MainActor
@@ -189,6 +193,8 @@ final class AgentReader {
     private var codexOffsets: [String: UInt64] = [:]
     private var codexUserSessions: [String: Bool] = [:]
     private var codexDirectories: [String: String] = [:]
+    private var codexModels: [String: String] = [:]
+    private var codexTokens: [String: Int64] = [:]
     private var codexTurns: [String: String] = [:]
     private struct Question {
         var unanswered: Set<Int>
@@ -383,19 +389,28 @@ final class AgentReader {
             // 先粗筛，避免每行都解析大段 JSON。
             guard line.count < 200_000 else { continue }
             let text = String(decoding: line, as: UTF8.self)
-            guard text.contains("\"session_meta\"") || text.contains("\"task_started\"") || text.contains("\"task_complete\"")
+            guard text.contains("\"session_meta\"") || text.contains("\"turn_context\"") || text.contains("\"token_count\"")
+                    || text.contains("\"task_started\"") || text.contains("\"task_complete\"")
                     || text.contains("\"turn_aborted\"") || text.contains("\"user_message\"")
                     || text.contains("\"function_call\"") || text.contains("\"function_call_output\"")
                     || (text.contains("\"message\"") && text.contains("\"user\"")),
                   let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
             let payload = o["payload"] as? [String: Any] ?? [:]
             let at = (o["timestamp"] as? String).flatMap { ISO8601DateFormatter.fractional.date(from: $0) } ?? Date()
-            var s = sessions[key] ?? AgentSession(tool: "codex", id: key, cwd: codexDirectories[path] ?? "", title: "", state: .done, message: "", changedAt: at)
+            var s = sessions[key] ?? AgentSession(tool: "codex", id: key, cwd: codexDirectories[path] ?? "", title: "", state: .done, message: "", changedAt: at, model: codexModels[path] ?? "", tokens: codexTokens[path] ?? 0)
             let old = sessions[key]?.state ?? (codexTurns[key] != nil ? .working : s.state)
             var newQuestion = false
             switch (o["type"] as? String, payload["type"] as? String) {
             case ("session_meta", _):
                 s.cwd = payload["cwd"] as? String ?? s.cwd
+            case ("turn_context", _):
+                if let m = payload["model"] as? String, !m.isEmpty { s.model = m; codexModels[path] = m }
+            case ("event_msg", "token_count"):
+                if let info = payload["info"] as? [String: Any],
+                   let tot = info["total_token_usage"] as? [String: Any] {
+                    let t = Int64(tot["total_tokens"] as? Int ?? ((tot["input_tokens"] as? Int ?? 0) + (tot["output_tokens"] as? Int ?? 0)))
+                    if t > s.tokens { s.tokens = t; codexTokens[path] = t }
+                }
             case ("event_msg", "user_message"):
                 if let m = payload["message"] as? String {
                     s.title = String(m.split(whereSeparator: \.isNewline).first.map(String.init)?.prefix(60) ?? "")

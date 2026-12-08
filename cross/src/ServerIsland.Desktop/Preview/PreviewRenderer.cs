@@ -185,9 +185,11 @@ public static class PreviewRenderer
             Entries =
             [
                 new HistoryEntry { Id = "8811920", Name = "relax_Li3PS4_pbe", State = "COMPLETED", Elapsed = 4_210, EndedAt = DateTime.Now.AddMinutes(-35), ExitCode = "0:0", Dir = "/home/demo/projects/Li3PS4/relax" },
-                new HistoryEntry { Id = "8811877", Name = "aimd_LGPS_600K", State = "TIMEOUT", Elapsed = 172_800, EndedAt = DateTime.Now.AddHours(-3), ExitCode = "0:15" },
+                new HistoryEntry { Id = "8811877", Name = "aimd_LGPS_600K", State = "TIMEOUT", Elapsed = 172_800, EndedAt = DateTime.Now.AddHours(-3), ExitCode = "0:15",
+                                   ErrorTail = "slurmstepd: error: *** JOB 8811877 ON cn014 CANCELLED AT 2026-12-08T04:12:00 DUE TO TIME LIMIT ***" },
                 new HistoryEntry { Id = "8811702", Name = "eos_scan", State = "COMPLETED", Elapsed = 1_800, EndedAt = DateTime.Now.AddHours(-6), Note = L("数组 38✓ 2✗", "array 38✓ 2✗") },
-                new HistoryEntry { Id = "8811650", Name = "phonon_Si_333", State = "FAILED", Elapsed = 210, EndedAt = DateTime.Now.AddHours(-9), ExitCode = "1:0" },
+                new HistoryEntry { Id = "8811650", Name = "phonon_Si_333", State = "FAILED", Elapsed = 210, EndedAt = DateTime.Now.AddHours(-9), ExitCode = "1:0",
+                                   ErrorTail = "slurmstepd: error: Detected 1 oom_kill event in StepId=8811650.batch.\nMemory cgroup out of memory: Killed process 41208 (vasp_std)" },
                 new HistoryEntry { Id = "8810412", Name = "nep_train_LiF", State = HistoryEntry.EndedUnknown, Elapsed = 86_400, EndedAt = DateTime.Now.AddDays(-3),
                                    Note = L("ServerIsland 未运行时结束", "ended while ServerIsland wasn't running"), Dir = "/home/demo/nep/LiF" },
             ],
@@ -230,10 +232,25 @@ public static class PreviewRenderer
         st.PageState = new PickerState { Started = true, Procs = boxSnap.Jobs.Select(j => j.Clone()).ToList() };
         Save(IslandScene(IslandMode.Expanded, st), "page-picker");
 
-        // 全部任务（跨服务器）、只看关注的运行中任务、没有匹配
+        // 全部任务（跨服务器）、历史记录、只看关注的运行中任务、没有匹配
+        foreach (var e in new[]
+        {
+            new HistoryEntry { Id = "8811920", Name = "relax_Li3PS4_pbe", State = "COMPLETED", Elapsed = 4_210, EndedAt = DateTime.Now.AddMinutes(-35), ExitCode = "0:0", Dir = "/home/demo/projects/Li3PS4/relax" },
+            new HistoryEntry { Id = "8811877", Name = "aimd_LGPS_600K", State = "TIMEOUT", Elapsed = 172_800, EndedAt = DateTime.Now.AddHours(-3), ExitCode = "0:15",
+                               ErrorTail = "slurmstepd: error: *** JOB 8811877 ON cn014 CANCELLED AT 2026-12-08T04:12:00 DUE TO TIME LIMIT ***" },
+            new HistoryEntry { Id = "8811650", Name = "phonon_Si_333", State = "FAILED", Elapsed = 210, EndedAt = DateTime.Now.AddHours(-9), ExitCode = "1:0", Dir = "/home/demo/projects/Si/phonon_333",
+                               ErrorTail = "slurmstepd: error: Detected 1 oom_kill event in StepId=8811650.batch.\nMemory cgroup out of memory: Killed process 41208 (vasp_std)" },
+        })
+            engine.History.Record(hpc.Id, e);
+        engine.History.Record(box.Id, new HistoryEntry { Id = "31009", Name = "nep_train_LLZO", State = "COMPLETED", Elapsed = 18_400, EndedAt = DateTime.Now.AddMinutes(-15), Dir = "/home/demo/projects/Li3PS4/nep-train" });
+
         st = new IslandState { Hovering = true };
         st.OpenAllJobs();
         Save(IslandScene(IslandMode.Expanded, st), "page-all-jobs");
+        st = new IslandState { Hovering = true };
+        st.OpenAllJobs();
+        st.PageState = new AllJobsState { ShowHistory = true };
+        Save(IslandScene(IslandMode.Expanded, st), "page-all-jobs-history");
         st = new IslandState { Hovering = true };
         st.OpenAllJobs();
         st.Jobs = new JobsFilter(Status: JobsStatus.Running, StarredOnly: true);
@@ -260,6 +277,9 @@ public static class PreviewRenderer
         st.ToggleAgentMode();
         Save(IslandScene(IslandMode.Expanded, st), "page-agents");
         Save(IslandScene(IslandMode.Collapsed, st, 760, 120), "agents-collapsed");
+        st = new IslandState { Hovering = true, AgentSessionsTab = true };
+        st.ToggleAgentMode();
+        Save(IslandScene(IslandMode.Expanded, st), "page-agents-sessions");
 
         // 官网用：桌面上的小章鱼 + 它旁边展开的面板（Windows / Linux 版）
         {

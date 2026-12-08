@@ -162,6 +162,8 @@ struct HostConfig: Codable, Identifiable, Equatable {
     var showGPU = true
     var watchJobs = true
     var readProgressFiles = true
+    /// 读取远端 AI Agent（Antigravity / Claude Code / Codex / OpenCode）的只读会话日志，采集用量和近期会话。
+    var readRemoteAgents = false
     /// 直连服务器：只显示命令行匹配该正则的进程。
     var processFilter = #"python|torchrun|accelerate|deepspeed|julia|matlab|Rscript|java|node|\./"#
     /// 直连服务器：命令行匹配该正则的进程一律忽略（系统服务、桌面、编辑器后台等）。
@@ -235,6 +237,7 @@ struct HostConfig: Codable, Identifiable, Equatable {
         showGPU = try c.decodeIfPresent(Bool.self, forKey: .showGPU) ?? true
         watchJobs = try c.decodeIfPresent(Bool.self, forKey: .watchJobs) ?? true
         readProgressFiles = try c.decodeIfPresent(Bool.self, forKey: .readProgressFiles) ?? true
+        readRemoteAgents = try c.decodeIfPresent(Bool.self, forKey: .readRemoteAgents) ?? false
         processFilter = try c.decodeIfPresent(String.self, forKey: .processFilter) ?? processFilter
         processExclude = try c.decodeIfPresent(String.self, forKey: .processExclude) ?? processExclude
         reuseConnection = try c.decodeIfPresent(Bool.self, forKey: .reuseConnection) ?? true
@@ -318,6 +321,8 @@ struct AppSettings: Codable, Equatable {
     var alertFinished = true
     var alertFailed = true
     var alertUnknown = true
+    /// 关注（⭐）或手动监听的运行中计算任务长时间无新输出时提醒一次。
+    var alertStalled = false
     /// 勿扰时段：这段时间里不响铃、不在刘海弹窗，系统通知照发但不出声（默认关）。时间是一天里的分钟数，起点晚于终点表示跨午夜。
     var quietHours = false
     var quietStart = 23 * 60
@@ -377,6 +382,7 @@ struct AppSettings: Codable, Equatable {
         deadlines = try c.decodeIfPresent([Deadline].self, forKey: .deadlines) ?? []
         weatherCity = try c.decodeIfPresent(String.self, forKey: .weatherCity) ?? ""
         alertUnknown = try c.decodeIfPresent(Bool.self, forKey: .alertUnknown) ?? true
+        alertStalled = try c.decodeIfPresent(Bool.self, forKey: .alertStalled) ?? false
         quietHours = try c.decodeIfPresent(Bool.self, forKey: .quietHours) ?? false
         quietStart = try c.decodeIfPresent(Int.self, forKey: .quietStart) ?? 23 * 60
         quietEnd = try c.decodeIfPresent(Int.self, forKey: .quietEnd) ?? 8 * 60

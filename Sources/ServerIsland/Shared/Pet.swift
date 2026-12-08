@@ -255,7 +255,8 @@ extension MonitorEngine {
     /// 根据当前 Agent 会话状态决定 Agent 模式下 Tako 的心情。
     var agentPetMood: PetMood {
         if demo { return .working }
-        guard let list = displayLink?.agents.list, !list.isEmpty else { return .idle }
+        let list = allAgentSessions
+        guard !list.isEmpty else { return .idle }
         if list.contains(where: { $0.state == .attention }) { return .worried }
         if list.contains(where: { $0.state == .working }) { return .working }
         if list.contains(where: { $0.state == .error }) { return .sad }

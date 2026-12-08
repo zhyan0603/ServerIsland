@@ -75,6 +75,20 @@ public sealed class HistoryStore
         }
     }
 
+    public void UpdateErrorTail(Guid host, string id, string tail)
+    {
+        var trimmed = tail.Trim();
+        if (trimmed.Length == 0) return;
+        lock (_lock)
+        {
+            if (!_entries.TryGetValue(host, out var list)) return;
+            var entry = list.FirstOrDefault(e => e.Id == id);
+            if (entry == null) return;
+            entry.ErrorTail = trimmed;
+            Save();
+        }
+    }
+
     public List<HistoryEntry> Entries(Guid host)
     {
         var cutoff = DateTime.Now - Retention;
@@ -130,6 +144,7 @@ public sealed class HistoryStore
         {
             e.Dir ??= byId.GetValueOrDefault(e.Id)?.Dir;
             e.Note ??= byId.GetValueOrDefault(e.Id)?.Note;
+            e.ErrorTail ??= byId.GetValueOrDefault(e.Id)?.ErrorTail;
         }
         return server.Concat(local.Where(e => !ids.Contains(e.Id))).OrderByDescending(e => e.EndedAt).ToList();
     }

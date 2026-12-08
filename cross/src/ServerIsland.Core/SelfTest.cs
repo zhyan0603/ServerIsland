@@ -417,6 +417,7 @@ public static class SelfTest
                 ("cancel-slurm.sh", RemoteScript.CancelScript(slurm, sj, null, false)!),
                 ("cancel-process.sh", RemoteScript.CancelScript(direct, pj, 9250, true)!),
                 ("history.sh", RemoteScript.HistoryScript(slurm)),
+                ("failure-log-slurm.sh", RemoteScript.FailureLogScript(slurm, "12345", "/scratch/u/run") ?? ""),
                 ("top.sh", RemoteScript.TopProcessesScript(direct)),
                 ("sacct.sh", RemoteScript.SacctScript(slurm, ["1", "2_3"])),
                 ("final-state.sh", AppDetectors.FinalStateScript("123", "/home/u/it's dir")),
@@ -432,6 +433,7 @@ public static class SelfTest
                 ("poll-pbs.sh", RemoteScript.Build(pbs)),
                 ("poll-direct-filtered.sh", RemoteScript.Build(filtered)),
                 ("detail-pbs.sh", RemoteScript.DetailScript(pbs, pbsJob)),
+                ("failure-log-pbs.sh", RemoteScript.FailureLogScript(pbs, "123_5", "/scratch/u/run") ?? ""),
                 ("cancel-pbs.sh", RemoteScript.CancelScript(pbs, pbsJob, null, false)!),
                 ("sacct-pbs.sh", RemoteScript.SacctScript(pbs, ["1001", "1003_2"])),
                 ("curve-neb.sh", AppCurves.Script(new AppCurves.Source("/home/u/neb run", AppCurves.CurveKind.Neb), 0, "")),
@@ -442,6 +444,8 @@ public static class SelfTest
                 ("poll-cluster-custom-billing.sh", RemoteScript.Build(custom, alloc: new(["4821337", "8812300_16", "x;y"], ["2"]))),
                 ("poll-pbs-billing.sh", RemoteScript.Build(pbs, alloc: RemoteScript.AllocRequest.Empty)),
                 ("pbs-queues.sh", RemoteScript.PbsQueuesScript(pbs)),
+                ("poll-cluster-agents.sh", RemoteScript.Build(new HostConfig { Alias = "c", Kind = HostKind.Slurm, ReadRemoteAgents = true })),
+                ("poll-cluster-agents-cached.sh", RemoteScript.Build(new HostConfig { Alias = "c", Kind = HostKind.Slurm, ReadRemoteAgents = true }, agentSignatures: new Dictionary<string, string> { ["/home/demo/.claude/projects/p1/s1.jsonl"] = "123:456" })),
             ];
         }
         finally { ProgressRule.Active = saved; }

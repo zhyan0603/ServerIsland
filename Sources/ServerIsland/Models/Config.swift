@@ -478,6 +478,8 @@ struct AppSettings: Codable, Equatable {
 /// 手机推送的设置。默认只推送关注（⭐）的任务：平时人在电脑前看刘海就够了，要离开时给重要的任务点个星。
 struct PhonePushSettings: Codable, Equatable {
     var enabled = false
+    /// 微信龙虾 Bot（并行推送渠道）。凭据只存系统钥匙串，不在这里。
+    var wechatEnabled = false
     var scope: PushScope = .starred
     var started = false
     var finished = true
@@ -502,6 +504,7 @@ struct PhonePushSettings: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = PhonePushSettings()
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
+        wechatEnabled = try c.decodeIfPresent(Bool.self, forKey: .wechatEnabled) ?? d.wechatEnabled
         scope = try c.decodeIfPresent(PushScope.self, forKey: .scope) ?? d.scope
         started = try c.decodeIfPresent(Bool.self, forKey: .started) ?? d.started
         finished = try c.decodeIfPresent(Bool.self, forKey: .finished) ?? d.finished
@@ -517,7 +520,7 @@ struct PhonePushSettings: Codable, Equatable {
     }
 
     /// 需要读取 Agent 会话（副屏没连着时也要读）。
-    var wantsAgents: Bool { enabled && agents && (agentAttention || agentDone) }
+    var wantsAgents: Bool { (enabled || wechatEnabled) && agents && (agentAttention || agentDone) }
 }
 
 enum PushScope: String, Codable, CaseIterable, Identifiable {

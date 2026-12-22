@@ -56,6 +56,8 @@ struct PhonePushSettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            WeChatBotSection(store: store, bot: push.weChatBot)
+
             Section {
                 Picker(selection: s.scope) {
                     ForEach(PushScope.allCases) { Text($0.label).tag($0) }

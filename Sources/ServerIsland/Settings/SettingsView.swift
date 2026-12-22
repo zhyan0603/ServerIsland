@@ -104,7 +104,7 @@ struct SettingsView: View {
                                symbol: "creditcard.fill", tint: .orange)
                         .tag(SettingsPage.billing)
                     SidebarRow(title: L("手机推送", "Phone Push"),
-                               subtitle: store.settings.phonePush.enabled && engine.phonePush.hasKey
+                               subtitle: engine.phonePush.isAnyActive
                                    ? L("已开启 · ", "On · ") + store.settings.phonePush.scope.shortLabel
                                    : L("任务结束推送到微信", "Job alerts to WeChat / WeCom"),
                                symbol: "iphone.radiowaves.left.and.right", tint: .green)

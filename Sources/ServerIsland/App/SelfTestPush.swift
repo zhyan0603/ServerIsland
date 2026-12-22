@@ -84,5 +84,6 @@ enum SelfTestPush {
         check(cut.utf8.count <= PhonePush.maxBytes && cut.hasSuffix("…"), "推送：超长消息按字节截断")
         check(PhonePush.duration(42 * 60) == "42 分" && PhonePush.duration(26 * 3600) == "26 小时" && PhonePush.duration(50 * 3600) == "2 天 2 小时" && PhonePush.duration(3600) == "1 小时",
               "推送：时长格式")
+        SelfTestWeChatBot.run(check)
     }
 }

@@ -22,7 +22,7 @@
 
 ```bash
 ./scripts/site_shots.sh                 # 重新生成中英文截图（演示数据）
-python3 -m http.server 8765 --directory site   # 本地预览（或用 .claude/launch.json 里的 "site"）。它不支持 Range 请求，视频没下载完时点章节跳不过去；GitHub Pages 支持，线上正常
+python3 -m http.server 8765 --directory site   # 本地预览。它不支持 Range 请求，视频没下载完时点章节跳不过去；GitHub Pages 支持，线上正常
 # 视频改动后：node promo/render.mjs，再压网页版
 ffmpeg -i promo/out/ServerIsland-v0.1.mp4 -vf scale=1280:-2 -c:v libx264 -preset slow -crf 27 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart site/assets/promo.mp4
 # 使用教程改动后：node promo/tutorial/render.mjs，再压网页版和封面（封面取标题卡那一帧）；章节时间变了要同步改 manual.html 里按钮的 data-t-zh / data-t-en

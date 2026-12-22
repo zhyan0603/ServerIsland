@@ -1,4 +1,7 @@
 .build/
+/.claude/
+.local/
+/Library/Logs/
 build/
 .DS_Store
 *.xcodeproj

@@ -46,6 +46,7 @@ public static class ConfigTransfer
             outS.SshBackend = current.SshBackend;
             outS.PetX = current.PetX;
             outS.PetY = current.PetY;
+            outS.LastAgentMode = current.LastAgentMode;
             outS.NotifiedUpdateVersion = current.NotifiedUpdateVersion;
         }
         else

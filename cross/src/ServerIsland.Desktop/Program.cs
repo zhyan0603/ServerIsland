@@ -201,7 +201,7 @@ static class Diagnose
         };
         var ssh = SshCommon.Create(backend);
         var host = real.Settings.Hosts.FirstOrDefault(h => h.Alias == alias || h.DisplayName == alias)?.Clone() ?? new HostConfig(alias);
-        var app = new AppProgress { Kind = mode == "gnep" ? AppKind.Gnep : mode == "vasp" ? AppKind.Vasp : AppKind.Nep, Dir = dir };
+        var app = new AppProgress { Kind = mode == "gnep" ? AppKind.Gnep : mode == "wpt" ? AppKind.Wpt : mode == "vasp" ? AppKind.Vasp : mode == "hyff" ? AppKind.Hyff : AppKind.Nep, Dir = dir };
         if (mode == "vasp") app.Vasp = VaspMode.Relax;
         Console.WriteLine($"SSH：{ssh.Name}");
         if (mode == "auto")

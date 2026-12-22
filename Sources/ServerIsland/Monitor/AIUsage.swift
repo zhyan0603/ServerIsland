@@ -70,6 +70,22 @@ enum AIUsage {
         """
     }
 
+    // 面板、副屏和后台摘要共享短时快照。独立锁只在后台使用，显式刷新绕过缓存。
+    private static let readLock = NSLock()
+    private static var recent: (at: Date, detail: Bool, value: [String: Any]?)?
+    static func sharedSnapshot(dashboard: Bool, force: Bool = false) -> [String: Any]? {
+        readLock.lock()
+        defer { readLock.unlock() }
+        let now = Date()
+        if !force, let hit = recent, hit.detail || !dashboard,
+           Calendar.current.isDate(hit.at, inSameDayAs: now), (0..<30).contains(now.timeIntervalSince(hit.at)) {
+            return hit.value
+        }
+        let value = snapshot(now: now, dashboard: dashboard)
+        recent = (now, dashboard, value)
+        return value
+    }
+
     /// 读一次，返回 `ai` 快照（CC Switch SQLite 优先，未经过代理的工具自动回退读本机只读会话日志）。
     static func snapshot(now: Date = Date(), dashboard: Bool = false) -> [String: Any]? {
         snapshot(databasePath: databasePath, localHome: NSHomeDirectory(), now: now, dashboard: dashboard)
@@ -127,6 +143,17 @@ enum AIUsage {
         return prices
     }
 
+    private static func pricingFingerprint(_ db: OpaquePointer) -> String {
+        guard !rows(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_pricing'").isEmpty else { return "" }
+        let cols = Set(rows(db, "PRAGMA table_info(model_pricing)").compactMap { $0.count > 1 ? $0[1].lowercased() : nil })
+        let inCol = ["input_cost_per_million", "input_price_per_million", "input_price", "input_cost"].first(where: { cols.contains($0) })
+        let outCol = ["output_cost_per_million", "output_price_per_million", "output_price", "output_cost"].first(where: { cols.contains($0) })
+        if let inCol, let outCol {
+            return (rows(db, "SELECT COUNT(*), COALESCE(ROUND(SUM(CAST(\(inCol) AS REAL) + CAST(\(outCol) AS REAL)), 4), 0) FROM model_pricing").first ?? []).joined(separator: ":")
+        }
+        return (rows(db, "SELECT COUNT(*) FROM model_pricing").first ?? []).joined(separator: ":")
+    }
+
     private static func ccSwitchFingerprint(databasePath dbPath: String) -> String? {
         var db: OpaquePointer?
         guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
@@ -135,7 +162,8 @@ enum AIUsage {
         }
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 1000)
-        return (rows(db, "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM proxy_request_logs").first ?? []).joined(separator: "|")
+        let logFp = (rows(db, "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM proxy_request_logs").first ?? []).joined(separator: "|")
+        return logFp + "|" + pricingFingerprint(db)
     }
 
     nonisolated static func canonicalTool(_ raw: String) -> String {
@@ -144,6 +172,165 @@ enum AIUsage {
         case "agy": return "antigravity"
         case let s: return s
         }
+    }
+
+    nonisolated static func canonicalModelName(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, s.lowercased() != "unknown" else { return "" }
+        if let slash = s.lastIndex(of: "/"), slash < s.index(before: s.endIndex) {
+            let tail = String(s[s.index(after: slash)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { s = tail }
+        }
+        return s
+    }
+
+    struct DayUsage {
+        var json: [String: Any] {
+            var row: [String: Any] = ["day": day, "app": tool, "model": model, "tokens": tokens, "calls": calls]
+            if let cost { row["cost"] = cost }
+            return row
+        }
+        var day: Int
+        var tool: String
+        var model: String
+        var tokens: Int64
+        var calls: Int
+        var cost: Double?
+    }
+
+    private struct ModelStats {
+        var calls = 0
+        var err = 0
+        var tokens: Int64 = 0
+        var cost = 0.0
+        var covered: Int64 = 0
+        var costKnown = false
+        var inTok: Int64 = 0
+        var outTok: Int64 = 0
+        var crTok: Int64 = 0
+        var cwTok: Int64 = 0
+        var ttftSum = 0.0
+        var ttftCount = 0
+        var tpsOutSum = 0.0
+        var tpsDurSum = 0.0
+        var tpsWeighted = 0.0
+        var tpsWeight = 0
+        var costMismatch = false
+        var days: [Int64]? = nil
+        var hours: [Int64]? = nil
+
+        mutating func addSerialized(_ entry: [String: Any]) {
+            let ecCalls = entry["calls"] as? Int ?? 0
+            calls += ecCalls
+            err += entry["err"] as? Int ?? 0
+            tokens += entry["tokens"] as? Int64 ?? 0
+            if let ec = entry["cost"] as? Double {
+                cost += ec
+                covered += (entry["covered"] as? Int64) ?? (entry["tokens"] as? Int64 ?? 0)
+                costKnown = true
+            }
+            if let m = entry["mix"] as? [Int64], m.count == 4 {
+                inTok += m[0]; outTok += m[1]; crTok += m[2]; cwTok += m[3]
+            }
+            let wt = max(1, ecCalls)
+            if let tt = entry["ttft"] as? Int, tt > 0 {
+                ttftSum += Double(tt * wt)
+                ttftCount += wt
+            }
+            if let sp = entry["tps"] as? Int, sp > 0 {
+                tpsWeighted += Double(sp * wt)
+                tpsWeight += wt
+            }
+            if let ds = entry["days"] as? [Int64], ds.count == 7 {
+                var acc = days ?? Array(repeating: Int64(0), count: 7)
+                for i in 0..<7 { acc[i] += ds[i] }
+                days = acc
+            }
+            if let hs = entry["hours"] as? [Int64], hs.count == 24 {
+                var acc = hours ?? Array(repeating: Int64(0), count: 24)
+                for i in 0..<24 { acc[i] += hs[i] }
+                hours = acc
+            }
+        }
+
+        mutating func addBucket(_ b: RemoteAgentBucket, total: Int64, matchedCost: Double?,
+                                dayIdx: Int, todayHour: Int?) {
+            calls += b.calls
+            tokens += total
+            inTok += b.inputTokens; outTok += b.outputTokens; crTok += b.cacheReadTokens; cwTok += b.cacheWriteTokens
+            if let c = matchedCost {
+                cost += c
+                covered += total
+                if !costMismatch { costKnown = true }
+            } else {
+                costMismatch = true
+                costKnown = false
+            }
+            var d = days ?? Array(repeating: Int64(0), count: 7)
+            d[dayIdx] += total
+            days = d
+            if let hr = todayHour {
+                var h = hours ?? Array(repeating: Int64(0), count: 24)
+                h[hr] += total
+                hours = h
+            }
+        }
+
+        mutating func addProxyCols(_ cols: [String], offset: Int) -> (Double, Double) {
+            calls += Int(Double(cols[offset]) ?? 0)
+            err += Int(Double(cols[offset + 1]) ?? 0)
+            tokens += Int64(Double(cols[offset + 2]) ?? 0)
+            inTok += Int64(Double(cols[offset + 3]) ?? 0)
+            outTok += Int64(Double(cols[offset + 4]) ?? 0)
+            crTok += Int64(Double(cols[offset + 5]) ?? 0)
+            cwTok += Int64(Double(cols[offset + 6]) ?? 0)
+            ttftSum += Double(cols[offset + 7]) ?? 0
+            ttftCount += Int(Double(cols[offset + 8]) ?? 0)
+            let sout = Double(cols[offset + 9]) ?? 0
+            let sdur = Double(cols[offset + 10]) ?? 0
+            tpsOutSum += sout
+            tpsDurSum += sdur
+            cost += Double(cols[offset + 11]) ?? 0
+            costKnown = true
+            return (sout, sdur)
+        }
+    }
+
+    private nonisolated static func accumulateModels(_ dst: inout [String: ModelStats], _ entries: [[String: Any]]) {
+        for entry in entries {
+            let name = canonicalModelName(entry["model"] as? String ?? "")
+            var cur = dst[name] ?? ModelStats()
+            cur.addSerialized(entry)
+            dst[name] = cur
+        }
+    }
+
+    private nonisolated static func serializeModels(_ dict: [String: ModelStats],
+                                                    daysMap: [String: [Int64]] = [:],
+                                                    hoursMap: [String: [Int64]] = [:]) -> [[String: Any]] {
+        dict.sorted { $0.value.tokens == $1.value.tokens ? $0.key < $1.key : $0.value.tokens > $1.value.tokens }
+            .map { key, s in
+                var row: [String: Any] = ["model": key, "calls": s.calls, "tokens": s.tokens]
+                if s.covered > 0 { row["covered"] = s.covered }
+                if s.costKnown { row["cost"] = (s.cost * 1000).rounded() / 1000 }
+                if s.err > 0 { row["err"] = s.err }
+                let hasMix = s.inTok > 0 || s.outTok > 0 || s.crTok > 0 || s.cwTok > 0
+                if hasMix {
+                    row["mix"] = [s.inTok, s.outTok, s.crTok, s.cwTok] as [Int64]
+                    let cacheable = s.inTok + s.crTok + s.cwTok
+                    if cacheable > 0 {
+                        row["cache"] = Int((Double(s.crTok) * 1000 / Double(cacheable)).rounded())
+                    }
+                }
+                let ttft = s.ttftCount > 0 ? Int((s.ttftSum / Double(s.ttftCount)).rounded()) : 0
+                if ttft > 0 { row["ttft"] = ttft }
+                let tps = s.tpsDurSum > 0 ? Int((s.tpsOutSum * 1000 / s.tpsDurSum).rounded())
+                    : (s.tpsWeight > 0 ? Int((s.tpsWeighted / Double(s.tpsWeight)).rounded()) : 0)
+                if tps > 0 { row["tps"] = tps }
+                if let d = s.days ?? daysMap[key] { row["days"] = d }
+                if let h = s.hours ?? hoursMap[key] { row["hours"] = h }
+                return row
+            }
     }
 
     private static func ccSwitchSnapshot(databasePath dbPath: String, now: Date, dashboard: Bool,
@@ -162,6 +349,7 @@ enum AIUsage {
         let visibilityKey = visibility.keys.sorted().map { "\($0)=\(visibility[$0] == true)" }.joined(separator: ",")
         let isDefaultDB = dbPath == databasePath
         let fingerprint = (rows(db, "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM proxy_request_logs").first ?? []).joined(separator: "|")
+            + "|" + pricingFingerprint(db)
             + "|" + String(Int(cal.startOfDay(for: now).timeIntervalSince1970)) + "|" + visibilityKey
         if isDefaultDB {
             cacheLock.lock()
@@ -215,6 +403,67 @@ enum AIUsage {
             }
         }
 
+        let rawModelSQL = "CASE WHEN LOWER(TRIM(l.model)) = 'unknown' THEN '' ELSE COALESCE(TRIM(l.model), '') END"
+        var daily: [DayUsage] = []
+        var modelDays: [String: [Int64]] = [:]
+        var toolModelDays: [String: [String: [Int64]]] = [:]
+        var modelHours: [String: [Int64]] = [:]
+        var toolModelHours: [String: [String: [Int64]]] = [:]
+        if dashboard {
+            let mdSQL = "SELECT \(canonicalAppSQL), \(rawModelSQL), date(l.created_at, 'unixepoch', 'localtime'), SUM(\(realTotal)), COUNT(*), SUM(CAST(l.total_cost_usd AS REAL)) FROM proxy_request_logs l WHERE l.created_at >= \(weekStart) AND l.created_at <= \(end) AND \(filter) GROUP BY 1, 2, 3"
+            for r in rows(db, mdSQL) where r.count >= 4 {
+                guard let idx = dayIndexMap[r[2]] else { continue }
+                let m = canonicalModelName(r[1])
+                let val = Int64(Double(r[3]) ?? 0)
+                if r.count >= 6 {
+                    daily.append(DayUsage(day: idx, tool: r[0], model: m, tokens: val, calls: Int(r[4]) ?? 0, cost: Double(r[5])))
+                }
+                modelDays[m, default: Array(repeating: 0, count: 7)][idx] += val
+                toolModelDays[r[0], default: [:]][m, default: Array(repeating: 0, count: 7)][idx] += val
+            }
+            let mhSQL = "SELECT \(canonicalAppSQL), \(rawModelSQL), (l.created_at - \(todayStart)) / 3600, SUM(\(realTotal)) FROM proxy_request_logs l WHERE l.created_at >= \(todayStart) AND l.created_at <= \(end) AND \(filter) GROUP BY 1, 2, 3"
+            for r in rows(db, mhSQL) where r.count >= 4 {
+                guard let h = Int(r[2]), h >= 0, h < 24 else { continue }
+                let m = canonicalModelName(r[1])
+                let val = Int64(Double(r[3]) ?? 0)
+                modelHours[m, default: Array(repeating: 0, count: 24)][h] += val
+                toolModelHours[r[0], default: [:]][m, default: Array(repeating: 0, count: 24)][h] += val
+            }
+        }
+
+        func modelBreakdown(_ start: Int) -> (models: [[String: Any]], tps: Int) {
+            let ms = rows(db, """
+                SELECT \(rawModelSQL),
+                  COUNT(*),
+                  COALESCE(SUM(CASE WHEN l.status_code >= 400 THEN 1 ELSE 0 END), 0),
+                  COALESCE(SUM(\(realTotal)), 0),
+                  COALESCE(SUM(\(freshInput)), 0),
+                  COALESCE(SUM(l.output_tokens), 0),
+                  COALESCE(SUM(l.cache_read_tokens), 0),
+                  COALESCE(SUM(l.cache_creation_tokens), 0),
+                  COALESCE(SUM(CASE WHEN l.first_token_ms > 0 THEN l.first_token_ms ELSE 0 END), 0),
+                  COALESCE(SUM(CASE WHEN l.first_token_ms > 0 THEN 1 ELSE 0 END), 0),
+                  COALESCE(SUM(CASE WHEN \(streamed) THEN l.output_tokens ELSE 0 END), 0),
+                  COALESCE(SUM(CASE WHEN \(streamed) THEN l.latency_ms - l.first_token_ms ELSE 0 END), 0),
+                  COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0)
+                FROM proxy_request_logs l WHERE l.created_at >= \(start) AND l.created_at <= \(end) AND \(filter)
+                GROUP BY 1 ORDER BY 4 DESC, 1
+                """)
+            var stats: [String: ModelStats] = [:]
+            var totalOut = 0.0
+            var totalDur = 0.0
+            for r in ms where r.count >= 13 {
+                let name = canonicalModelName(r[0])
+                var cur = stats[name] ?? ModelStats()
+                let (sout, sdur) = cur.addProxyCols(r, offset: 1)
+                stats[name] = cur
+                totalOut += sout
+                totalDur += sdur
+            }
+            let mapped = serializeModels(stats, daysMap: modelDays, hoursMap: modelHours)
+            return (mapped, totalDur > 0 ? Int((totalOut * 1000 / totalDur).rounded()) : 0)
+        }
+
         var hours = Array(repeating: 0.0, count: 24)
         for r in rows(db, "SELECT (l.created_at - \(todayStart)) / 3600, SUM(\(realTotal)) FROM proxy_request_logs l WHERE l.created_at >= \(todayStart) AND l.created_at <= \(end) AND \(filter) GROUP BY 1") {
             if let h = Int(r[0]), h >= 0, h < 24 { hours[h] = Double(r[1]) ?? 0 }
@@ -231,17 +480,32 @@ enum AIUsage {
         let sessions = rows(db, "SELECT COUNT(DISTINCT CASE WHEN l.session_id <> '' THEN l.session_id END) FROM proxy_request_logs l WHERE l.created_at >= \(monthStart) AND l.created_at <= \(end) AND \(filter)").first.flatMap { Int($0[0]) } ?? 0
 
         func clip(_ s: String) -> String { s.count > 40 ? String(s.prefix(39)) + "…" : s }
-        let cacheable = month[4] + month[6] + month[7]
-        let todayCacheable = today[4] + today[6] + today[7]
+        func periodDict(_ vals: [Double], costPrecision: Double, breakData: (models: [[String: Any]], tps: Int)?,
+                        extra: [String: Any] = [:]) -> [String: Any] {
+            let cacheable = vals[4] + vals[6] + vals[7]
+            var d: [String: Any] = [
+                "calls": Int(vals[0]), "ok": Int(vals[1]), "err": Int(vals[2]), "tokens": Int64(vals[3]),
+                "cost": (vals[8] * costPrecision).rounded() / costPrecision, "ttft": Int(vals[9]),
+                "cache": cacheable > 0 ? Int((vals[6] * 1000 / cacheable).rounded()) : 0,
+            ]
+            for (k, v) in extra { d[k] = v }
+            if let b = breakData {
+                d["tps"] = b.tps
+                d["mix"] = [vals[4], vals[5], vals[6], vals[7]].map { Int64($0) }
+                d["models"] = b.models
+            }
+            return d
+        }
+        let todayBreak = dashboard ? modelBreakdown(todayStart) : nil
+        let weekBreak = dashboard ? modelBreakdown(weekStart) : nil
+        let monthBreak = dashboard ? modelBreakdown(monthStart) : nil
         var msg: [String: Any] = [
-            "t": "ai", "src": "cc-switch", "hasCost": true,
-            "today": ["calls": Int(today[0]), "ok": Int(today[1]), "err": Int(today[2]), "tokens": Int64(today[3]),
-                      "cost": (today[8] * 1000).rounded() / 1000, "ttft": Int(today[9]),
-                      "cache": todayCacheable > 0 ? Int((today[6] * 1000 / todayCacheable).rounded()) : 0],
-            "week": ["tokens": Int64(week[3]), "cost": (week[8] * 100).rounded() / 100],
-            "month": ["calls": Int(month[0]), "tokens": Int64(month[3]), "in": Int64(month[4]), "out": Int64(month[5]),
-                      "cr": Int64(month[6]), "cw": Int64(month[7]), "cost": (month[8] * 100).rounded() / 100, "sessions": sessions,
-                      "cache": cacheable > 0 ? Int((month[6] * 1000 / cacheable).rounded()) : 0],
+            "t": "ai", "daily": daily.map(\.json), "src": "cc-switch", "hasCost": true,
+            "today": periodDict(today, costPrecision: 1000, breakData: nil),
+            "week": periodDict(week, costPrecision: 100, breakData: weekBreak),
+            "month": periodDict(month, costPrecision: 100, breakData: monthBreak, extra: [
+                "in": Int64(month[4]), "out": Int64(month[5]), "cr": Int64(month[6]), "cw": Int64(month[7]), "sessions": sessions,
+            ]),
             "hours": hours.map { Int64($0) }, "days": days.map { Int64($0) }, "apps": apps,
         ]
         if let l = latest {
@@ -250,33 +514,21 @@ enum AIUsage {
                              "failed": !l[3].isEmpty || status < 200 || status >= 400, "ago": max(0, end - (Int(l[4]) ?? end))]
         }
         if let t = top { msg["top"] = ["model": clip(t[0]), "calls": Int(t[1]) ?? 0] }
-        let toolList = tools(db, todayStart: todayStart, weekStart: weekStart, dayIndexMap: dayIndexMap,
-                             end: end, filter: filter, visibility: visibility, dashboard: dashboard)
+        let toolList = tools(db, todayStart: todayStart, weekStart: weekStart, monthStart: monthStart, dayIndexMap: dayIndexMap,
+                             end: end, filter: filter, visibility: visibility, dashboard: dashboard,
+                             modelDays: toolModelDays, modelHours: toolModelHours)
         msg["tools"] = toolList
         let proxiedTools = Set(toolList.compactMap { row -> String? in
             let w = (row["week"] as? [String: Any])?["tokens"] as? Int64 ?? 0
             guard w > 0, let a = row["app"] as? String else { return nil }
             return canonicalTool(a)
         })
-        if dashboard {
+        if let b = todayBreak {
             // 模型表和速度统计只给 AgentIsland 用，副屏消息保持原格式。
-            let models = rows(db, """
-                SELECT CASE WHEN LOWER(TRIM(l.model)) = 'unknown' THEN '' ELSE COALESCE(TRIM(l.model), '') END, COUNT(*), COALESCE(SUM(\(realTotal)), 0),
-                  COALESCE(SUM(CASE WHEN \(streamed) THEN l.output_tokens END), 0),
-                  COALESCE(SUM(CASE WHEN \(streamed) THEN l.latency_ms - l.first_token_ms END), 0),
-                  COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0)
-                FROM proxy_request_logs l WHERE l.created_at >= \(todayStart) AND l.created_at <= \(end) AND \(filter)
-                GROUP BY 1 ORDER BY 3 DESC, 1
-                """)
-            let output = models.reduce(0.0) { $0 + (Double($1[3]) ?? 0) }
-            let duration = models.reduce(0.0) { $0 + (Double($1[4]) ?? 0) }
             msg["dashboard"] = [
                 "mix": [today[4], today[5], today[6], today[7]].map { Int64($0) },
-                "models": models.map {
-                    ["model": $0[0], "calls": Int($0[1]) ?? 0, "tokens": Int64(Double($0[2]) ?? 0),
-                     "cost": ((Double($0[5]) ?? 0) * 1000).rounded() / 1000] as [String: Any]
-                },
-                "tps": duration > 0 ? Int((output * 1000 / duration).rounded()) : 0,
+                "models": b.models,
+                "tps": b.tps,
             ] as [String: Any]
         }
         let prices = loadModelPrices(db)
@@ -298,8 +550,47 @@ enum AIUsage {
     /// 从 CC Switch 的 `model_pricing` 表或 `proxy_request_logs` 历史记录提取各模型单价（USD / token）。
     static func loadModelPrices(_ db: OpaquePointer) -> [String: ModelPrice] {
         var prices: [String: ModelPrice] = [:]
+        var approxModels: Set<String> = []
 
-        // 1) 从 proxy_request_logs 提取（优先使用分项成本列，无分项列时按标准缓存权重比估算基准单价）。
+        func deriveFromTotal(cost: Double, inT: Double, outT: Double, crT: Double, cwT: Double) -> ModelPrice? {
+            let units = inT + 5.0 * outT + 0.1 * crT + 1.25 * cwT
+            guard cost > 0, units > 0 else { return nil }
+            let base = cost / units
+            return ModelPrice(inputPerToken: base, outputPerToken: base * 5.0,
+                              cacheReadPerToken: base * 0.1, cacheWritePerToken: base * 1.25)
+        }
+
+        // 0) 历史汇总表（usage_daily_rollups）：早于 proxy_request_logs 保留期的模型也能保留参考单价（优先级最低）。
+        if !rows(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_daily_rollups'").isEmpty {
+            let rCols = Set(rows(db, "PRAGMA table_info(usage_daily_rollups)").compactMap { $0.count > 1 ? $0[1].lowercased() : nil })
+            if ["model", "total_cost_usd", "input_tokens", "output_tokens"].allSatisfy({ rCols.contains($0) }) {
+                let crCol = rCols.contains("cache_read_tokens") ? "cache_read_tokens" : "0"
+                let cwCol = rCols.contains("cache_creation_tokens") ? "cache_creation_tokens" : "0"
+                let inExpr = (rCols.contains("app_type") && rCols.contains("input_token_semantics") && rCols.contains("cache_read_tokens") && rCols.contains("cache_creation_tokens"))
+                    ? freshInput : "input_tokens"
+                let sql = """
+                    SELECT LOWER(TRIM(model)),
+                      COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0),
+                      COALESCE(SUM(\(inExpr)), 0),
+                      COALESCE(SUM(output_tokens), 0),
+                      COALESCE(SUM(\(crCol)), 0),
+                      COALESCE(SUM(\(cwCol)), 0)
+                    FROM usage_daily_rollups
+                    WHERE CAST(total_cost_usd AS REAL) > 0
+                      AND TRIM(COALESCE(model, '')) <> '' AND LOWER(TRIM(model)) <> 'unknown'
+                    GROUP BY 1
+                    """
+                for r in rows(db, sql) where r.count >= 6 {
+                    if let p = deriveFromTotal(cost: Double(r[1]) ?? 0, inT: Double(r[2]) ?? 0,
+                                               outT: Double(r[3]) ?? 0, crT: Double(r[4]) ?? 0, cwT: Double(r[5]) ?? 0) {
+                        prices[r[0]] = p
+                        approxModels.insert(r[0])
+                    }
+                }
+            }
+        }
+
+        // 1) 从 proxy_request_logs 提取（优先使用分项成本列；单个模型只有 total_cost_usd、分项全为 0 时回退按总价推算）。
         let logCols = Set(rows(db, "PRAGMA table_info(proxy_request_logs)").compactMap { $0.count > 1 ? $0[1].lowercased() : nil })
         let hasSplitCosts = ["input_cost_usd", "output_cost_usd"].allSatisfy { logCols.contains($0) }
         if hasSplitCosts {
@@ -317,27 +608,34 @@ enum AIUsage {
                   COALESCE(SUM(CASE WHEN \(cwCostCol) > 0 AND l.cache_creation_tokens > 0 THEN l.cache_creation_tokens ELSE 0 END), 0),
                   COALESCE(SUM(l.cache_read_tokens), 0),
                   COALESCE(SUM(l.cache_creation_tokens), 0),
-                  COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0)
+                  COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0),
+                  COALESCE(SUM(\(freshInput)), 0),
+                  COALESCE(SUM(l.output_tokens), 0)
                 FROM proxy_request_logs l
                 WHERE l.status_code >= 200 AND l.status_code < 300
                   AND CAST(l.total_cost_usd AS REAL) > 0
                   AND TRIM(COALESCE(l.model, '')) <> '' AND LOWER(TRIM(l.model)) <> 'unknown'
                 GROUP BY 1
                 """
-            for r in rows(db, sql) where r.count >= 12 {
+            for r in rows(db, sql) where r.count >= 14 {
                 let name = r[0]
                 let inC = Double(r[1]) ?? 0, inT = Double(r[2]) ?? 0
                 let outC = Double(r[3]) ?? 0, outT = Double(r[4]) ?? 0
                 let crC = Double(r[5]) ?? 0, crT = Double(r[6]) ?? 0
                 let cwC = Double(r[7]) ?? 0, cwT = Double(r[8]) ?? 0
-                let anyCR = (Double(r[9]) ?? 0) > 0
-                let anyCW = (Double(r[10]) ?? 0) > 0
+                let allCR = Double(r[9]) ?? 0, allCW = Double(r[10]) ?? 0
+                let totalCost = Double(r[11]) ?? 0
+                let allIn = Double(r[12]) ?? 0, allOut = Double(r[13]) ?? 0
                 let inR = inT > 0 ? inC / inT : 0
                 let outR = outT > 0 ? outC / outT : (inR > 0 ? inR * 5.0 : 0)
-                let crR = crT > 0 ? crC / crT : (anyCR ? 0 : (inR > 0 ? inR * 0.1 : 0))
-                let cwR = cwT > 0 ? cwC / cwT : (anyCW ? 0 : (inR > 0 ? inR * 1.25 : 0))
+                let crR = crT > 0 ? crC / crT : (allCR > 0 ? 0 : (inR > 0 ? inR * 0.1 : 0))
+                let cwR = cwT > 0 ? cwC / cwT : (allCW > 0 ? 0 : (inR > 0 ? inR * 1.25 : 0))
                 if inR > 0 || outR > 0 || crR > 0 || cwR > 0 {
                     prices[name] = ModelPrice(inputPerToken: inR, outputPerToken: outR, cacheReadPerToken: crR, cacheWritePerToken: cwR)
+                    approxModels.remove(name)
+                } else if let p = deriveFromTotal(cost: totalCost, inT: allIn, outT: allOut, crT: allCR, cwT: allCW) {
+                    prices[name] = p
+                    approxModels.insert(name)
                 }
             }
         } else if logCols.contains("total_cost_usd") {
@@ -355,17 +653,16 @@ enum AIUsage {
                 GROUP BY 1
                 """
             for r in rows(db, sql) where r.count >= 6 {
-                let cost = Double(r[1]) ?? 0
-                let inT = Double(r[2]) ?? 0, outT = Double(r[3]) ?? 0, crT = Double(r[4]) ?? 0, cwT = Double(r[5]) ?? 0
-                let units = inT + 5.0 * outT + 0.1 * crT + 1.25 * cwT
-                guard cost > 0, units > 0 else { continue }
-                let base = cost / units
-                prices[r[0]] = ModelPrice(inputPerToken: base, outputPerToken: base * 5.0,
-                                          cacheReadPerToken: base * 0.1, cacheWritePerToken: base * 1.25)
+                if let p = deriveFromTotal(cost: Double(r[1]) ?? 0, inT: Double(r[2]) ?? 0,
+                                           outT: Double(r[3]) ?? 0, crT: Double(r[4]) ?? 0, cwT: Double(r[5]) ?? 0) {
+                    prices[r[0]] = p
+                    approxModels.insert(r[0])
+                }
             }
         }
 
         // 2) 若数据库存在 model_pricing 表，用其中的显式配置单价覆盖/补齐。
+        var explicitPrices: [String: ModelPrice] = [:]
         let hasPricingTable = !(rows(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_pricing'").isEmpty)
         if hasPricingTable {
             let pCols = Set(rows(db, "PRAGMA table_info(model_pricing)").compactMap { $0.count > 1 ? $0[1].lowercased() : nil })
@@ -374,59 +671,40 @@ enum AIUsage {
                let outCol = ["output_cost_per_million", "output_price_per_million", "output_price", "output_cost"].first(where: { pCols.contains($0) }) {
                 let crCol = ["cache_read_cost_per_million", "cache_read_price_per_million", "cache_read_price", "cache_read_cost"].first(where: { pCols.contains($0) })
                 let cwCol = ["cache_creation_cost_per_million", "cache_write_cost_per_million", "cache_creation_price", "cache_write_price"].first(where: { pCols.contains($0) })
+                let hasDisplayName = pCols.contains("display_name")
                 let scale = inCol.contains("per_token") ? 1.0 : 1_000_000.0
                 let crExpr = crCol.map { "COALESCE(CAST(\($0) AS REAL), 0)" } ?? "0"
                 let cwExpr = cwCol.map { "COALESCE(CAST(\($0) AS REAL), 0)" } ?? "0"
-                for r in rows(db, "SELECT LOWER(TRIM(\(idCol))), COALESCE(CAST(\(inCol) AS REAL), 0), COALESCE(CAST(\(outCol) AS REAL), 0), \(crExpr), \(cwExpr) FROM model_pricing WHERE TRIM(COALESCE(\(idCol), '')) <> ''") where r.count >= 5 {
+                let dnExpr = hasDisplayName ? "COALESCE(LOWER(TRIM(display_name)), '')" : "''"
+                var displayAliases: [(String, ModelPrice)] = []
+                for r in rows(db, "SELECT LOWER(TRIM(\(idCol))), COALESCE(CAST(\(inCol) AS REAL), 0), COALESCE(CAST(\(outCol) AS REAL), 0), \(crExpr), \(cwExpr), \(dnExpr) FROM model_pricing WHERE TRIM(COALESCE(\(idCol), '')) <> ''") where r.count >= 6 {
                     let inR = (Double(r[1]) ?? 0) / scale
                     let outR = (Double(r[2]) ?? 0) / scale
                     let crR = (Double(r[3]) ?? 0) / scale
                     let cwR = (Double(r[4]) ?? 0) / scale
                     if inR > 0 || outR > 0 {
-                        prices[r[0]] = ModelPrice(inputPerToken: inR, outputPerToken: outR, cacheReadPerToken: crR, cacheWritePerToken: cwR)
+                        let p = ModelPrice(inputPerToken: inR, outputPerToken: outR, cacheReadPerToken: crR, cacheWritePerToken: cwR)
+                        prices[r[0]] = p
+                        explicitPrices[r[0]] = p
+                        approxModels.remove(r[0])
+                        if !r[5].isEmpty { displayAliases.append((r[5], p)) }
                     }
+                }
+                for (dn, p) in displayAliases {
+                    if explicitPrices[dn] == nil { explicitPrices[dn] = p }
+                    if prices[dn] == nil { prices[dn] = p }
+                }
+            }
+        }
+        // 对于只有总价估算的日志模型（如 opencode 的 step-5），若在 model_pricing 里有对应显式单价（如 step-5-preview），优先采用显式单价。
+        if !explicitPrices.isEmpty {
+            for name in approxModels {
+                if let exact = matchModelPrice(name, prices: explicitPrices) {
+                    prices[name] = exact
                 }
             }
         }
         return prices
-    }
-
-    nonisolated static func matchModelPrice(_ rawModel: String, prices: [String: ModelPrice]) -> ModelPrice? {
-        guard !prices.isEmpty else { return nil }
-        let raw = rawModel.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !raw.isEmpty, raw != "unknown" else { return nil }
-        func cleanVariants(_ s: String) -> [String] {
-            var list: [String] = [s]
-            let noProvider = s.split(separator: "/", maxSplits: 1).last.map(String.init) ?? s
-            if noProvider != s { list.append(noProvider) }
-            for base in list {
-                let noTag = base.replacingOccurrences(of: #"\[[^\]]+\]$"#, with: "", options: .regularExpression)
-                if noTag != base { list.append(noTag) }
-                let noDate = noTag.replacingOccurrences(of: #"[-@]\d{8}$"#, with: "", options: .regularExpression)
-                if noDate != noTag { list.append(noDate) }
-                let dotsNormalized = noDate.replacingOccurrences(of: ".", with: "-")
-                if dotsNormalized != noDate { list.append(dotsNormalized) }
-            }
-            return list
-        }
-        let candidates = cleanVariants(raw)
-        for c in candidates {
-            if let hit = prices[c] { return hit }
-        }
-        // 用去掉日期/版本号差异后的唯一前缀匹配键查一次（不模糊乱猜）。
-        var strippedPrices: [String: ModelPrice] = [:]
-        var ambiguous: Set<String> = []
-        for (k, v) in prices {
-            let short = k.split(separator: "/", maxSplits: 1).last.map(String.init) ?? k
-            let noDate = short.replacingOccurrences(of: #"[-@]\d{8}$"#, with: "", options: .regularExpression)
-                .replacingOccurrences(of: ".", with: "-")
-            if strippedPrices[noDate] != nil { ambiguous.insert(noDate) }
-            else { strippedPrices[noDate] = v }
-        }
-        for c in candidates where !ambiguous.contains(c) {
-            if let hit = strippedPrices[c] { return hit }
-        }
-        return nil
     }
 
     private static func visibleApps(databasePath dbPath: String) -> [String: Bool] {
@@ -441,19 +719,20 @@ enum AIUsage {
     }
 
     /// 先显示有用量的工具，再列出 CC Switch 中已开启但近 7 天没有记录的工具。
-    private static func tools(_ db: OpaquePointer, todayStart: Int, weekStart: Int, dayIndexMap: [String: Int],
-                              end: Int, filter: String, visibility: [String: Bool], dashboard: Bool) -> [[String: Any]] {
+    private static func tools(_ db: OpaquePointer, todayStart: Int, weekStart: Int, monthStart: Int, dayIndexMap: [String: Int],
+                              end: Int, filter: String, visibility: [String: Bool], dashboard: Bool,
+                              modelDays: [String: [String: [Int64]]], modelHours: [String: [String: [Int64]]]) -> [[String: Any]] {
         let canonicalVis = visibility.reduce(into: [String: Bool]()) { acc, kv in
             let k = canonicalTool(kv.key)
             acc[k] = (acc[k] ?? true) && kv.value
         }
         let tool = canonicalAppSQL
-        // 最后四列：平均首字时间（毫秒），有首字时间的输出 token 和生成用时，以及输出 token 总数（用于构成 mix）。
+        // 最后五列：平均首字时间（毫秒），有首字时间的输出 token 和生成用时，输出 token 总数（用于构成 mix），失败调用数。
         let sums = "COUNT(*), COALESCE(SUM(\(realTotal)), 0), COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0), "
             + "COALESCE(SUM(\(freshInput)), 0), COALESCE(SUM(l.cache_read_tokens), 0), COALESCE(SUM(l.cache_creation_tokens), 0), "
             + "COALESCE(AVG(CASE WHEN l.first_token_ms > 0 THEN l.first_token_ms END), 0), "
             + "COALESCE(SUM(CASE WHEN \(streamed) THEN l.output_tokens END), 0), COALESCE(SUM(CASE WHEN \(streamed) THEN l.latency_ms - l.first_token_ms END), 0), "
-            + "COALESCE(SUM(l.output_tokens), 0)"
+            + "COALESCE(SUM(l.output_tokens), 0), COALESCE(SUM(CASE WHEN l.status_code >= 400 THEN 1 ELSE 0 END), 0)"
         func byTool(_ start: Int) -> [String: [Double]] {
             var out: [String: [Double]] = [:]
             for r in rows(db, "SELECT \(tool), \(sums) FROM proxy_request_logs l WHERE l.created_at >= \(start) AND l.created_at <= \(end) AND \(filter) GROUP BY 1") {
@@ -461,45 +740,91 @@ enum AIUsage {
             }
             return out
         }
-        let today = byTool(todayStart), week = byTool(weekStart)
+        func toolModels(_ start: Int) -> [String: [[String: Any]]] {
+            var perToolStats: [String: [String: ModelStats]] = [:]
+            let rawModelSQL = "CASE WHEN LOWER(TRIM(l.model)) = 'unknown' THEN '' ELSE COALESCE(TRIM(l.model), '') END"
+            let sql = """
+                SELECT \(tool), \(rawModelSQL),
+                  COUNT(*),
+                  COALESCE(SUM(CASE WHEN l.status_code >= 400 THEN 1 ELSE 0 END), 0),
+                  COALESCE(SUM(\(realTotal)), 0),
+                  COALESCE(SUM(\(freshInput)), 0),
+                  COALESCE(SUM(l.output_tokens), 0),
+                  COALESCE(SUM(l.cache_read_tokens), 0),
+                  COALESCE(SUM(l.cache_creation_tokens), 0),
+                  COALESCE(SUM(CASE WHEN l.first_token_ms > 0 THEN l.first_token_ms ELSE 0 END), 0),
+                  COALESCE(SUM(CASE WHEN l.first_token_ms > 0 THEN 1 ELSE 0 END), 0),
+                  COALESCE(SUM(CASE WHEN \(streamed) THEN l.output_tokens ELSE 0 END), 0),
+                  COALESCE(SUM(CASE WHEN \(streamed) THEN l.latency_ms - l.first_token_ms ELSE 0 END), 0),
+                  COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0)
+                FROM proxy_request_logs l WHERE l.created_at >= \(start) AND l.created_at <= \(end) AND \(filter)
+                GROUP BY 1, 2 ORDER BY 5 DESC, 2
+                """
+            for r in rows(db, sql) where r.count >= 14 {
+                let name = canonicalModelName(r[1])
+                var cur = perToolStats[r[0], default: [:]][name] ?? ModelStats()
+                _ = cur.addProxyCols(r, offset: 2)
+                perToolStats[r[0], default: [:]][name] = cur
+            }
+            var out: [String: [[String: Any]]] = [:]
+            for (appName, mDict) in perToolStats {
+                out[appName] = serializeModels(mDict, daysMap: modelDays[appName] ?? [:], hoursMap: modelHours[appName] ?? [:])
+            }
+            return out
+        }
+        let today = byTool(todayStart), week = byTool(weekStart), month = dashboard ? byTool(monthStart) : [:]
         var days: [String: [Int64]] = [:]
         for r in rows(db, "SELECT \(tool), date(l.created_at, 'unixepoch', 'localtime'), SUM(\(realTotal)) FROM proxy_request_logs l WHERE l.created_at >= \(weekStart) AND l.created_at <= \(end) AND \(filter) GROUP BY 1, 2") {
             if let d = dayIndexMap[r[1]] { days[r[0], default: Array(repeating: 0, count: 7)][d] += Int64(Double(r[2]) ?? 0) }
         }
-        let active = week.filter { canonicalVis[$0.key] != false }.sorted {
-            $0.value[1] == $1.value[1] ? $0.key < $1.key : $0.value[1] > $1.value[1]
+        var toolHours: [String: [Int64]] = [:]
+        if dashboard {
+            for r in rows(db, "SELECT \(tool), (l.created_at - \(todayStart)) / 3600, SUM(\(realTotal)) FROM proxy_request_logs l WHERE l.created_at >= \(todayStart) AND l.created_at <= \(end) AND \(filter) GROUP BY 1, 2") {
+                if let h = Int(r[1]), h >= 0, h < 24 {
+                    toolHours[r[0], default: Array(repeating: 0, count: 24)][h] += Int64(Double(r[2]) ?? 0)
+                }
+            }
         }
-        let used: [[String: Any]] = active.map { name, w in
-            let t = today[name] ?? Array(repeating: 0, count: 10)
-            let cacheable = t[3] + t[4] + t[5]
-            var todayDict: [String: Any] = [
-                "calls": Int(t[0]), "tokens": Int64(t[1]), "cost": (t[2] * 100).rounded() / 100,
-                "cache": cacheable > 0 ? Int((t[4] * 1000 / cacheable).rounded()) : -1,
-                "ttft": Int(t[6]), "tps": t[8] > 0 ? Int((t[7] * 1000 / t[8]).rounded()) : 0,
+        let todayModMap = dashboard ? toolModels(todayStart) : [:]
+        let weekModMap = dashboard ? toolModels(weekStart) : [:]
+        let monthModMap = dashboard ? toolModels(monthStart) : [:]
+        let activeKeys = dashboard ? Array(Set(week.keys).union(month.keys)) : Array(week.keys)
+        let active = activeKeys.filter { canonicalVis[$0] != false }.sorted { a, b in
+            let wa = week[a]?[1] ?? 0, wb = week[b]?[1] ?? 0
+            if wa != wb { return wa > wb }
+            let ma = month[a]?[1] ?? 0, mb = month[b]?[1] ?? 0
+            return ma == mb ? a < b : ma > mb
+        }
+        let zero = Array(repeating: 0.0, count: 11)
+        func periodRow(_ v: [Double], models: [[String: Any]]? = nil) -> [String: Any] {
+            let cacheable = v[3] + v[4] + v[5]
+            var d: [String: Any] = [
+                "calls": Int(v[0]), "err": Int(v[10]), "tokens": Int64(v[1]), "cost": (v[2] * 100).rounded() / 100,
+                "cache": cacheable > 0 ? Int((v[4] * 1000 / cacheable).rounded()) : -1,
+                "ttft": Int(v[6]), "tps": v[8] > 0 ? Int((v[7] * 1000 / v[8]).rounded()) : 0,
             ]
             if dashboard {
-                todayDict["mix"] = [Int64(t[3]), Int64(t[9]), Int64(t[4]), Int64(t[5])]
+                d["mix"] = [Int64(v[3]), Int64(v[9]), Int64(v[4]), Int64(v[5])]
+                if let models { d["models"] = models }
             }
+            return d
+        }
+        let used: [[String: Any]] = active.map { name in
+            let t = today[name] ?? zero, w = week[name] ?? zero, m = month[name] ?? zero
             var o: [String: Any] = [
                 "app": name, "hasCost": true,
-                "today": todayDict,
-                "week": ["tokens": Int64(w[1]), "cost": (w[2] * 100).rounded() / 100],
+                "today": periodRow(t),
+                "week": periodRow(w, models: dashboard ? (weekModMap[name] ?? []) : nil),
                 "days": days[name] ?? Array(repeating: 0, count: 7),
             ]
             let q = name.replacingOccurrences(of: "'", with: "''")
             if dashboard {
-                let toolModels = rows(db, """
-                    SELECT CASE WHEN LOWER(TRIM(l.model)) = 'unknown' THEN '' ELSE COALESCE(TRIM(l.model), '') END, COUNT(*), COALESCE(SUM(\(realTotal)), 0), COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0)
-                    FROM proxy_request_logs l WHERE \(tool) = '\(q)' AND l.created_at >= \(todayStart) AND l.created_at <= \(end) AND \(filter)
-                    GROUP BY 1 ORDER BY 3 DESC, 1
-                    """)
-                o["models"] = toolModels.map {
-                    ["model": $0[0], "calls": Int($0[1]) ?? 0, "tokens": Int64(Double($0[2]) ?? 0),
-                     "cost": ((Double($0[3]) ?? 0) * 1000).rounded() / 1000] as [String: Any]
-                }
+                o["month"] = periodRow(m, models: monthModMap[name] ?? [])
+                o["hours"] = toolHours[name] ?? Array(repeating: Int64(0), count: 24)
+                o["models"] = todayModMap[name] ?? []
             }
-            if let m = rows(db, "SELECT l.model, COUNT(*) FROM proxy_request_logs l WHERE \(tool) = '\(q)' AND l.created_at >= \(weekStart) AND l.created_at <= \(end) AND l.model <> '' AND \(filter) GROUP BY l.model ORDER BY 2 DESC, 1 LIMIT 1").first {
-                o["model"] = m[0].count > 30 ? String(m[0].prefix(29)) + "…" : m[0]
+            if let topMod = rows(db, "SELECT l.model, COUNT(*) FROM proxy_request_logs l WHERE \(tool) = '\(q)' AND l.created_at >= \(weekStart) AND l.created_at <= \(end) AND l.model <> '' AND \(filter) GROUP BY l.model ORDER BY 2 DESC, 1 LIMIT 1").first {
+                o["model"] = topMod[0].count > 30 ? String(topMod[0].prefix(29)) + "…" : topMod[0]
             }
             // Claude 的 5 小时窗口（估算）：最近 10 小时的调用按时间排好，套用窗口规则。
             if name == "claude" {
@@ -511,7 +836,7 @@ enum AIUsage {
             }
             return o
         }
-        let idle = canonicalVis.keys.sorted().filter { canonicalVis[$0] == true && week[$0] == nil }
+        let idle = canonicalVis.keys.sorted().filter { canonicalVis[$0] == true && !activeKeys.contains($0) }
         return used + idle.map { ["app": $0] }
     }
 
@@ -562,6 +887,7 @@ enum AIUsage {
         utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
 
         var days = Array(repeating: Int64(0), count: 7)
+        var hours = Array(repeating: Int64(0), count: 24)
         var weekTokens: Int64 = 0
         var weekCost = 0.0
         var weekCalls = 0
@@ -578,12 +904,19 @@ enum AIUsage {
         var todayOut: Int64 = 0
         var todayCR: Int64 = 0
         var todayCW: Int64 = 0
-        var modelStats: [String: (calls: Int, tokens: Int64, cost: Double, costKnown: Bool)] = [:]
+        var modelStats: [String: ModelStats] = [:]
+        var weekModelStats: [String: ModelStats] = [:]
 
         struct ToolAgg {
             var days = Array(repeating: Int64(0), count: 7)
+            var hours = Array(repeating: Int64(0), count: 24)
             var weekTokens: Int64 = 0
+            var weekCalls = 0
             var weekCost = 0.0
+            var weekIn: Int64 = 0
+            var weekOut: Int64 = 0
+            var weekCR: Int64 = 0
+            var weekCW: Int64 = 0
             var hasCost = false
             var todayCalls = 0
             var todayCost = 0.0
@@ -591,9 +924,12 @@ enum AIUsage {
             var todayOut: Int64 = 0
             var todayCR: Int64 = 0
             var todayCW: Int64 = 0
-            var models: [String: (calls: Int, tokens: Int64, cost: Double, costKnown: Bool)] = [:]
+            var models: [String: ModelStats] = [:]
+            var weekModels: [String: ModelStats] = [:]
         }
+        var daily: [DayUsage] = []
         var perTool: [String: ToolAgg] = [:]
+        var matches: [String: ModelPrice?] = [:]
 
         for b in buckets {
             guard let date = parseUTCHour(b.hourUTC, calendar: utcCal),
@@ -601,8 +937,17 @@ enum AIUsage {
                   dayIdx >= 0, dayIdx < 7 else { continue }
             let total = b.inputTokens + b.outputTokens + b.cacheReadTokens + b.cacheWriteTokens
             let tool = b.tool.isEmpty ? "antigravity" : canonicalTool(b.tool)
-            let matched = matchModelPrice(b.model, prices: prices)
-            let bCost = matched?.cost(for: b) ?? 0
+            let matched = matches[b.model] ?? matchModelPrice(b.model, prices: prices)
+            matches.updateValue(matched, forKey: b.model)
+            let matchedCost: Double? = matched.map { $0.cost(for: b) }
+            let bCost = matchedCost ?? 0
+            let modelName = canonicalModelName(b.model)
+            let todayHr: Int? = {
+                guard dayIdx == 6 else { return nil }
+                let h = calendar.component(.hour, from: date)
+                return (0..<24).contains(h) ? h : nil
+            }()
+            daily.append(DayUsage(day: dayIdx, tool: tool, model: modelName, tokens: total, calls: b.calls, cost: matchedCost))
             days[dayIdx] += total
             weekTokens += total
             weekCalls += b.calls
@@ -611,9 +956,19 @@ enum AIUsage {
             weekCR += b.cacheReadTokens
             weekCW += b.cacheWriteTokens
 
+            weekModelStats[modelName, default: ModelStats()].addBucket(b, total: total, matchedCost: matchedCost, dayIdx: dayIdx, todayHour: todayHr)
+
             var ta = perTool[tool] ?? ToolAgg()
             ta.days[dayIdx] += total
             ta.weekTokens += total
+            ta.weekCalls += b.calls
+            ta.weekIn += b.inputTokens
+            ta.weekOut += b.outputTokens
+            ta.weekCR += b.cacheReadTokens
+            ta.weekCW += b.cacheWriteTokens
+
+            ta.weekModels[modelName, default: ModelStats()].addBucket(b, total: total, matchedCost: matchedCost, dayIdx: dayIdx, todayHour: todayHr)
+
             if matched != nil {
                 weekCost += bCost
                 anyWeekCost = true
@@ -622,6 +977,10 @@ enum AIUsage {
             }
 
             if dayIdx == 6 {
+                if let hr = todayHr {
+                    hours[hr] += total
+                    ta.hours[hr] += total
+                }
                 todayCalls += b.calls
                 todayIn += b.inputTokens
                 todayOut += b.outputTokens
@@ -634,19 +993,16 @@ enum AIUsage {
                 } else if total > 0 {
                     anyTodayMissing = true
                 }
-                let name = b.model.lowercased() == "unknown" ? "" : b.model
-                let cur = modelStats[name]
-                let known = (cur?.costKnown ?? (matched != nil)) && matched != nil
-                modelStats[name] = ((cur?.calls ?? 0) + b.calls, (cur?.tokens ?? 0) + total, (cur?.cost ?? 0) + bCost, known)
+
+                modelStats[modelName, default: ModelStats()].addBucket(b, total: total, matchedCost: matchedCost, dayIdx: dayIdx, todayHour: todayHr)
 
                 ta.todayCalls += b.calls
                 ta.todayIn += b.inputTokens
                 ta.todayOut += b.outputTokens
                 ta.todayCR += b.cacheReadTokens
                 ta.todayCW += b.cacheWriteTokens
-                let tcur = ta.models[name]
-                let tknown = (tcur?.costKnown ?? (matched != nil)) && matched != nil
-                ta.models[name] = ((tcur?.calls ?? 0) + b.calls, (tcur?.tokens ?? 0) + total, (tcur?.cost ?? 0) + bCost, tknown)
+
+                ta.models[modelName, default: ModelStats()].addBucket(b, total: total, matchedCost: matchedCost, dayIdx: dayIdx, todayHour: todayHr)
             }
             perTool[tool] = ta
         }
@@ -654,15 +1010,14 @@ enum AIUsage {
         let todayTotal = todayIn + todayOut + todayCR + todayCW
         let cacheable = todayIn + todayCR + todayCW
         let cachePermille = cacheable > 0 ? Int((Double(todayCR) * 1000 / Double(cacheable)).rounded()) : 0
-        func makeModels(_ dict: [String: (calls: Int, tokens: Int64, cost: Double, costKnown: Bool)]) -> [[String: Any]] {
-            dict.sorted { $0.value.tokens == $1.value.tokens ? $0.key < $1.key : $0.value.tokens > $1.value.tokens }
-                .map {
-                    var row: [String: Any] = ["model": $0.key, "calls": $0.value.calls, "tokens": $0.value.tokens]
-                    if $0.value.costKnown { row["cost"] = ($0.value.cost * 1000).rounded() / 1000 }
-                    return row
-                }
+        let weekCacheable = weekIn + weekCR + weekCW
+        let weekCachePermille = weekCacheable > 0 ? Int((Double(weekCR) * 1000 / Double(weekCacheable)).rounded()) : 0
+        let zeroHours = Array(repeating: Int64(0), count: 24)
+        func withEmptyHours(_ d: [String: ModelStats]) -> [String: ModelStats] {
+            d.mapValues { var x = $0; if x.hours == nil { x.hours = zeroHours }; return x }
         }
-        let models = makeModels(modelStats)
+        let models = serializeModels(withEmptyHours(modelStats))
+        let weekModels = serializeModels(withEmptyHours(weekModelStats))
         let mix: [Int64] = [todayIn, todayOut, todayCR, todayCW]
         let overallHasCost = anyTodayCost || anyWeekCost || hasCost
         let isPartial = anyTodayCost && anyTodayMissing
@@ -674,29 +1029,39 @@ enum AIUsage {
                 let tTotal = ta.todayIn + ta.todayOut + ta.todayCR + ta.todayCW
                 let tCacheable = ta.todayIn + ta.todayCR + ta.todayCW
                 let tCache = tCacheable > 0 ? Int((Double(ta.todayCR) * 1000 / Double(tCacheable)).rounded()) : -1
+                let wCacheable = ta.weekIn + ta.weekCR + ta.weekCW
+                let wCache = wCacheable > 0 ? Int((Double(ta.weekCR) * 1000 / Double(wCacheable)).rounded()) : -1
                 return [
                     "app": tool, "hasCost": ta.hasCost || hasCost,
                     "today": [
-                        "calls": ta.todayCalls, "tokens": tTotal, "cost": (ta.todayCost * 1000).rounded() / 1000,
+                        "calls": ta.todayCalls, "err": 0, "tokens": tTotal, "cost": (ta.todayCost * 1000).rounded() / 1000,
                         "cache": tCache, "ttft": 0, "tps": 0,
                         "mix": [ta.todayIn, ta.todayOut, ta.todayCR, ta.todayCW],
                     ] as [String: Any],
-                    "week": ["tokens": ta.weekTokens, "cost": (ta.weekCost * 100).rounded() / 100] as [String: Any],
+                    "week": [
+                        "calls": ta.weekCalls, "err": 0, "tokens": ta.weekTokens, "cost": (ta.weekCost * 100).rounded() / 100,
+                        "cache": wCache, "ttft": 0, "tps": 0,
+                        "mix": [ta.weekIn, ta.weekOut, ta.weekCR, ta.weekCW],
+                        "models": serializeModels(withEmptyHours(ta.weekModels)),
+                    ] as [String: Any],
+                    "hours": ta.hours,
                     "days": ta.days,
-                    "models": makeModels(ta.models),
+                    "models": serializeModels(withEmptyHours(ta.models)),
                 ] as [String: Any]
             }
 
         return [
-            "t": "ai", "src": "remote", "hasCost": overallHasCost, "partialCost": isPartial,
+            "t": "ai", "daily": daily.map(\.json), "src": "remote", "hasCost": overallHasCost, "partialCost": isPartial,
             "today": [
-                "calls": todayCalls, "tokens": todayTotal, "cost": (todayCost * 1000).rounded() / 1000,
-                "cache": cachePermille,
+                "calls": todayCalls, "err": 0, "tokens": todayTotal, "cost": (todayCost * 1000).rounded() / 1000,
+                "cache": cachePermille, "ttft": 0,
             ] as [String: Any],
             "week": [
                 "tokens": weekTokens, "cost": (weekCost * 100).rounded() / 100,
-                "calls": weekCalls, "mix": [weekIn, weekOut, weekCR, weekCW],
+                "calls": weekCalls, "err": 0, "cache": weekCachePermille, "ttft": 0, "tps": 0,
+                "mix": [weekIn, weekOut, weekCR, weekCW], "models": weekModels,
             ] as [String: Any],
+            "hours": hours,
             "days": days,
             "dashboard": [
                 "mix": mix,
@@ -714,15 +1079,28 @@ enum AIUsage {
         if all.count == 1 { return all[0] }
 
         var todayCalls = 0
+        var todayErr = 0
         var todayTokens: Int64 = 0
         var todayCost = 0.0
+        var ttftWeighted = 0.0
+        var ttftWeight = 0
+        var weekCalls = 0
+        var weekErr = 0
         var weekTokens: Int64 = 0
         var weekCost = 0.0
+        var weekTTFTWeighted = 0.0
+        var weekTTFTWeight = 0
+        var weekTPSWeighted = 0.0
+        var weekTPSWeight = 0
+        var weekMix: [Int64] = [0, 0, 0, 0]
         var mix: [Int64] = [0, 0, 0, 0]
         var days: [Int64] = Array(repeating: 0, count: 7)
+        var hours: [Int64] = Array(repeating: 0, count: 24)
+        var hasHours = false
         var tpsWeighted = 0.0
         var tpsWeight = 0
-        var models: [String: (calls: Int, tokens: Int64, cost: Double, costKnown: Bool)] = [:]
+        var models: [String: ModelStats] = [:]
+        var weekModels: [String: ModelStats] = [:]
         var toolRows: [String: [String: Any]] = [:]
         var anyCost = false
         var anyCostless = false
@@ -740,33 +1118,51 @@ enum AIUsage {
             if srcPartial || (!srcCostKnown && (srcTodayTok > 0 || srcWeekTok > 0 || srcCalls > 0)) { anyCostless = true }
 
             todayCalls += srcCalls
+            todayErr += t["err"] as? Int ?? 0
             todayTokens += srcTodayTok
             todayCost += t["cost"] as? Double ?? 0
+            if let ttft = t["ttft"] as? Int, ttft > 0 {
+                let wt = max(1, srcCalls)
+                ttftWeighted += Double(ttft * wt)
+                ttftWeight += wt
+            }
+
+            let srcWCalls = w["calls"] as? Int ?? 0
+            weekCalls += srcWCalls
+            weekErr += w["err"] as? Int ?? 0
             weekTokens += srcWeekTok
             weekCost += w["cost"] as? Double ?? 0
+            if let wt = w["ttft"] as? Int, wt > 0 {
+                let wtC = max(1, srcWCalls)
+                weekTTFTWeighted += Double(wt * wtC)
+                weekTTFTWeight += wtC
+            }
+            if let ws = w["tps"] as? Int, ws > 0 {
+                let wtC = max(1, srcWCalls)
+                weekTPSWeighted += Double(ws * wtC)
+                weekTPSWeight += wtC
+            }
+            if let wm = w["mix"] as? [Int64], wm.count == 4 {
+                for i in 0..<4 { weekMix[i] += wm[i] }
+            }
+            accumulateModels(&weekModels, w["models"] as? [[String: Any]] ?? [])
+
             if let m = d["mix"] as? [Int64], m.count == 4 {
                 for i in 0..<4 { mix[i] += m[i] }
             }
             if let ds = src["days"] as? [Int64], ds.count == 7 {
                 for i in 0..<7 { days[i] += ds[i] }
             }
+            if let hs = src["hours"] as? [Int64], hs.count == 24 {
+                hasHours = true
+                for i in 0..<24 { hours[i] += hs[i] }
+            }
             if let speed = d["tps"] as? Int, speed > 0 {
                 let wCalls = max(1, srcCalls)
                 tpsWeighted += Double(speed * wCalls)
                 tpsWeight += wCalls
             }
-            for entry in d["models"] as? [[String: Any]] ?? [] {
-                let name = entry["model"] as? String ?? ""
-                let cur = models[name]
-                let entryCost = entry["cost"] as? Double
-                let known = (cur?.costKnown ?? false) || entryCost != nil
-                models[name] = (
-                    (cur?.calls ?? 0) + (entry["calls"] as? Int ?? 0),
-                    (cur?.tokens ?? 0) + (entry["tokens"] as? Int64 ?? 0),
-                    (cur?.cost ?? 0) + (entryCost ?? 0),
-                    known
-                )
-            }
+            accumulateModels(&models, d["models"] as? [[String: Any]] ?? [])
             for row in src["tools"] as? [[String: Any]] ?? [] {
                 guard let rawApp = row["app"] as? String else { continue }
                 let app = canonicalTool(rawApp)
@@ -782,84 +1178,163 @@ enum AIUsage {
 
         let cacheable = mix[0] + mix[2] + mix[3]
         let cachePermille = cacheable > 0 ? Int((Double(mix[2]) * 1000 / Double(cacheable)).rounded()) : 0
-        let sortedModels: [[String: Any]] = models
-            .sorted { $0.value.tokens == $1.value.tokens ? $0.key < $1.key : $0.value.tokens > $1.value.tokens }
-            .map {
-                var row: [String: Any] = ["model": $0.key, "calls": $0.value.calls, "tokens": $0.value.tokens]
-                if $0.value.costKnown { row["cost"] = ($0.value.cost * 1000).rounded() / 1000 }
-                return row
-            }
+        let weekCacheable = weekMix[0] + weekMix[2] + weekMix[3]
+        let weekCachePermille = weekCacheable > 0 ? Int((Double(weekMix[2]) * 1000 / Double(weekCacheable)).rounded()) : 0
+        let sortedModels = serializeModels(models)
+        let sortedWeekModels = serializeModels(weekModels)
         let sortedTools = toolRows.values.sorted {
             let a = ($0["week"] as? [String: Any])?["tokens"] as? Int64 ?? 0
             let b = ($1["week"] as? [String: Any])?["tokens"] as? Int64 ?? 0
             return a == b ? (($0["app"] as? String ?? "") < ($1["app"] as? String ?? "")) : a > b
         }
         let tps = tpsWeight > 0 ? Int((tpsWeighted / Double(tpsWeight)).rounded()) : 0
+        let ttft = ttftWeight > 0 ? Int((ttftWeighted / Double(ttftWeight)).rounded()) : 0
+        let weekTTFT = weekTTFTWeight > 0 ? Int((weekTTFTWeighted / Double(weekTTFTWeight)).rounded()) : 0
+        let weekTPS = weekTPSWeight > 0 ? Int((weekTPSWeighted / Double(weekTPSWeight)).rounded()) : 0
 
         var out: [String: Any] = [
-            "t": "ai", "src": "merged", "hasCost": anyCost, "partialCost": (anyCost && anyCostless),
-            "today": ["calls": todayCalls, "tokens": todayTokens, "cost": (todayCost * 100).rounded() / 100, "cache": cachePermille] as [String: Any],
-            "week": ["tokens": weekTokens, "cost": (weekCost * 100).rounded() / 100] as [String: Any],
+            "t": "ai", "daily": all.flatMap { $0["daily"] as? [[String: Any]] ?? [] }, "src": "merged", "hasCost": anyCost, "partialCost": (anyCost && anyCostless),
+            "today": [
+                "calls": todayCalls, "err": todayErr, "tokens": todayTokens,
+                "cost": (todayCost * 100).rounded() / 100, "cache": cachePermille, "ttft": ttft,
+            ] as [String: Any],
+            "week": [
+                "calls": weekCalls, "err": weekErr, "tokens": weekTokens,
+                "cost": (weekCost * 100).rounded() / 100, "cache": weekCachePermille,
+                "ttft": weekTTFT, "tps": weekTPS, "mix": weekMix, "models": sortedWeekModels,
+            ] as [String: Any],
             "days": days,
             "dashboard": ["mix": mix, "models": sortedModels, "tps": tps] as [String: Any],
             "tools": sortedTools,
         ]
+        if hasHours { out["hours"] = hours }
         if let local {
-            for k in ["hours", "month", "apps", "latest", "top"] where local[k] != nil {
+            for k in ["apps", "latest", "top"] where local[k] != nil {
                 out[k] = local[k]
+            }
+            if let month = local["month"] as? [String: Any], !remotes.isEmpty {
+                out["month"] = mergePeriodDict(month, remotes: remotes.compactMap { $0["week"] as? [String: Any] },
+                                               minTokens: weekTokens)
+                if local["monthScope"] != nil { out["monthScope"] = local["monthScope"] }
+            } else if let m = local["month"] {
+                out["month"] = m
+                if local["monthScope"] != nil { out["monthScope"] = local["monthScope"] }
             }
         }
         return out
     }
 
+    private nonisolated static func mergePeriodDict(_ base: [String: Any], remotes: [[String: Any]],
+                                                    minTokens: Int64 = 0) -> [String: Any] {
+        var calls = base["calls"] as? Int ?? 0
+        var err = base["err"] as? Int ?? 0
+        var tokens = base["tokens"] as? Int64 ?? 0
+        var cost = base["cost"] as? Double ?? 0
+        var mIn = (base["in"] as? Int64) ?? ((base["mix"] as? [Int64])?.first ?? 0)
+        var mOut = (base["out"] as? Int64) ?? ((base["mix"] as? [Int64]).flatMap { $0.count > 1 ? $0[1] : nil } ?? 0)
+        var mCR = (base["cr"] as? Int64) ?? ((base["mix"] as? [Int64]).flatMap { $0.count > 2 ? $0[2] : nil } ?? 0)
+        var mCW = (base["cw"] as? Int64) ?? ((base["mix"] as? [Int64]).flatMap { $0.count > 3 ? $0[3] : nil } ?? 0)
+        var ttftW = Double((base["ttft"] as? Int ?? 0) * max(1, calls))
+        var ttftC = (base["ttft"] as? Int ?? 0) > 0 ? max(1, calls) : 0
+        var tpsW = Double((base["tps"] as? Int ?? 0) * max(1, calls))
+        var tpsC = (base["tps"] as? Int ?? 0) > 0 ? max(1, calls) : 0
+        var models: [String: ModelStats] = [:]
+        accumulateModels(&models, base["models"] as? [[String: Any]] ?? [])
+        for r in remotes {
+            let rc = r["calls"] as? Int ?? 0
+            calls += rc
+            err += r["err"] as? Int ?? 0
+            tokens += r["tokens"] as? Int64 ?? 0
+            cost += r["cost"] as? Double ?? 0
+            if let m = r["mix"] as? [Int64], m.count == 4 {
+                mIn += m[0]; mOut += m[1]; mCR += m[2]; mCW += m[3]
+            } else {
+                mIn += r["in"] as? Int64 ?? 0; mOut += r["out"] as? Int64 ?? 0
+                mCR += r["cr"] as? Int64 ?? 0; mCW += r["cw"] as? Int64 ?? 0
+            }
+            if let wt = r["ttft"] as? Int, wt > 0 {
+                let w = max(1, rc); ttftW += Double(wt * w); ttftC += w
+            }
+            if let ws = r["tps"] as? Int, ws > 0 {
+                let w = max(1, rc); tpsW += Double(ws * w); tpsC += w
+            }
+            accumulateModels(&models, r["models"] as? [[String: Any]] ?? [])
+        }
+        let cacheable = mIn + mCR + mCW
+        let cache = cacheable > 0 ? Int((Double(mCR) * 1000 / Double(cacheable)).rounded()) : (base["cache"] as? Int ?? 0)
+        var out: [String: Any] = [
+            "calls": calls, "err": err, "tokens": max(tokens, minTokens),
+            "in": mIn, "out": mOut, "cr": mCR, "cw": mCW,
+            "cost": (cost * 100).rounded() / 100,
+            "sessions": base["sessions"] as? Int ?? 0,
+            "cache": cache,
+            "ttft": ttftC > 0 ? Int((ttftW / Double(ttftC)).rounded()) : 0,
+            "tps": tpsC > 0 ? Int((tpsW / Double(tpsC)).rounded()) : 0,
+            "mix": [mIn, mOut, mCR, mCW],
+        ]
+        if !models.isEmpty || base["models"] != nil {
+            out["models"] = serializeModels(models)
+        }
+        return out
+    }
+
     private nonisolated static func mergeToolRow(_ a: [String: Any], _ b: [String: Any]) -> [String: Any] {
+        func mergePeriod(_ pa: [String: Any], _ pb: [String: Any], includeModels: Bool) -> [String: Any] {
+            var mix: [Int64] = [0, 0, 0, 0]
+            for m in [pa["mix"] as? [Int64], pb["mix"] as? [Int64]].compactMap({ $0 }) where m.count == 4 {
+                for i in 0..<4 { mix[i] += m[i] }
+            }
+            let cacheable = mix[0] + mix[2] + mix[3]
+            let cache = cacheable > 0 ? Int((Double(mix[2]) * 1000 / Double(cacheable)).rounded()) : -1
+            let cA = max(1, pa["calls"] as? Int ?? 0), cB = max(1, pb["calls"] as? Int ?? 0)
+            let tpsA = pa["tps"] as? Int ?? 0, tpsB = pb["tps"] as? Int ?? 0
+            let tps = (tpsA > 0 && tpsB > 0) ? (tpsA * cA + tpsB * cB) / (cA + cB) : max(tpsA, tpsB)
+            let ttftA = pa["ttft"] as? Int ?? 0, ttftB = pb["ttft"] as? Int ?? 0
+            let ttft = (ttftA > 0 && ttftB > 0) ? (ttftA * cA + ttftB * cB) / (cA + cB) : max(ttftA, ttftB)
+            var out: [String: Any] = [
+                "calls": (pa["calls"] as? Int ?? 0) + (pb["calls"] as? Int ?? 0),
+                "err": (pa["err"] as? Int ?? 0) + (pb["err"] as? Int ?? 0),
+                "tokens": (pa["tokens"] as? Int64 ?? 0) + (pb["tokens"] as? Int64 ?? 0),
+                "cost": (((pa["cost"] as? Double ?? 0) + (pb["cost"] as? Double ?? 0)) * 100).rounded() / 100,
+                "cache": cache, "ttft": ttft, "tps": tps, "mix": mix,
+            ]
+            if includeModels {
+                var mods: [String: ModelStats] = [:]
+                accumulateModels(&mods, (pa["models"] as? [[String: Any]] ?? []) + (pb["models"] as? [[String: Any]] ?? []))
+                out["models"] = serializeModels(mods)
+            }
+            return out
+        }
+
         let ta = a["today"] as? [String: Any] ?? [:], tb = b["today"] as? [String: Any] ?? [:]
         let wa = a["week"] as? [String: Any] ?? [:], wb = b["week"] as? [String: Any] ?? [:]
-        var mix: [Int64] = [0, 0, 0, 0]
-        for m in [ta["mix"] as? [Int64], tb["mix"] as? [Int64]].compactMap({ $0 }) where m.count == 4 {
-            for i in 0..<4 { mix[i] += m[i] }
-        }
         var days: [Int64] = Array(repeating: 0, count: 7)
         for ds in [a["days"] as? [Int64], b["days"] as? [Int64]].compactMap({ $0 }) where ds.count == 7 {
             for i in 0..<7 { days[i] += ds[i] }
         }
-        var models: [String: (calls: Int, tokens: Int64, cost: Double)] = [:]
-        for entry in (a["models"] as? [[String: Any]] ?? []) + (b["models"] as? [[String: Any]] ?? []) {
-            let name = entry["model"] as? String ?? ""
-            let cur = models[name] ?? (0, 0, 0)
-            models[name] = (
-                cur.calls + (entry["calls"] as? Int ?? 0),
-                cur.tokens + (entry["tokens"] as? Int64 ?? 0),
-                cur.cost + (entry["cost"] as? Double ?? 0)
-            )
+        var hours: [Int64] = Array(repeating: 0, count: 24)
+        var hasHours = false
+        for hs in [a["hours"] as? [Int64], b["hours"] as? [Int64]].compactMap({ $0 }) where hs.count == 24 {
+            hasHours = true
+            for i in 0..<24 { hours[i] += hs[i] }
         }
-        let cacheable = mix[0] + mix[2] + mix[3]
-        let cache = cacheable > 0 ? Int((Double(mix[2]) * 1000 / Double(cacheable)).rounded()) : -1
-        let tpsA = ta["tps"] as? Int ?? 0, tpsB = tb["tps"] as? Int ?? 0
-        let cA = max(1, ta["calls"] as? Int ?? 0), cB = max(1, tb["calls"] as? Int ?? 0)
-        let tps: Int
-        if tpsA > 0 && tpsB > 0 { tps = (tpsA * cA + tpsB * cB) / (cA + cB) }
-        else { tps = max(tpsA, tpsB) }
+        var models: [String: ModelStats] = [:]
+        accumulateModels(&models, (a["models"] as? [[String: Any]] ?? []) + (b["models"] as? [[String: Any]] ?? []))
         let hasCost = (a["hasCost"] as? Bool ?? false) || (b["hasCost"] as? Bool ?? false)
-        return [
+        var out: [String: Any] = [
             "app": a["app"] as? String ?? "", "hasCost": hasCost,
-            "today": [
-                "calls": (ta["calls"] as? Int ?? 0) + (tb["calls"] as? Int ?? 0),
-                "tokens": (ta["tokens"] as? Int64 ?? 0) + (tb["tokens"] as? Int64 ?? 0),
-                "cost": (((ta["cost"] as? Double ?? 0) + (tb["cost"] as? Double ?? 0)) * 100).rounded() / 100,
-                "cache": cache, "tps": tps, "mix": mix,
-            ] as [String: Any],
-            "week": [
-                "tokens": (wa["tokens"] as? Int64 ?? 0) + (wb["tokens"] as? Int64 ?? 0),
-                "cost": (((wa["cost"] as? Double ?? 0) + (wb["cost"] as? Double ?? 0)) * 100).rounded() / 100,
-            ] as [String: Any],
+            "today": mergePeriod(ta, tb, includeModels: false),
+            "week": mergePeriod(wa, wb, includeModels: true),
             "days": days,
-            "models": models.sorted { $0.value.tokens == $1.value.tokens ? $0.key < $1.key : $0.value.tokens > $1.value.tokens }
-                .map {
-                    ["model": $0.key, "calls": $0.value.calls, "tokens": $0.value.tokens,
-                     "cost": ($0.value.cost * 1000).rounded() / 1000] as [String: Any]
-                },
+            "models": serializeModels(models),
         ]
+        if a["month"] != nil || b["month"] != nil {
+            out["month"] = mergePeriod(a["month"] as? [String: Any] ?? wa, b["month"] as? [String: Any] ?? wb, includeModels: true)
+        }
+        if hasHours { out["hours"] = hours }
+        if let w = a["window"] as? [String: Any] ?? b["window"] as? [String: Any] { out["window"] = w }
+        if let m = a["model"] as? String ?? b["model"] as? String { out["model"] = m }
+        return out
     }
 
     private nonisolated static func parseUTCHour(_ raw: String, calendar: Calendar) -> Date? {
@@ -875,6 +1350,18 @@ enum AIUsage {
 
     // MARK: - 本机直读日志（未走 CC Switch 代理的工具的只读兜底统计）
 
+    private static func openCodeDbPath(home: String) -> String? {
+        let fm = FileManager.default
+        var candidates: [String] = []
+        if home == NSHomeDirectory(),
+           let xdg = ProcessInfo.processInfo.environment["XDG_DATA_HOME"], !xdg.isEmpty {
+            candidates.append(xdg + "/opencode/opencode.db")
+        }
+        candidates.append(home + "/.local/share/opencode/opencode.db")
+        candidates.append(home + "/.opencode/opencode.db")
+        return candidates.first { fm.isReadableFile(atPath: $0) }
+    }
+
     private static func hasLocalAgentLogs(home: String) -> Bool {
         let fm = FileManager.default
         let dirs = [
@@ -885,10 +1372,19 @@ enum AIUsage {
             home + "/.codex/sessions",
         ]
         if dirs.contains(where: { fm.fileExists(atPath: $0) }) { return true }
-        return fm.isReadableFile(atPath: home + "/.local/share/opencode/opencode.db")
+        return openCodeDbPath(home: home) != nil
     }
 
-    private static func collectLocalAgentBuckets(home: String, excluding: Set<String>,
+    // Codex 的 token_count 是累计值。只在完整行边界保存偏移，轮转、截断或边界内容变化时重读。
+    private struct CodexCursor {
+        var offset: UInt64
+        var edge: Int
+        var model: String
+        var previous: (Int64, Int64, Int64)
+    }
+    private static var codexCursors: [String: CodexCursor] = [:]
+
+    static func collectLocalAgentBuckets(home: String, excluding: Set<String>,
                                                  now: Date, useCache: Bool) -> [RemoteAgentBucket] {
         let fm = FileManager.default
         let cutoff = now.addingTimeInterval(-8 * 86400)
@@ -923,10 +1419,12 @@ enum AIUsage {
             return mtime >= cutoff ? s : nil
         }
 
+        var visited = Set<String>()
         func cachedOrParse(url: URL, wal: Bool = false, _ parse: () -> [RemoteAgentBucket]) -> [RemoteAgentBucket] {
             guard let s = sig(of: url, wal: wal) else { return [] }
             if useCache {
                 cacheLock.lock()
+                visited.insert(url.path)
                 if let hit = localFileCache[url.path], hit.sig == s {
                     cacheLock.unlock()
                     return hit.buckets
@@ -1035,10 +1533,35 @@ enum AIUsage {
                 guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
                 for file in files where file.pathExtension == "jsonl" && seenPaths.insert(file.path).inserted {
                     out += cachedOrParse(url: file) {
-                        guard let data = try? Data(contentsOf: file) else { return [] }
+                        guard let handle = try? FileHandle(forReadingFrom: file) else { return [] }
+                        defer { try? handle.close() }
                         var model = ""
                         var prev: (Int64, Int64, Int64) = (0, 0, 0)
                         var map: [BKey: RemoteAgentBucket] = [:]
+                        func edge(_ offset: UInt64) -> Int? {
+                            let count = min(256, offset)
+                            do {
+                                try handle.seek(toOffset: offset - count)
+                                let bytes = try handle.read(upToCount: Int(count))
+                                return bytes?.hashValue
+                            } catch { return nil }
+                        }
+                        var start: UInt64 = 0
+                        if useCache {
+                            cacheLock.lock()
+                            let cursor = codexCursors.removeValue(forKey: file.path)
+                            let old = localFileCache[file.path]
+                            cacheLock.unlock()
+                            if let cursor, let old, let size = try? handle.seekToEnd(),
+                               size > cursor.offset, edge(cursor.offset) == cursor.edge {
+                                start = cursor.offset
+                                model = cursor.model
+                                prev = cursor.previous
+                                for b in old.buckets { map[BKey(tool: b.tool, hour: b.hourUTC, model: b.model)] = b }
+                            }
+                        }
+                        guard (try? handle.seek(toOffset: start)) != nil,
+                              let data = try? handle.readToEnd() else { return [] }
                         for line in data.split(separator: 0x0A) {
                             guard let o = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else { continue }
                             let t = o["type"] as? String ?? ""
@@ -1063,53 +1586,79 @@ enum AIUsage {
                                 map[k] = b
                             }
                         }
+                        let end = start + UInt64(data.count)
+                        if useCache, data.last == 10, let hash = edge(end) {
+                            cacheLock.lock()
+                            codexCursors[file.path] = CodexCursor(offset: end, edge: hash, model: model, previous: prev)
+                            cacheLock.unlock()
+                        }
                         return Array(map.values)
                     }
                 }
             }
         }
 
-        if !excluding.contains("opencode") {
-            let dbURL = URL(fileURLWithPath: home + "/.local/share/opencode/opencode.db")
-            if fm.isReadableFile(atPath: dbURL.path) {
-                out += cachedOrParse(url: dbURL, wal: true) {
-                    var odb: OpaquePointer?
-                    guard sqlite3_open_v2(dbURL.path, &odb, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let odb else {
-                        sqlite3_close(odb)
-                        return []
-                    }
-                    defer { sqlite3_close(odb) }
-                    sqlite3_busy_timeout(odb, 500)
-                    let cols = Set(rows(odb, "PRAGMA table_info(message)").compactMap { $0.count > 1 ? $0[1] : nil })
-                    guard cols.contains("session_id"), cols.contains("time_created"), cols.contains("data") else { return [] }
-                    let mx = Double(rows(odb, "SELECT MAX(time_created) FROM message").first?.first ?? "0") ?? 0
-                    let cutArg = Int64(mx > 1e12 ? cutoff.timeIntervalSince1970 * 1000 : cutoff.timeIntervalSince1970)
-                    var map: [BKey: RemoteAgentBucket] = [:]
-                    for r in rows(odb, "SELECT time_created, data FROM message WHERE time_created >= \(cutArg)") where r.count >= 2 {
-                        guard let tc = Double(r[0]), let dt = parseISO(tc), dt >= cutoff,
-                              let rawData = r[1].data(using: .utf8),
-                              let d = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any],
-                              (d["role"] as? String) == "assistant" else { continue }
-                        let model = ((d["modelID"] as? String) ?? ((d["model"] as? [String: Any])?["modelID"] as? String) ?? "")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        let tok = d["tokens"] as? [String: Any] ?? [:]
-                        let inT = (tok["input"] as? NSNumber)?.int64Value ?? 0
-                        let outT = ((tok["output"] as? NSNumber)?.int64Value ?? 0) + ((tok["reasoning"] as? NSNumber)?.int64Value ?? 0)
-                        let cache = tok["cache"] as? [String: Any] ?? [:]
-                        let crT = (cache["read"] as? NSNumber)?.int64Value ?? 0
-                        let cwT = (cache["write"] as? NSNumber)?.int64Value ?? 0
-                        guard (inT + outT + crT + cwT) > 0 else { continue }
-                        let hr = hourFmt.string(from: dt)
-                        let k = BKey(tool: "opencode", hour: hr, model: model)
-                        var b = map[k] ?? RemoteAgentBucket(tool: "opencode", hourUTC: hr, model: model, calls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0)
-                        b.calls += 1; b.inputTokens += inT; b.outputTokens += outT; b.cacheReadTokens += crT; b.cacheWriteTokens += cwT
-                        map[k] = b
-                    }
-                    return Array(map.values)
+        if !excluding.contains("opencode"), let dbPath = openCodeDbPath(home: home) {
+            let dbURL = URL(fileURLWithPath: dbPath)
+            out += cachedOrParse(url: dbURL, wal: true) {
+                var odb: OpaquePointer?
+                guard sqlite3_open_v2(dbURL.path, &odb, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let odb else {
+                    sqlite3_close(odb)
+                    return []
                 }
+                defer { sqlite3_close(odb) }
+                sqlite3_busy_timeout(odb, 500)
+                let tables = Set(rows(odb, "SELECT name FROM sqlite_master WHERE type='table'").compactMap { $0.first })
+                let smCols = tables.contains("session_message") ? Set(rows(odb, "PRAGMA table_info(session_message)").compactMap { $0.count > 1 ? $0[1] : nil }) : []
+                let mCols = tables.contains("message") ? Set(rows(odb, "PRAGMA table_info(message)").compactMap { $0.count > 1 ? $0[1] : nil }) : []
+                let smOK = Set(["session_id", "time_created", "data"]).isSubset(of: smCols)
+                let mOK = Set(["session_id", "time_created", "data"]).isSubset(of: mCols)
+                guard smOK || mOK else { return [] }
+                let smMx = smOK ? (Double(rows(odb, "SELECT MAX(time_created) FROM session_message").first?.first ?? "0") ?? 0) : 0
+                let mMx = mOK ? (Double(rows(odb, "SELECT MAX(time_created) FROM message").first?.first ?? "0") ?? 0) : 0
+                let useSM = smOK && (!mOK || smMx >= mMx)
+                let msgTable = useSM ? "session_message" : "message"
+                let cols = useSM ? smCols : mCols
+                let mx = useSM ? smMx : mMx
+                let cutArg = Int64(mx > 1e12 ? cutoff.timeIntervalSince1970 * 1000 : cutoff.timeIntervalSince1970)
+                let sel = cols.contains("type") ? "type, time_created, data" : "'', time_created, data"
+                var map: [BKey: RemoteAgentBucket] = [:]
+                for r in rows(odb, "SELECT \(sel) FROM \(msgTable) WHERE time_created >= \(cutArg)") where r.count >= 3 {
+                    guard let tc = Double(r[1]), let dt = parseISO(tc), dt >= cutoff,
+                          let rawData = r[2].data(using: .utf8),
+                          let d = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] else { continue }
+                    let role = r[0].isEmpty ? (d["role"] as? String ?? "") : r[0]
+                    guard role == "assistant" else { continue }
+                    let mObj = d["model"] as? [String: Any]
+                    let model = ((d["modelID"] as? String)
+                                 ?? (mObj?["modelID"] as? String)
+                                 ?? (mObj?["id"] as? String)
+                                 ?? (d["model"] as? String)
+                                 ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let tok = d["tokens"] as? [String: Any] ?? [:]
+                    let inT = (tok["input"] as? NSNumber)?.int64Value ?? 0
+                    let outT = ((tok["output"] as? NSNumber)?.int64Value ?? 0) + ((tok["reasoning"] as? NSNumber)?.int64Value ?? 0)
+                    let cache = tok["cache"] as? [String: Any] ?? [:]
+                    let crT = (cache["read"] as? NSNumber)?.int64Value ?? 0
+                    let cwT = (cache["write"] as? NSNumber)?.int64Value ?? 0
+                    guard (inT + outT + crT + cwT) > 0 else { continue }
+                    let hr = hourFmt.string(from: dt)
+                    let k = BKey(tool: "opencode", hour: hr, model: model)
+                    var b = map[k] ?? RemoteAgentBucket(tool: "opencode", hourUTC: hr, model: model, calls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0)
+                    b.calls += 1; b.inputTokens += inT; b.outputTokens += outT; b.cacheReadTokens += crT; b.cacheWriteTokens += cwT
+                    map[k] = b
+                }
+                return Array(map.values)
             }
         }
 
+        if useCache {
+            cacheLock.lock()
+            codexCursors = codexCursors.filter { visited.contains($0.key) }
+            localFileCache = localFileCache.filter { visited.contains($0.key) }
+            cacheLock.unlock()
+        }
         // 按 (tool, hourUTC, model) 聚合。
         var merged: [BKey: RemoteAgentBucket] = [:]
         for b in out {

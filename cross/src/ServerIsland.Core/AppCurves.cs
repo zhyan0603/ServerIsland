@@ -54,7 +54,8 @@ public static class AppCurves
     /// 哪些任务有曲线：NEP / GNEP / TorchNEP / MACE 训练、VASP 结构优化（能量 + 最大力）。
     public static List<Source> SourcesFor(AppProgress app) => app.Kind switch
     {
-        AppKind.Nep or AppKind.Gnep => [new Source(app.Dir + "/loss.out", CurveKind.Loss, app.Kind)],
+        AppKind.Nep or AppKind.Gnep or AppKind.Wpt => [new Source(app.Dir + "/loss.out", CurveKind.Loss, app.Kind)],
+        AppKind.Hyff => [new Source(app.Dir + "/metrics.jsonl", CurveKind.Loss, AppKind.Hyff)],
         AppKind.TorchNep or AppKind.Mace or AppKind.DeepMd => app.DataFile is { } f ? [new Source(app.Dir + "/" + f, CurveKind.Loss, app.Kind)] : [],
         AppKind.Vasp when app.Vasp == VaspMode.Relax => [new Source(app.Dir + "/OSZICAR", CurveKind.VaspEnergy), new Source(app.Dir + "/OUTCAR", CurveKind.VaspForce)],
         AppKind.Vasp when app.Vasp == VaspMode.Neb => [new Source(app.Dir, CurveKind.Neb)],
@@ -85,6 +86,7 @@ public static class AppCurves
     {
         if (src.Kind == CurveKind.VaspForce) return ForceScript(src.Path, offset, head);
         if (src.Kind == CurveKind.Neb) return NebScript(src.Path);
+        if (src.IsLoss && src.App == AppKind.Hyff) return HyffScript(src.Path, offset, head);
         var extra = "";
         string filter;
         if (src.IsLoss && src.App == AppKind.Nep)
@@ -155,6 +157,57 @@ public static class AppCurves
 
 """;
 
+    /// HyFF：优先增量读 metrics.jsonl（按 epoch，至少 2 行后启用）；第 1 轮尚未结束时退回训练日志里的每步 loss。
+    public static string HyffScript(string path, int offset, string head) => $$"""
+        f={{RemoteScript.ShellQuote(path)}}
+        d=$(dirname "$f")
+        off={{Math.Max(0, offset)}}
+        m=0
+        if [ -f "$f" ]; then
+          n=$(wc -l < "$f" | tr -d ' ')
+          if [ "$n" -ge 2 ]; then m=1; fi
+        fi
+        if [ "$m" -eq 1 ]; then
+          h="ep|$(head -n 1 "$f" | cut -c1-170)"
+          if [ "$h" != {{RemoteScript.ShellQuote(head)}} ] || [ "$n" -lt "$off" ]; then off=0; echo reset=1; fi
+          if [ $((n - off)) -gt {{MaxRows}} ]; then off=$((n - {{MaxRows}})); echo reset=1; fi
+          echo "n=$n"; echo "head=$h"
+          tail -n +$((off + 1)) "$f" | head -n $((n - off)) | awk '
+          function jnum(s, k,   p, t) {
+            p = "\"" k "\"[ \t]*:[ \t]*[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?"
+            if (match(s, p)) { t = substr(s, RSTART, RLENGTH); sub(/^[^:]*:[ \t]*/, "", t); return t }
+            return "-1"
+          }
+          {
+            e = jnum($0, "epoch"); tl = jnum($0, "train_loss")
+            if (e != "-1" && tl != "-1") print e, tl, jnum($0, "loss"), jnum($0, "energy_mae_meV_atom"), jnum($0, "force_mae_meV_A"), jnum($0, "stress_mae_GPa")
+          }' | sed 's/^/row=/'
+        else
+          lf=$(cd "$d" 2>/dev/null && ls -td -- log *.log *.out 2>/dev/null | head -n 5 | while IFS= read -r x; do [ -f "$d/$x" ] || continue; if head -n 30 "$d/$x" | grep -qa 'HyFF Unified Trainer' || tail -n 30 "$d/$x" | grep -qaE '^[[:space:]]*ep[[:space:]]+[0-9]+/'; then printf '%s\n' "$x"; break; fi; done)
+          if [ -z "$lf" ]; then echo '{{Marker}}NOFILE'; exit 0; fi
+          f="$d/$lf"
+          n=$(wc -l < "$f" | tr -d ' ')
+          h="step|$(head -n 1 "$f" | cut -c1-170)"
+          if [ "$h" != {{RemoteScript.ShellQuote(head)}} ] || [ "$n" -lt "$off" ]; then off=0; echo reset=1; fi
+          if [ $((n - off)) -gt {{MaxRows}} ]; then off=$((n - {{MaxRows}})); echo reset=1; fi
+          echo "n=$n"; echo "head=$h"
+          tail -n +$((off + 1)) "$f" | head -n $((n - off)) | awk '
+          /^[ \t]*ep[ \t]+[0-9]+\/[0-9]+[ \t]+\[[ \t]*[0-9]+\/[0-9]+\]/ {
+            s = $0; sub(/^[ \t]*ep[ \t]+/, "", s); split(s, a, "/"); ep = a[1] + 0
+            sub(/^[^\[]*\[[ \t]*/, "", s); split(s, c, "/"); st = c[1] + 0; stot = c[2] + 0
+            if (stot <= 0) next
+            x = (ep - 1) + st / stot
+            l = "-1"; e = "-1"; f = "-1"; stv = "-1"
+            if (match($0, /loss=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) l = substr($0, RSTART + 5, RLENGTH - 5)
+            if (match($0, /\(e=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) e = substr($0, RSTART + 3, RLENGTH - 3)
+            if (match($0, / f=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) f = substr($0, RSTART + 3, RLENGTH - 3)
+            if (match($0, / s=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) stv = substr($0, RSTART + 3, RLENGTH - 3)
+            if (l != "-1") printf "%.6g %s %s %s %s\n", x, l, e, f, stv
+          }' | sed 's/^/row=/'
+        fi
+
+        """;
+
     /// 把一次输出合并进缓存。读不到文件时返回 null。
     public static CurveCache? Merge(string stdout, CurveCache cache)
     {
@@ -181,7 +234,9 @@ public static class AppCurves
 
     /// 一个来源可能出好几张图（NEB 出两张）。
     public static List<AppCurve> Curves(Source src, List<double[]> rows, Dictionary<string, string>? extra = null) =>
-        src.Kind == CurveKind.Neb ? NebCurves(rows, extra ?? []) : Curve(src, rows, extra) is { } c ? [c] : [];
+        src.Kind == CurveKind.Neb ? NebCurves(rows, extra ?? [])
+        : (src.IsLoss && src.App == AppKind.Hyff ? HyffCurves(rows, extra)
+        : (Curve(src, rows, extra) is { } c ? [c] : []));
 
     /// NEB 两张图（和 Swift 版一致）：能垒图（相对初态的能量曲线 + 每个中间像点的力柱 + EDIFFG 虚线）、能垒随离子步的变化（右上角写正向 / 逆向能垒）。
     public static List<AppCurve> NebCurves(List<double[]> rows, Dictionary<string, string> extra)
@@ -249,6 +304,7 @@ public static class AppCurves
     public static AppCurve? Curve(Source src, List<double[]> rows, Dictionary<string, string>? extra = null)
     {
         if (src.Kind == CurveKind.Neb) return NebCurves(rows, extra ?? []).FirstOrDefault();
+        if (src.IsLoss && src.App == AppKind.Hyff) return HyffCurves(rows, extra).FirstOrDefault();
         if (rows.Count < 2) return null;
         if (src.Kind == CurveKind.VaspForce)
         {
@@ -295,6 +351,10 @@ public static class AppCurves
                     names = AppDetectors.NepLossLabels(data.Count > 0 ? data[^1].Length : 0);
                     break;
                 }
+                case AppKind.Wpt:
+                    names = AppDetectors.WptLossLabels(null, rows.Count > 0 ? rows[^1].Length : 0);
+                    data = Monotonic(rows);
+                    break;
                 case AppKind.TorchNep:
                     names = AppDetectors.TorchnepLabels(extra.GetValueOrDefault("head") ?? "");
                     data = Monotonic(rows);
@@ -365,6 +425,31 @@ public static class AppCurves
             series.Add(new AppCurve.Series(names[k], Downsample(Points(k))));
         if (series.Count == 0) return null;
         return new AppCurve { Title = "Loss", SeriesList = series, LogY = true, XLabel = L("步", "step") };
+    }
+
+    /// HyFF：第 1 轮尚未写满 2 条 metrics.jsonl 时画日志里的每步 loss；之后并排画 Loss（训练 / 验证）与验证集 MAE（E / F / S）。
+    public static List<AppCurve> HyffCurves(List<double[]> rows, Dictionary<string, string>? extra = null)
+    {
+        var data = Monotonic(rows);
+        if (data.Count < 2) return [];
+        AppCurve.Series? Series(string name, int col)
+        {
+            var pts = data.Where(r => col < r.Length && double.IsFinite(r[col]) && r[col] > 0).Select(r => (r[0], r[col])).ToList();
+            return pts.Count >= 2 ? new AppCurve.Series(name, Downsample(pts)) : null;
+        }
+        if ((extra?.GetValueOrDefault("head") ?? "").StartsWith("step|", StringComparison.Ordinal))
+        {
+            var s = new[] { ("Loss", 1), ("E", 2), ("F", 3), ("S", 4) }.Select(x => Series(x.Item1, x.Item2)).OfType<AppCurve.Series>().ToList();
+            return s.Count == 0 ? [] : [new AppCurve { Title = "Loss", SeriesList = s, LogY = true, XLabel = "epoch" }];
+        }
+        var outList = new List<AppCurve>();
+        var lossSeries = new[] { (L("训练", "Train"), 1), (L("验证", "Valid"), 2) }.Select(x => Series(x.Item1, x.Item2)).OfType<AppCurve.Series>().ToList();
+        if (lossSeries.Count > 0)
+            outList.Add(new AppCurve { Title = "Loss", SeriesList = lossSeries, LogY = true, XLabel = "epoch" });
+        var maeSeries = new[] { ("E", 3), ("F", 4), ("S", 5) }.Select(x => Series(x.Item1, x.Item2)).OfType<AppCurve.Series>().ToList();
+        if (maeSeries.Count > 0)
+            outList.Add(new AppCurve { Title = L("验证 MAE", "Val MAE"), SeriesList = maeSeries, LogY = true, XLabel = "epoch" });
+        return outList;
     }
 
     /// 横轴倒退（从较早的检查点续跑，日志 / loss.out 是追加写入的）时，丢掉之前跑过、又被重跑的那一段。

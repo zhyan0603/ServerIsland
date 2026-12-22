@@ -17,20 +17,30 @@ namespace ServerIsland.Desktop.Island;
 public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandState st, ILoginPrompter prompter)
 {
     readonly IslandPages _pages = new(engine, st);
+    DateTime? _refreshRequested;
+    bool _refreshed;
+    bool? _previousMode;
 
-    public void RefreshAgentUsage() => _pages.RefreshAgentUsage();
+    public void RefreshAgentUsage(bool force = false) => _pages.RefreshAgentUsage(force);
+    public bool IsAgentRefreshing => _pages.IsAgentUsageReading || engine.IsRefreshingAgents;
+    public DateTime? AgentUsageLastUpdated => _pages.AgentUsageLastUpdated;
 
     // MARK: - 收起：两侧的小翅膀
 
     public Control Collapsed(bool? agentMode = null)
     {
-        bool showAgents = agentMode ?? IslandLayout.PrefersAgentMode(engine);
+        bool showAgents = agentMode ?? IslandLayout.PrefersAgentMode(engine, store.Settings);
         int running = engine.TotalRunning, pending = engine.TotalPending;
         var sessions = _pages.AgentSessions;
         int attention = sessions.Count(s => s.State is AgentState.Attention or AgentState.Error);
         int working = sessions.Count(s => s.State == AgentState.Working);
+        long todayTokens = engine.Demo || Preview.PreviewRenderer.Active
+            ? (DemoData.AgentUsage["today"]?["tokens"]?.GetValue<long>() ?? 0)
+            : (engine.CachedTodayAgentTokens ?? 0);
         var left = H(5, new PetView(showAgents ? engine.AgentPetMood : engine.PetMood,
             17, role: showAgents ? PetRole.Agent : PetRole.Server));
+        if (showAgents ? attention > 0 : engine.FocusItems().Count > 0)
+            left.Children.Add(T("!", 10, FontWeight.Bold, Hue.Amber, mono: true));
         if (showAgents) left.Children.Add(T($"{working}", 12.5, FontWeight.SemiBold, working > 0 ? Hue.Mint : Hue.Secondary));
         else if (engine.HasProblem && running == 0) left.Children.Add(new Icon("exclamation", 11, LeftColor().B(), 3.2));
         else if (running > 0) left.Children.Add(T($"{running}", 12.5, FontWeight.SemiBold));
@@ -43,7 +53,10 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
         if (showAgents)
             right = attention > 0
                 ? H(4, new Icon("warning", 10, Hue.Amber.B(), 2.8), T($"{attention}", 12, FontWeight.SemiBold, Hue.Amber))
-                : new Border { Width = 5, Height = 5, CornerRadius = new CornerRadius(2.5), Background = Hue.Mint.WithAlpha(0.7).B() };
+                : todayTokens > 0
+                    ? T(Format.Tokens(todayTokens), 11, FontWeight.SemiBold, Hue.Text)
+                        .Tip(L($"今日 Token 用量：{Format.Tokens(todayTokens)}", $"Today's tokens: {Format.Tokens(todayTokens)}"))
+                    : new Border { Width = 5, Height = 5, CornerRadius = new CornerRadius(2.5), Background = Hue.Mint.WithAlpha(0.7).B() };
         else if (engine.LeadJob is { Fraction: { } f } lead)
             right = H(5, new ProgressRing { Fraction = f, LineWidth = 2.4, Width = 13, Height = 13 }, T(Format.Percent(f), 11, FontWeight.SemiBold, lead.HasRealProgress ? Hue.Mint : Hue.Secondary));
         else if (pending > 0)
@@ -91,7 +104,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
             EventKind.Info => "info",
             _ => "exclamation",
         };
-        var mood = ev.Kind switch { EventKind.Failed => PetMood.Sad, EventKind.Finished => PetMood.Happy, EventKind.Warning => PetMood.Worried, _ => PetMood.Working };
+        var mood = engine.PetMood;
 
         // 硬件刘海在正中间：服务器名只能占左半边（和 Swift 版的 Spacer(minLength: notchWidth + 16) 一样）
         var toastWidth = Math.Max(st.Geometry.NotchWidth + 240, IslandLayout.ToastMinWidth);
@@ -108,7 +121,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -4, 0),
         };
         var pet = new Grid { Width = 40, Height = 40 };
-        pet.Children.Add(new PetView(mood, 30).HA(HorizontalAlignment.Center).VA(VerticalAlignment.Center));
+        pet.Children.Add(new PetView(mood, 30, role: ev.IsAgent ? PetRole.Agent : PetRole.Server).HA(HorizontalAlignment.Center).VA(VerticalAlignment.Center));
         pet.Children.Add(badge);
 
         var texts = V(3, T(ev.Title, 14, FontWeight.SemiBold));
@@ -153,7 +166,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
 
     public Control Expanded(double contentHeight, bool scrolls, double shapeWidth)
     {
-        var hosts = engine.OrderedHosts;
+        var hosts = engine.CardHosts;
         Control body;
         if (st.IsAgentMode) body = _pages.AgentsPage();
         else if (st.Page.Kind != PageKind.List) body = Page();
@@ -167,6 +180,16 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
             body = sv;
         }
         else body = Cards(hosts);
+        if (_previousMode != null && _previousMode != st.IsAgentMode && !Preview.PreviewRenderer.Active)
+        {
+            var shift = new TranslateTransform(st.IsAgentMode ? 12 : -12, 0);
+            body.RenderTransform = shift;
+            shift.Transitions = new Avalonia.Animation.Transitions {
+                new Avalonia.Animation.DoubleTransition { Property = TranslateTransform.XProperty, Duration = TimeSpan.FromMilliseconds(180) }
+            };
+            body.AttachedToVisualTree += (_, _) => shift.X = 0;
+        }
+        _previousMode = st.IsAgentMode;
         body.Height = contentHeight;
         body.VerticalAlignment = VerticalAlignment.Top;
 
@@ -258,8 +281,17 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
             H(3, new Icon(icon, 9.5, (value > 0 ? c : Hue.Tertiary).B(), 2.8), T($"{value}", 11, FontWeight.SemiBold, value > 0 ? c : Hue.Tertiary)).Tip(help);
 
         bool isAgent = st.IsAgentMode;
-        var pet = new PetView(isAgent ? engine.AgentPetMood : engine.PetMood, 15, role: isAgent ? PetRole.Agent : PetRole.Server);
-        var modeSwitch = new Clickable(st.ToggleAgentMode)
+        var pet = new PetView(isAgent ? engine.AgentPetMood : engine.PetMood, 15, role: isAgent ? PetRole.Agent : PetRole.Server) { WaveUntil = st.WaveUntil };
+        Clickable? modeSwitch = null;
+        modeSwitch = new Clickable(() =>
+        {
+            st.ToggleAgentMode();
+            if (!engine.Demo && !Preview.PreviewRenderer.Active)
+            {
+                store.Settings.LastAgentMode = st.IsAgentMode;
+                store.Touch();
+            }
+        })
         {
             Child = H(5, pet, T(isAgent ? "AgentIsland" : "ServerIsland", 12.5, FontWeight.SemiBold),
                 new Icon("swap", 9, Hue.Secondary.B(), 2.8)),
@@ -268,7 +300,25 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
             BorderBrush = Hue.Hairline.B(),
             BorderThickness = new Avalonia.Thickness(0.75),
             Padding = new Thickness(8, 4),
-        }.Tip(isAgent ? L("切换到 ServerIsland", "Switch to ServerIsland") : L("切换到 AgentIsland", "Switch to AgentIsland"));
+        };
+        modeSwitch.Tip(isAgent
+            ? L("切换到 ServerIsland（右键选默认模式）", "Switch to ServerIsland (right-click for default mode)")
+            : L("切换到 AgentIsland（右键选默认模式）", "Switch to AgentIsland (right-click for default mode)"));
+        modeSwitch.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(modeSwitch).Properties.IsRightButtonPressed) return;
+            e.Handled = true;
+            var entries = Enum.GetValues<IslandStartMode>().Select(m => new Menus.Entry(m.ShortLabel(), () =>
+            {
+                store.Settings.IslandStartMode = m;
+                if (m == IslandStartMode.Remember) store.Settings.LastAgentMode = st.IsAgentMode;
+                else if (m == IslandStartMode.Server) st.SelectAgentMode(false);
+                else if (m == IslandStartMode.Agent) st.SelectAgentMode(true);
+                store.Touch();
+                st.RequestRebuild();
+            }, store.Settings.IslandStartMode == m)).ToList();
+            Menus.Show(modeSwitch, entries, st);
+        };
         var left = H(7, modeSwitch);
         var waiting = _pages.AgentSessions.Count(s => s.State == AgentState.Attention);
         if (isAgent)
@@ -282,6 +332,11 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
         {
             left.Children.Add(Summary("bolt", engine.TotalRunning, Hue.Mint, L("运行中", "Running")).Margin(4, 0, 0, 0));
             left.Children.Add(Summary("hourglass", engine.TotalPending, Hue.Amber, L("排队中", "Pending")));
+            int alerts = engine.FocusItems().Count;
+            if (alerts > 0)
+                left.Children.Add(new Clickable(() => {
+                    st.OpenAllJobs(); st.Jobs = new JobsFilter(Focus: true); st.RequestRebuild();
+                }) { Child = Summary("warningFill", alerts, Hue.Amber, L("需要关注", "Needs attention")) });
             if (waiting > 0)
                 left.Children.Add(new Border { Width = 5, Height = 5, CornerRadius = new CornerRadius(2.5),
                     Background = Hue.Amber.B(), VerticalAlignment = VerticalAlignment.Center }
@@ -293,6 +348,16 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
         if (engine.Demo && !isAgent) left.Children.Add(Capsule(T(L("演示", "Demo"), 9, FontWeight.Bold, Hue.Amber), Hue.Amber.WithAlpha(0.16), 5, 1.5));
         left.Width = sideWidth;
 
+        if (_refreshRequested is DateTime since && !engine.IsRefreshing)
+        {
+            var active = engine.OrderedHosts.Where(h => !h.Host.Paused).ToList();
+            if (active.Count > 0 && active.All(h => !h.Snap.Health.IsProblem && h.Snap.LastUpdate >= since))
+            {
+                _refreshRequested = null;
+                _refreshed = true;
+                DispatcherTimer.RunOnce(() => { _refreshed = false; st.RequestRebuild(); }, TimeSpan.FromSeconds(1));
+            }
+        }
         bool onJobs = st.Page.Kind == PageKind.Jobs;
         bool onCosts = st.Page.Kind == PageKind.Costs;
         var right = H(8,
@@ -311,7 +376,23 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
                 if (!st.Pinned) st.Unpinned();
                 st.RequestRebuild();
             }, active: st.Pinned),
-            isAgent ? null : IconButton("refresh", L("立即刷新", "Refresh now"), engine.RefreshAll, spinning: engine.IsRefreshing),
+            isAgent && !engine.Demo && !Preview.PreviewRenderer.Active && AgentUsageLastUpdated != null
+                ? LiveT(() => AgentUsageLastUpdated is { } dt ? Format.Relative(dt) : "", 10, FontWeight.Medium, Hue.Tertiary)
+                    .Tip(L("上次刷新用量时间", "Last usage refresh"))
+                : null,
+            isAgent
+                ? IconButton("refresh", L("立即刷新 Agent 用量与会话", "Refresh Agent usage & sessions"), () =>
+                {
+                    _pages.RefreshAgentUsage(force: true);
+                    engine.RefreshAgents();
+                    engine.DisplayLink?.PollAgentsNow();
+                    st.RequestRebuild();
+                }, spinning: IsAgentRefreshing)
+                : IconButton(_refreshed ? "check" : "refresh", L("立即刷新", "Refresh now"), () => {
+                    _refreshed = false;
+                    _refreshRequested = DateTime.Now;
+                    engine.RefreshAll();
+                }, active: _refreshed, spinning: engine.IsRefreshing),
             isAgent ? IconButton("gear", L("Agent 设置", "Agent Settings"), () => st.OpenSettingsPage("agents"))
                     : IconButton("gear", L("设置", "Settings"), st.OpenSettings));
         right.HorizontalAlignment = HorizontalAlignment.Right;

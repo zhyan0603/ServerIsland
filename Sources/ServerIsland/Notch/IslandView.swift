@@ -2,11 +2,15 @@ import SwiftUI
 
 @MainActor
 final class IslandViewModel: ObservableObject {
-    @Published var hovering = false
+    var waveUntil = Date.distantPast
+    @Published var hovering = false {
+        didSet { if hovering && !oldValue { waveUntil = Date().addingTimeInterval(1.5) } }
+    }
     @Published var geometry = NotchGeometry.current()
     @Published var floating = false
     @Published var anchorBottom = false
     @Published var isAgentMode = false
+    @Published var agentTab: AgentIslandPage.Tab = .usage
     @Published var page: IslandPage = .list
     /// 固定：鼠标移开也不收起。
     @Published var pinned = false
@@ -46,7 +50,7 @@ struct IslandRootView: View {
 
     private var agentSummary: Bool {
         if IslandPreview.active { return vm.isAgentMode }
-        return IslandLayout.prefersAgentMode(engine: engine)
+        return IslandLayout.prefersAgentMode(engine: engine, settings: store.settings)
     }
 
     private var mode: IslandMode {
@@ -56,7 +60,7 @@ struct IslandRootView: View {
 
     var body: some View {
         let mode = self.mode
-        let hosts = engine.orderedHosts
+        let hosts = engine.cardHosts
         let contentHeight = vm.contentHeight(hosts, fold: store.settings.foldIdleHosts)
         let spec = IslandLayout.spec(mode: mode, geometry: vm.geometry, contentHeight: contentHeight)
         let shape = IslandShape(floating: vm.floating, topRadius: spec.topRadius, bottomRadius: spec.bottomRadius)
@@ -82,7 +86,7 @@ struct IslandRootView: View {
                         .transition(.opacity)
                 case .toast:
                     if let event = engine.currentEvent {
-                        ToastContent(event: event, geometry: vm.geometry)
+                        ToastContent(event: event, geometry: vm.geometry, mood: engine.petMood)
                             .id(event.id)
                             .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.25).delay(0.12)),
                                                     removal: .opacity.animation(.easeIn(duration: 0.12))))
@@ -139,10 +143,21 @@ struct CollapsedWings: View {
         let attention = agents.filter { $0.state == .attention || $0.state == .error }.count
         let working = agents.filter { $0.state == .working }.count
         let waiting = agents.contains { $0.state == .attention }
+        let todayTokens: Int64 = {
+            if engine.demo || IslandPreview.active {
+                return (DemoData.agentUsage["today"] as? [String: Any])?["tokens"] as? Int64 ?? 0
+            }
+            return engine.cachedTodayAgentTokens ?? 0
+        }()
         HStack(spacing: 0) {
             HStack(spacing: 5) {
                 PetView(mood: agentMode ? engine.agentPetMood : engine.petMood,
                         role: agentMode ? .agent : .server, size: 17)
+                    .overlay(alignment: .topTrailing) {
+                        if agentMode ? attention > 0 : !engine.focusItems().isEmpty {
+                            Text("!").font(Theme.mono(10, .bold)).foregroundStyle(Theme.amber).offset(x: 4, y: -4)
+                        }
+                    }
                 if agentMode {
                     Text("\(working)")
                         .font(Theme.rounded(12.5, .semibold).monospacedDigit())
@@ -174,6 +189,13 @@ struct CollapsedWings: View {
                         Text("\(attention)").font(Theme.rounded(12, .semibold).monospacedDigit())
                     }
                     .foregroundStyle(Theme.amber)
+                } else if agentMode && todayTokens > 0 {
+                    Text(Format.tokens(todayTokens))
+                        .font(Theme.rounded(11, .semibold).monospacedDigit())
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .help(L("今日 Token 用量：\(Format.tokens(todayTokens))", "Today's tokens: \(Format.tokens(todayTokens))"))
                 } else if agentMode {
                     Circle().fill(Theme.mint.opacity(0.7)).frame(width: 5, height: 5)
                 } else if let lead = engine.leadJob, let f = lead.fraction {
@@ -223,6 +245,7 @@ struct CollapsedWings: View {
 struct ToastContent: View {
     var event: IslandEvent
     var geometry: NotchGeometry
+    var mood: PetMood
 
     private var tint: Color {
         switch event.kind {
@@ -261,7 +284,8 @@ struct ToastContent: View {
 
             HStack(spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
-                    PetView(mood: event.kind == .failed ? .sad : event.kind == .finished ? .happy : event.kind == .warning ? .worried : .working, size: 30)
+                    PetView(mood: mood,
+                            role: event.isAgent ? .agent : .server, size: 30)
                     ZStack {
                         Circle().fill(tint)
                         Image(systemName: symbol)
@@ -320,6 +344,8 @@ struct ExpandedContent: View {
     var hosts: [(HostConfig, HostSnapshot)]
     var scrolls: Bool
     var contentHeight: CGFloat
+    @State private var refreshRequested: Date?
+    @State private var refreshed = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -328,8 +354,8 @@ struct ExpandedContent: View {
             Spacer().frame(height: IslandLayout.topGap)
             Group {
                 if vm.isAgentMode {
-                    AgentIslandPage(engine: engine)
-                        .transition(.opacity)
+                    AgentIslandPage(engine: engine, externalTab: $vm.agentTab)
+                        .transition(.offset(x: 12).combined(with: .opacity))
                 } else if vm.page != .list {
                     page
                 } else if hosts.isEmpty {
@@ -341,8 +367,17 @@ struct ExpandedContent: View {
                 }
             }
             .frame(height: contentHeight, alignment: .top)
+            .animation(.easeOut(duration: 0.18), value: vm.isAgentMode)
         }
         .padding(.horizontal, IslandLayout.sidePad)
+        .onChange(of: engine.isRefreshing) { _, busy in
+            guard !busy, let request = refreshRequested else { return }
+            let active = engine.orderedHosts.filter { !$0.0.paused }
+            guard !active.isEmpty, active.allSatisfy({ !$0.1.health.isProblem && ($0.1.lastUpdate ?? .distantPast) >= request }) else { return }
+            refreshed = true
+            refreshRequested = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { refreshed = false }
+        }
     }
 
     private var cards: some View {
@@ -446,11 +481,14 @@ struct ExpandedContent: View {
                 Button {
                     withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
                         vm.toggleAgentMode()
+                        if !engine.demo && !IslandPreview.active {
+                            store.settings.lastAgentMode = vm.isAgentMode
+                        }
                     }
                 } label: {
                     HStack(spacing: 5) {
                         PetView(mood: isAgentMode ? engine.agentPetMood : engine.petMood,
-                                role: isAgentMode ? .agent : .server, size: 15)
+                                role: isAgentMode ? .agent : .server, size: 15, waveUntil: vm.waveUntil)
                         Text(isAgentMode ? "AgentIsland" : "ServerIsland")
                             .font(Theme.rounded(12.5, .semibold))
                             .foregroundStyle(Theme.text)
@@ -466,7 +504,28 @@ struct ExpandedContent: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .help(isAgentMode ? L("切换到 ServerIsland", "Switch to ServerIsland") : L("切换到 AgentIsland", "Switch to AgentIsland"))
+                .help(isAgentMode ? L("切换到 ServerIsland（右键选默认模式）", "Switch to ServerIsland (right-click for default mode)")
+                                  : L("切换到 AgentIsland（右键选默认模式）", "Switch to AgentIsland (right-click for default mode)"))
+                .contextMenu {
+                    ForEach(IslandStartMode.allCases) { m in
+                        Button {
+                            store.settings.islandStartMode = m
+                            if m == .remember {
+                                store.settings.lastAgentMode = vm.isAgentMode
+                            } else if m == .server {
+                                vm.isAgentMode = false; vm.page = .list
+                            } else if m == .agent {
+                                vm.isAgentMode = true; vm.page = .list
+                            }
+                        } label: {
+                            if store.settings.islandStartMode == m {
+                                Label(m.shortLabel, systemImage: "checkmark")
+                            } else {
+                                Text(m.shortLabel)
+                            }
+                        }
+                    }
+                }
 
                 if isAgentMode {
                     summaryChip(icon: "bolt.fill", value: sessions.filter { $0.state == .working }.count,
@@ -480,6 +539,13 @@ struct ExpandedContent: View {
                     summaryChip(icon: "bolt.fill", value: engine.totalRunning, color: Theme.mint, help: L("运行中", "Running"))
                         .padding(.leading, 4)
                     summaryChip(icon: "hourglass", value: engine.totalPending, color: Theme.amber, help: L("排队中", "Pending"))
+                    let alerts = engine.focusItems().count
+                    if alerts > 0 {
+                        Button { vm.openAllJobs(); vm.jobsFilter.focus = true } label: {
+                            summaryChip(icon: "exclamationmark.triangle.fill", value: alerts, color: Theme.amber,
+                                        help: L("需要关注", "Needs attention"))
+                        }.buttonStyle(.plain)
+                    }
                     if waiting > 0 {
                         Circle().fill(Theme.amber).frame(width: 5, height: 5)
                             .help(L("\(waiting) 个 Agent 会话待处理", "\(waiting) agent sessions need attention"))
@@ -524,11 +590,29 @@ struct ExpandedContent: View {
                     if !vm.pinned { vm.onUnpin() }
                 }
                 if isAgentMode {
+                    if !engine.demo && !IslandPreview.active, let updated = engine.agentUsageLastUpdated {
+                        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                            Text(Format.relative(updated, now: ctx.date))
+                                .font(Theme.rounded(10, .medium))
+                                .foregroundStyle(Theme.tertiary)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                        .help(L("上次刷新用量时间", "Last usage refresh"))
+                    }
+                    IslandIconButton(systemName: "arrow.clockwise",
+                                     help: L("立即刷新 Agent 用量与会话", "Refresh Agent usage & sessions"),
+                                     spinning: engine.isRefreshingAgents) {
+                        engine.refreshAgentIsland()
+                    }
                     IslandIconButton(systemName: "gearshape.fill", help: L("Agent 设置", "Agent Settings")) {
                         SettingsView.open(.agents, show: vm.openSettings)
                     }
                 } else {
-                    IslandIconButton(systemName: "arrow.clockwise", help: L("立即刷新", "Refresh now"), spinning: engine.isRefreshing) {
+                    IslandIconButton(systemName: refreshed ? "checkmark" : "arrow.clockwise", help: L("立即刷新", "Refresh now"),
+                                     spinning: engine.isRefreshing, active: refreshed) {
+                        refreshed = false
+                        refreshRequested = Date()
                         engine.refreshAll()
                     }
                     IslandIconButton(systemName: "gearshape.fill", help: L("设置", "Settings")) { vm.openSettings() }

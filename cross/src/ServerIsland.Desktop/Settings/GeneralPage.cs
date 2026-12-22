@@ -214,6 +214,10 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
         col.Children.Add(k.Section(L("刘海", "Island"), "display", Color.Parse("#5E5CE6"), [
             k.Row(L("收起时", "When Collapsed"), L("灵动岛收起时两侧小翅膀的显示方式；从不显示时只在屏幕顶端留一条细把手。", "What the collapsed island shows; with Never only a thin handle stays at the top edge."),
                 k.Combo(Enum.GetValues<CollapsedStyle>().Select(c => (c, c.Label())), S.CollapsedStyle, v => { S.CollapsedStyle = v; Touch(); })),
+            k.Row(L("展开默认模式", "Default Mode"),
+                L("控制灵动岛展开和桌面小章鱼默认进入 ServerIsland 还是 AgentIsland。自动：所有服务器空闲且有 Agent 正在运行或待确认时进入 AgentIsland；也可固定在某一侧，或记住上次切换的模式。在标题按钮上右键可快速切换。",
+                  "Choose whether the island and desktop pet open in ServerIsland or AgentIsland. Automatic switches to AgentIsland when all servers are idle and agents are active. Right-click the title pill to switch anytime."),
+                k.Combo(Enum.GetValues<IslandStartMode>().Select(m => (m, m.ShortLabel())), S.IslandStartMode, v => { S.IslandStartMode = v; Touch(); })),
             k.ToggleRow(L("合并空闲的服务器", "Group Idle Servers"), L("展开面板里，没有任务的服务器合并成一行，点击可以展开。全部空闲时照常显示。",
                 "Servers with no jobs are grouped into one line you can click to expand. All cards show when everything is idle."), S.FoldIdleHosts, v => { S.FoldIdleHosts = v; Touch(); }),
         ]));
@@ -244,6 +248,12 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
             QuietTime(S.QuietStart, v => S.QuietStart = v), toWord, QuietTime(S.QuietEnd, v => S.QuietEnd = v), quietNext,
         } });
         quietTimes.IsVisible = S.QuietHours;
+        var stalledRow = k.Row(L("无输出时长", "Stall Threshold"),
+            L("输出文件连续这么久没有更新时判定为疑似卡住；同时至少等待 10 倍刷新间隔，避免误报。",
+              "Alert when output files haven't changed for this long (and at least 10× the polling interval)."),
+            k.Combo(new[] { (30, L("30 分钟", "30 min")), (60, L("1 小时", "1 hour")), (120, L("2 小时", "2 hours")), (240, L("4 小时", "4 hours")) },
+                S.StalledMinutes, v => { S.StalledMinutes = v; Touch(); }, 112));
+        stalledRow.IsVisible = S.AlertStalled;
         var rows = new List<Control?>
         {
             k.ToggleRow(L("弹出提示", "Pop-ups"), L("任务结束 / 开始时从灵动岛（或小章鱼旁边）弹出提示。", "Show a pop-up from the island (or next to Tako) when jobs end or start."),
@@ -265,9 +275,10 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
             k.ToggleRow(L("数组作业首个失败立即提醒", "Alert on First Array Failure"), L("数组作业平时只在全部结束时提醒一次；打开后第一个元素失败时会额外提醒一次。",
                 "Job arrays normally alert once when all elements finish; this adds one alert when the first element fails."), S.ArrayFirstFailureAlert, v => { S.ArrayFirstFailureAlert = v; Touch(); }),
             k.ToggleRow(L("关注任务长时间无输出时提醒", "Alert When Starred Job Stalls"),
-                L("关注（⭐）或手动监听的运行中计算任务超过一定时间（至少 30 分钟且达到 10 倍刷新间隔）没有新输出时提醒一次，也支持手机推送。",
-                  "Alerts once when a starred or watched running job stops producing new output for at least 30 minutes (and 10× the polling interval); also supports phone push."),
-                S.AlertStalled, v => { S.AlertStalled = v; Touch(); }),
+                L("关注（⭐）或手动监听的运行中计算任务超过设定的无输出时长（且达到 10 倍刷新间隔）时提醒一次，也支持手机推送。",
+                  "Alerts once when a starred or watched running job stops producing new output for the chosen duration (and at least 10× the polling interval); also supports phone push."),
+                S.AlertStalled, v => { S.AlertStalled = v; stalledRow.IsVisible = v; Touch(); }),
+            stalledRow,
             k.Row(L("磁盘提醒阈值", "Disk Alert Threshold"), L("超过时提醒一次；回落后再次超过会重新提醒。不受“提醒哪些任务”影响。", "Alerts once when exceeded, and again after it drops and rises again. Not affected by Alert For."),
                 k.Combo(new[] { 0.8, 0.85, 0.9, 0.95 }.Select(v => (v, $"{(int)Math.Round(v * 100)}%")), S.DiskWarnThreshold, v => { S.DiskWarnThreshold = v; Touch(); }, 100)),
         };

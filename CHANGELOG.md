@@ -1,17 +1,26 @@
 # Changelog
 
+## v0.7.0 — 2026-12-22
+
+- **Torque compatibility** ([#9](https://github.com/zhyan0603/ServerIsland/issues/9)): fall back to plain-text qstat output when `-x` returns XML, restoring job details, final states and log paths. Thanks to @yyttrcchj for the report and suggested fix.
+- **Training progress**: track WPT and HyFF training, including loss curves and HyFF batch progress.
+- **AgentIsland**: choose the startup mode, refresh local and remote sessions, and compare usage over 24 hours, 7 days or 30 days. Improved model pricing, performance statistics and notification controls.
+- **Cluster monitoring**: sort Slurm partitions by GPU/DCU or CPU availability, filter out busy partitions and configure stalled-job alerts from 30 minutes to 4 hours.
+- **Tako**: added new poses and animations on macOS, Windows and Linux.
+
 ## v0.6.0 — 2026-12-08
 
 - **AgentIsland mode & AI coding-agent tracking**:
   - Switch the island / desktop pet between **ServerIsland** and **AgentIsland** (`ServerIsland ⇆ AgentIsland`), showing AI token usage, 7-day trend, per-model/per-tool breakdowns, and live **Antigravity**, **Claude Code**, **Codex**, and **OpenCode** sessions with expandable plan checklists (`completed` / `in_progress` / `pending`).
   - **Local & remote collection**: read-only remote SSH scanning (`SI_ASIG` unchanged-file skip cache, 8-day window) merges with local CC Switch logs or read-only local JSONL fallbacks; `agy` is normalized into `Antigravity` without duplicate entries or per-tool filter menus.
-  - **Automatic model pricing**: falls back to local CC Switch `model_pricing` and recent `proxy_request_logs` unit rates to estimate USD cost for direct and remote usage logs, showing `—` cleanly when unmatched.
-  - **Desktop & phone alerts**: native alerts when a session needs confirmation, finishes, or errors (`Settings → Agent`), Tako mood integration, and external display (`DisplayLink`) AI usage sync merging local and remote totals.
+  - **Automatic model pricing**: reads local CC Switch `model_pricing` (including `display_name` aliases and cache invalidation), `proxy_request_logs` (with per-model `total_cost_usd` fallback when split cost columns are zero), and `usage_daily_rollups`, matching provider prefixes, dates (`YYYYMMDD`/`YYYYMM`/`YYMM`), and release/effort qualifiers (e.g., `step-5` ↔ `step-5-preview`, `-xhigh`, `-tiered-high`, `(Medium)`) while never confusing distinct pricing tiers (`mini`/`flash`/`pro`), showing `—` cleanly when unmatched.
+  - **Desktop & phone alerts**: per-event Agent desktop alert checkboxes (*Needs your confirmation*, *Response finished*, *Error*) under *Settings → Agent*, Agent Tako rendered in Agent toast pop-ups, context-aware toast expansion (hovering an Agent toast opens AgentIsland straight to the **Sessions** tab, while server toasts open ServerIsland), and external display (`DisplayLink`) AI usage sync merging local and remote totals.
 - **macOS Desktop Pet mode**: macOS users can now choose **Desktop Pet** in *Settings → General → Show as* alongside the notch island, with transparent Tako sprites and a floating pet panel.
+- **Partitions sort & filter**: Slurm **Partitions** page adds GPU/DCU vs CPU sort toggle (on clusters with accelerators) and a **Free Only** filter toggle.
 - **Cross-server 7-day history & summary**: **All Jobs** now toggles between **Active** and **History**, merging recent 7-day records across all servers with outcome/host/search filters and a live summary strip (completed, failed, pass rate %, total duration, and total estimated cost when billing is enabled).
 - **Failure log tail preview**: When a Slurm/PBS job or monitored app run confirms failure or timeout, ServerIsland fetches the last few non-empty lines from stderr/stdout once in the background and renders a copyable, expandable error preview directly inside **History** and **All Jobs** (with zero extra idle polling).
-- **Stalled job & agent alerts**: Alerts when a starred or watched computational run stops producing new output (`Alert When Starred Job Stalls`), plus Antigravity direct session/stalled tracking and richer session details.
-- **Cross-platform (`cross/` Windows / Linux)**: Full parity for AgentIsland, remote agent parsing, CC Switch pricing fallback, stalled alerts, cross-server history + summary bar, failure log tail previews, and external display usage merging.
+- **Configurable stalled job alerts**: Alerts when a tracked computational run stops producing new output, with configurable threshold presets (`30m / 1h / 2h / 4h`, default `30m`), plus Antigravity direct session/stalled tracking and richer session details.
+- **Cross-platform (`cross/` Windows / Linux)**: Full parity for AgentIsland, remote agent parsing, CC Switch pricing matching, granular Agent alerts, context-aware toast expand, configurable stalled alerts, partition sort/filter, cross-server history + summary bar, failure log tail previews, and external display usage merging.
 
 ## v0.5.0 — 2026-11-08
 

@@ -14,8 +14,8 @@ public interface IDisplayBle
     Action? OnReady { get; set; }
     Action<string>? OnLine { get; set; }
     Action? OnDisconnect { get; set; }
-    /// 发一条完整的消息（带换行）；没就绪时丢弃。实现要按 MTU 切块，并且只替换还没开始发送的同类快照。
-    void Write(byte[] data, string? kind);
+    /// 发一条完整的消息（带换行）；没就绪或队列满时返回 false。实现要按 MTU 切块，并且只替换还没开始发送的同类快照。
+    bool Write(byte[] data, string? kind);
     /// 断开重连（握手超时时用）。
     void Reconnect();
     void Stop();
@@ -56,6 +56,12 @@ public sealed class DisplayLink
     /// 连接状态、板子设置、电量、配网状态变化时（设置页据此刷新）。在界面线程上触发。
     public event Action? Changed;
 
+    /// 仅自检注入：模拟已握手通道的发送成功 / 失败。
+    internal Func<Transport, JsonObject, bool>? TestWrite;
+    internal void ReceiveForTest(string line, Transport from) => Handle(line, from);
+    internal void DisconnectForTest() { _usbReady = false; _bleReady = false; RefreshTransport(); }
+    internal void TriggerAgentAlertForTest(AgentSession s) => SendAgentAlert(s);
+
     public bool Connected { get; private set; }
     public string? Firmware { get; private set; }
     /// 板子上的设置（板子发来的 settings 消息，布尔值也转成 0 / 1）。
@@ -84,7 +90,6 @@ public sealed class DisplayLink
         _started = true;
         _ui = SynchronizationContext.Current;
         _engine.Changed += ScheduleSnapshot;
-        _engine.EventEmitted += Send;
         _store.Changed += SettingsChanged;
         _extrasKey = ExtrasKey(_store.Settings);
         _lastLockSync = _store.Settings.DisplayLockSync;
@@ -143,7 +148,7 @@ public sealed class DisplayLink
     FileSystemWatcher? _watcher;
 
     /// 有页面或提醒使用时才读，启动时先静默加载现有会话。
-    bool AgentsWanted => !_engine.Demo && (Connected || _agentPageVisible || _agentIslandActive || _store.Settings.AgentDesktopAlerts || _store.Settings.PhonePush.WantsAgents);
+    bool AgentsWanted => !_engine.Demo && (Connected || _agentPageVisible || _agentIslandActive || _store.Settings.WantsAgentDesktopAlerts || _store.Settings.PhonePush.WantsAgents);
     bool _agentPageVisible;
     bool _agentIslandActive;
 
@@ -170,6 +175,8 @@ public sealed class DisplayLink
         _agentList = [];
         AgentListChanged?.Invoke();
     }
+
+    public void PollAgentsNow() => PollAgents();
 
     async void PollAgents()
     {
@@ -201,7 +208,6 @@ public sealed class DisplayLink
                 foreach (var alert in result.Alerts)
                 {
                     SendAgentAlert(alert);
-                    _engine.PhonePush.Agent(alert);
                 }
             }
         }
@@ -217,10 +223,11 @@ public sealed class DisplayLink
     int _agentsGeneration;
     List<AgentSession> _agentList = [];
 
-    /// 引擎发出的提醒（静音的服务器在那之前就被过滤掉了）。
-    void Send(IslandEvent ev)
+    /// 由 MonitorEngine.Emit 调用（静音的服务器和勿扰时段在那之前就被过滤掉了）。
+    /// 返回 true 表示实际握手的副屏已接管该事件，本机可跳过重复提醒。
+    public bool Send(IslandEvent ev)
     {
-        if (!Connected || ev.IsAgent) return;
+        if (!Connected || ev.IsAgent) return false;
         var kind = ev.Kind switch
         {
             EventKind.Finished => "finished",
@@ -229,7 +236,7 @@ public sealed class DisplayLink
             EventKind.Warning => "warning",
             _ => "info",
         };
-        Write(new JsonObject { ["t"] = "event", ["kind"] = kind, ["title"] = ev.Title, ["sub"] = ev.Subtitle, ["host"] = ev.HostName });
+        return Write(new JsonObject { ["t"] = "event", ["kind"] = kind, ["title"] = ev.Title, ["sub"] = ev.Subtitle, ["host"] = ev.HostName });
     }
 
     // —— 连接 ——
@@ -444,14 +451,17 @@ public sealed class DisplayLink
 
     static readonly JsonSerializerOptions WireOptions = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    /// 发给副屏：走当前通道。
-    void Write(JsonObject obj)
+    /// 发给副屏：走当前已握手通道，返回是否已提交发送。
+    bool Write(JsonObject obj)
     {
-        switch (Current)
+        if (!Connected || Current is not { } t) return false;
+        if (TestWrite != null) return TestWrite(t, obj);
+        return t switch
         {
-            case Transport.Usb when _port is { } p: p.Write(Encode(obj)); break;
-            case Transport.Ble when _ble is { } b: b.Write(Encode(obj), AgentEvents.Str(obj, "t")); break;
-        }
+            Transport.Usb when _usbReady && _port is { } p => p.Write(Encode(obj)),
+            Transport.Ble when _bleReady && _ble is { } b => b.Write(Encode(obj), AgentEvents.Str(obj, "t")),
+            _ => false,
+        };
     }
 
     /// 设置页改了板子上的某一项：先在本地显示新值，再发给板子（板子应用后会回一条完整的 settings）。
@@ -498,7 +508,7 @@ public sealed class DisplayLink
     {
         if (!Connected) return;
         Write(DisplayExtras.CalendarMessage(_store.Settings));
-        _ = Extras.RefreshWeather(_store.Settings.WeatherCity, forceWeather, Write);
+        _ = Extras.RefreshWeather(_store.Settings.WeatherCity, forceWeather, msg => Write(msg));
     }
 
     /// 锁屏检测：每 3 秒在后台问一次，状态变了才发。
@@ -536,7 +546,7 @@ public sealed class DisplayLink
         {
             var msg = await Task.Run(() =>
             {
-                var local = AIUsage.Snapshot(dashboard: true);
+                var local = AIUsage.SharedSnapshot(dashboard: true);
                 var prices = AIUsage.ModelPrices();
                 return AiUsageMessage(local, remotes, prices);
             });
@@ -571,58 +581,73 @@ public sealed class DisplayLink
         var msg = AIUsage.MergedSnapshot(local, remoteSnaps);
         if (msg == null) return null;
 
+        msg.Remove("daily");
         msg.Remove("dashboard");
+        if (msg["week"] is JsonObject weekObj)
+        {
+            weekObj.Remove("models");
+            weekObj.Remove("mix");
+        }
         if (msg["tools"] is JsonArray toolsArr)
         {
             foreach (var row in toolsArr.OfType<JsonObject>())
             {
                 row.Remove("models");
+                row.Remove("hours");
+                row.Remove("month");
                 (row["today"] as JsonObject)?.Remove("mix");
+                if (row["week"] is JsonObject rwObj)
+                {
+                    rwObj.Remove("models");
+                    rwObj.Remove("mix");
+                }
             }
         }
 
         if (remoteSnaps.Count > 0)
         {
-            int remCalls = 0;
-            long remTokens = 0, remIn = 0, remOut = 0, remCR = 0, remCW = 0;
-            double remCost = 0;
-            foreach (var r in remoteSnaps)
+            if (msg["month"] is JsonObject monthObj)
             {
-                var rw = r["week"] as JsonObject;
-                remCalls += rw?["calls"]?.GetValue<int>() ?? 0;
-                remTokens += rw?["tokens"]?.GetValue<long>() ?? 0;
-                remCost += rw?["cost"]?.GetValue<double>() ?? 0;
-                if (rw?["mix"] is JsonArray m && m.Count == 4)
-                {
-                    remIn += m[0]?.GetValue<long>() ?? 0;
-                    remOut += m[1]?.GetValue<long>() ?? 0;
-                    remCR += m[2]?.GetValue<long>() ?? 0;
-                    remCW += m[3]?.GetValue<long>() ?? 0;
-                }
+                monthObj.Remove("models");
+                monthObj.Remove("mix");
+                monthObj["tokens"] = Math.Max(monthObj["tokens"]?.GetValue<long>() ?? 0,
+                    msg["week"]?["tokens"]?.GetValue<long>() ?? 0L);
             }
-            var month = msg["month"] as JsonObject ?? new JsonObject
+            else
             {
-                ["calls"] = 0, ["tokens"] = local?["week"]?["tokens"]?.GetValue<long>() ?? 0L,
-                ["in"] = 0L, ["out"] = 0L, ["cr"] = 0L, ["cw"] = 0L,
-                ["cost"] = local?["week"]?["cost"]?.GetValue<double>() ?? 0.0,
-                ["sessions"] = 0, ["cache"] = 0,
-            };
-            long newIn = (month["in"]?.GetValue<long>() ?? 0) + remIn;
-            long newOut = (month["out"]?.GetValue<long>() ?? 0) + remOut;
-            long newCR = (month["cr"]?.GetValue<long>() ?? 0) + remCR;
-            long newCW = (month["cw"]?.GetValue<long>() ?? 0) + remCW;
-            long cacheable = newIn + newCR + newCW;
-            month["calls"] = (month["calls"]?.GetValue<int>() ?? 0) + remCalls;
-            month["tokens"] = Math.Max((month["tokens"]?.GetValue<long>() ?? 0) + remTokens,
-                msg["week"]?["tokens"]?.GetValue<long>() ?? 0L);
-            month["in"] = newIn;
-            month["out"] = newOut;
-            month["cr"] = newCR;
-            month["cw"] = newCW;
-            month["cost"] = Cents((month["cost"]?.GetValue<double>() ?? 0) + remCost);
-            month["cache"] = cacheable > 0 ? (int)Math.Round(newCR * 1000.0 / cacheable) : 0;
-            msg["month"] = month;
-            if (local == null) msg["monthScope"] = "7d";
+                int remCalls = 0;
+                long remTokens = 0, remIn = 0, remOut = 0, remCR = 0, remCW = 0;
+                double remCost = 0;
+                foreach (var r in remoteSnaps)
+                {
+                    var rw = r["week"] as JsonObject;
+                    remCalls += rw?["calls"]?.GetValue<int>() ?? 0;
+                    remTokens += rw?["tokens"]?.GetValue<long>() ?? 0;
+                    remCost += rw?["cost"]?.GetValue<double>() ?? 0;
+                    if (rw?["mix"] is JsonArray m && m.Count == 4)
+                    {
+                        remIn += m[0]?.GetValue<long>() ?? 0;
+                        remOut += m[1]?.GetValue<long>() ?? 0;
+                        remCR += m[2]?.GetValue<long>() ?? 0;
+                        remCW += m[3]?.GetValue<long>() ?? 0;
+                    }
+                }
+                long cacheable = remIn + remCR + remCW;
+                msg["month"] = new JsonObject
+                {
+                    ["calls"] = remCalls,
+                    ["tokens"] = Math.Max(remTokens, msg["week"]?["tokens"]?.GetValue<long>() ?? 0L),
+                    ["in"] = remIn, ["out"] = remOut, ["cr"] = remCR, ["cw"] = remCW,
+                    ["cost"] = Cents(remCost), ["sessions"] = 0,
+                    ["cache"] = cacheable > 0 ? (int)Math.Round(remCR * 1000.0 / cacheable) : 0,
+                };
+                msg["monthScope"] = "7d";
+            }
+        }
+        else if (msg["month"] is JsonObject lm)
+        {
+            lm.Remove("models");
+            lm.Remove("mix");
         }
 
         if (remotes.Count > 0)
@@ -697,6 +722,12 @@ public sealed class DisplayLink
 
     static string StateRaw(AgentState s) => s.ToString().ToLowerInvariant();
 
+    public static string MoodName(PetMood m) => m switch
+    {
+        PetMood.LongTraining => "longTraining",
+        _ => m.ToString().ToLowerInvariant(),
+    };
+
     public void SendAgents()
     {
         if (!Connected) return;
@@ -704,6 +735,7 @@ public sealed class DisplayLink
         Write(new JsonObject
         {
             ["t"] = "agents",
+            ["mood"] = MoodName(_engine.AgentPetMood),
             ["list"] = new JsonArray(_engine.AllAgentSessions.Take(10).Select(s =>
             {
                 var proj = Project(s.Cwd);
@@ -720,9 +752,9 @@ public sealed class DisplayLink
         });
     }
 
-    public void SendAgentHardwareAlert(AgentSession s)
+    public bool SendAgentHardwareAlert(AgentSession s)
     {
-        if (!Connected) return;
+        if (!Connected) return false;
         var name = ToolName(s.Tool);
         var (kind, title, detail) = s.State switch
         {
@@ -731,15 +763,19 @@ public sealed class DisplayLink
             _ => ("agent_done", L($"{name} 回答完了", $"{name} is done"), s.Title),
         };
         var sub = string.Join(" · ", new[] { Project(s.Cwd), detail }.Where(x => x.Length > 0));
+        if (!Write(new JsonObject { ["t"] = "event", ["kind"] = kind, ["title"] = title, ["sub"] = sub, ["host"] = s.HostName, ["tool"] = s.Tool }))
+            return false;
         DebugLog.Log($"副屏 Agent：{s.Tool} {StateRaw(s.State)}");
-        Write(new JsonObject { ["t"] = "event", ["kind"] = kind, ["title"] = title, ["sub"] = sub, ["host"] = s.HostName, ["tool"] = s.Tool });
         SendAgents();
+        return true;
     }
 
     void SendAgentAlert(AgentSession s)
     {
-        _engine.EmitAgentDesktopAlert(s);
-        SendAgentHardwareAlert(s);
+        if (s.HostID is { } hid && _store.Host(hid)?.Muted == true) return;
+        if (!SendAgentHardwareAlert(s))
+            _engine.EmitAgentDesktopAlert(s);
+        _engine.PhonePush.Agent(s);
     }
 
     /// 最近结束的任务（所有服务器合在一起，新的在前）。
@@ -841,7 +877,14 @@ public sealed class DisplayLink
             h["njobs"] = jobs.Count;
             hosts.Add(h);
         }
-        var mood = engine.PetMood.ToString().ToLowerInvariant();
+        var mood = engine.PetMood switch
+        {
+            PetMood.Training or PetMood.LongTraining or PetMood.Sprint or PetMood.Sprout or PetMood.Coffee or PetMood.Music => "working",
+            PetMood.Wave or PetMood.Bubble or PetMood.Moon => "idle",
+            PetMood.Sparkle or PetMood.Flower => "happy",
+            var other => other.ToString().ToLowerInvariant()
+        };
+        var petMood = MoodName(engine.PetMood);
         // now / tz：副屏的时钟用电脑的时间（UTC 秒 + 时区偏移秒）。
         var message = new JsonObject
         {
@@ -849,6 +892,7 @@ public sealed class DisplayLink
             ["run"] = engine.TotalRunning, ["pend"] = engine.TotalPending, ["hosts"] = hosts,
             ["now"] = new DateTimeOffset(now).ToUnixTimeSeconds(), ["tz"] = (int)TimeZoneInfo.Local.GetUtcOffset(now).TotalSeconds,
         };
+        if (petMood != mood) message["petMood"] = petMood;
         // 计费打开时：今天 / 本月 / 上月已结束任务的费用、正在运行的每小时费用（都是估算）。
         if (store.Settings.BillingEnabled)
         {
@@ -1030,10 +1074,7 @@ sealed class SerialLink
         }
     }
 
-    public void Write(byte[] data)
-    {
-        if (!_closed) _writes.Writer.TryWrite(data);
-    }
+    public bool Write(byte[] data) => !_closed && _writes.Writer.TryWrite(data);
 
     async Task WriteLoop()
     {

@@ -22,6 +22,9 @@ public enum CollapsedStyle { Auto, Always, Never }
 /// Windows / Linux 版的显示形态：屏幕顶部的虚拟刘海，或者桌面上的小章鱼。
 public enum DisplayMode { Island, Pet }
 
+/// 展开灵动岛时默认显示 ServerIsland 还是 AgentIsland。
+public enum IslandStartMode { Auto, Remember, Server, Agent }
+
 /// SSH 实现：系统 ssh（支持 ControlMaster 的平台）或内置的 SSH.NET（Windows 默认）。
 public enum SshBackend { Auto, OpenSsh, Managed }
 
@@ -100,6 +103,22 @@ public static class EnumLabels
         ? L("屏幕顶部的灵动岛", "Island at the top of the screen")
         : L("桌面小章鱼", "Desktop pet");
 
+    public static string Label(this IslandStartMode m) => m switch
+    {
+        IslandStartMode.Auto => L("自动（空闲且有活跃 Agent 时进 AgentIsland）", "Automatic (AgentIsland when idle & agents active)"),
+        IslandStartMode.Remember => L("记住上次模式", "Remember Last Mode"),
+        IslandStartMode.Server => L("始终 ServerIsland", "Always ServerIsland"),
+        _ => L("始终 AgentIsland", "Always AgentIsland"),
+    };
+
+    public static string ShortLabel(this IslandStartMode m) => m switch
+    {
+        IslandStartMode.Auto => L("自动", "Automatic"),
+        IslandStartMode.Remember => L("记住上次", "Remember Last"),
+        IslandStartMode.Server => L("始终 ServerIsland", "Always ServerIsland"),
+        _ => L("始终 AgentIsland", "Always AgentIsland"),
+    };
+
     public static string Label(this SshBackend b) => b switch
     {
         SshBackend.Auto => L("自动", "Automatic"),
@@ -151,7 +170,7 @@ public sealed class WatchedProcess
 public sealed class HostConfig : IJsonOnDeserialized
 {
     public const string DefaultExclude = @"/usr/(lib|libexec|share)/|^/snap/|^/usr/sbin/|gnome-|Xorg|xdg-|ibus|gsd-|gvfs|update-manager|check-new-release|unattended-upgr|networkd-dispatcher|vscode-server|cursor-server|windsurf-server|\.codex/|codex app-server|jupyter-lab|ipykernel_launcher|pylsp|pyright|ruff|wireplumber|pipewire|dbus-daemon|update-notifier|systemd|at-spi|gcr-ssh|gnome-keyring|FlClash|clash";
-    public const string DefaultAppProcessNames = "gpumd|nep|gnep|vasp_std|vasp_gam|vasp_ncl|lmp|lmp_mpi|lmp_serial";
+    public const string DefaultAppProcessNames = "gpumd|nep|gnep|wpt|vasp_std|vasp_gam|vasp_ncl|lmp|lmp_mpi|lmp_serial";
     public const string DefaultFilter = @"python|torchrun|accelerate|deepspeed|julia|matlab|Rscript|java|node|\./";
 
     [JsonConverter(typeof(UpperGuidConverter))]
@@ -221,7 +240,8 @@ public sealed class HostConfig : IJsonOnDeserialized
     {
         if (string.IsNullOrEmpty(DisplayName)) DisplayName = Alias;
         // 旧版默认值自动升级（用户改过的保持不动）
-        if (AppProcessNames == "gpumd|nep|gnep") AppProcessNames = DefaultAppProcessNames;
+        if (AppProcessNames is "gpumd|nep|gnep" or "gpumd|nep|gnep|vasp_std|vasp_gam|vasp_ncl|lmp|lmp_mpi|lmp_serial")
+            AppProcessNames = DefaultAppProcessNames;
         Commands ??= new CommandSet();
         Watched ??= [];
         HostName ??= ""; User ??= ""; IdentityFile ??= ""; PathFilter ??= "";
@@ -268,6 +288,8 @@ public sealed class AppSettings
     public bool AlertUnknown { get; set; } = true;
     /// 关注（⭐）或手动监听的运行中计算任务长时间无新输出时提醒一次。
     public bool AlertStalled { get; set; }
+    /// 卡住提醒的无输出时长阈值（分钟，默认 30）。
+    public int StalledMinutes { get; set; } = 30;
     /// 勿扰时段：这段时间里不响铃、不弹窗，系统通知照发但不出声（默认关）。时间是一天里的分钟数，起点晚于终点表示跨午夜。
     public bool QuietHours { get; set; }
     public int QuietStart { get; set; } = 23 * 60;
@@ -293,9 +315,18 @@ public sealed class AppSettings
     /// 手机推送（企业微信群机器人）。key 只存凭据库，不在这里。
     public PhonePushSettings PhonePush { get; set; } = new();
     public bool AgentDesktopAlerts { get; set; }
+    public bool AgentAlertAttention { get; set; } = true;
+    public bool AgentAlertDone { get; set; } = true;
+    public bool AgentUsageAlerts { get; set; }
+    public int AgentDailyBudget { get; set; }
+    public bool AgentSessionAlerts { get; set; }
+    public bool AgentAlertError { get; set; } = true;
+    [JsonIgnore] public bool WantsAgentDesktopAlerts => AgentDesktopAlerts && (AgentAlertAttention || AgentAlertDone || AgentAlertError);
 
     // —— 只有 Windows / Linux 版用到的设置 ——
     public DisplayMode DisplayMode { get; set; } = DisplayMode.Island;
+    public IslandStartMode IslandStartMode { get; set; } = IslandStartMode.Auto;
+    public bool LastAgentMode { get; set; }
     public SshBackend SshBackend { get; set; } = SshBackend.Auto;
     /// 桌面小章鱼的位置（物理像素，屏幕坐标）。
     public int? PetX { get; set; }

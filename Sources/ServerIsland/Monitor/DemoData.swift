@@ -8,6 +8,7 @@ enum DemoData {
         var s = AppSettings()
         var a = HostConfig(alias: "hpc-login", displayName: L("HPC 集群", "HPC Cluster"), kind: .slurm)
         a.auth = .interactive
+        a.readRemoteAgents = true
         a.prices = [PartitionPrice(partition: "", unit: .cpu, price: 0.03),
                     PartitionPrice(partition: "cpu", unit: .cpu, price: 0.04, note: L("64 节点 · 共 4096 核", "64 nodes · 4096 cores")),
                     PartitionPrice(partition: "gpu-v100", unit: .gpu, price: 2.5, note: L("16 节点 · V100 共 64 张GPU", "16 nodes · V100 64 GPUs"))]
@@ -222,59 +223,146 @@ extension DemoData {
         ]
     }
 
-    static let agentUsage: [String: Any] = [
-        "hasCost": true,
-        "today": ["tokens": Int64(8_400_000), "calls": 136, "cost": 4.72, "cache": 788],
-        "week": ["tokens": Int64(37_600_000)],
-        "days": [2_300_000, 5_100_000, 4_400_000, 7_900_000, 6_000_000, 3_500_000, 8_400_000] as [Int64],
-        "dashboard": [
-            "mix": [1_500_000, 400_000, 6_300_000, 200_000] as [Int64],
-            "tps": 94,
-            "models": [
-                ["model": "gpt-5.4", "tokens": Int64(5_300_000), "calls": 77, "cost": 2.85],
-                ["model": "claude-sonnet-4-6", "tokens": Int64(2_600_000), "calls": 43, "cost": 1.62],
-                ["model": "gemini-3-flash", "tokens": Int64(420_000), "calls": 13, "cost": 0.18],
-                ["model": "o4-mini", "tokens": Int64(80_000), "calls": 3, "cost": 0.07],
-            ],
-        ],
-        "tools": [
-            [
-                "app": "codex",
-                "today": [
-                    "calls": 77, "tokens": Int64(5_300_000), "cost": 2.85, "cache": 812, "tps": 102,
-                    "mix": [850_000, 250_000, 4_100_000, 100_000] as [Int64],
-                ],
-                "week": ["tokens": Int64(22_400_000)],
-                "days": [1_200_000, 3_100_000, 2_600_000, 4_500_000, 3_600_000, 2_100_000, 5_300_000] as [Int64],
+    static var agentUsage: [String: Any] {
+        func mod(_ name: String, tokens: Int64, calls: Int, err: Int = 0, cost: Double,
+                 cache: Int, ttft: Int, tps: Int, mix: [Int64],
+                 days: [Int64], hours: [Int64]) -> [String: Any] {
+            var d: [String: Any] = [
+                "model": name, "tokens": tokens, "calls": calls, "cost": cost,
+                "cache": cache, "ttft": ttft, "tps": tps, "mix": mix,
+                "days": days, "hours": hours,
+            ]
+            if err > 0 { d["err"] = err }
+            return d
+        }
+        let hGPT: [Int64] = [0, 0, 0, 0, 0, 0, 0, 0, 120_000, 420_000, 780_000, 620_000, 260_000, 540_000, 880_000, 790_000, 510_000, 280_000, 100_000, 0, 0, 0, 0, 0]
+        let hClaude: [Int64] = [0, 0, 0, 0, 0, 0, 0, 0, 60_000, 180_000, 320_000, 260_000, 180_000, 220_000, 400_000, 360_000, 310_000, 230_000, 80_000, 0, 0, 0, 0, 0]
+        let hFlash: [Int64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 20_000, 50_000, 60_000, 40_000, 60_000, 100_000, 90_000, 70_000, 10_000, 0, 0, 0, 0, 0, 0]
+        let hMini: [Int64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 10_000, 20_000, 10_000, 0, 10_000, 20_000, 10_000, 0, 0, 0, 0, 0, 0, 0, 0]
+        let dGPT: [Int64] = [1_200_000, 3_050_000, 2_550_000, 4_400_000, 3_500_000, 2_000_000, 5_200_000]
+        let dClaude: [Int64] = [900_000, 1_600_000, 1_400_000, 2_800_000, 1_800_000, 1_000_000, 2_600_000]
+        let dFlash: [Int64] = [200_000, 400_000, 400_000, 600_000, 600_000, 400_000, 500_000]
+        let dMini: [Int64] = [0, 50_000, 50_000, 100_000, 100_000, 100_000, 100_000]
+        let resetAt = Int64(Date().addingTimeInterval(5_400).timeIntervalSince1970)
+        return [
+            "hasCost": true,
+            "today": ["tokens": Int64(8_400_000), "calls": 136, "err": 2, "cost": 4.72, "cache": 788, "ttft": 420],
+            "week": [
+                "tokens": Int64(37_600_000), "calls": 592, "err": 5, "cost": 21.15, "cache": 764, "ttft": 450, "tps": 89,
+                "mix": [7_100_000, 1_850_000, 27_700_000, 950_000] as [Int64],
                 "models": [
-                    ["model": "gpt-5.4", "tokens": Int64(5_220_000), "calls": 74],
-                    ["model": "o4-mini", "tokens": Int64(80_000), "calls": 3],
+                    mod("gpt-5.4", tokens: 21_900_000, calls: 309, err: 2, cost: 11.75, cache: 804, ttft: 405, tps: 98, mix: [3_660_000, 1_060_000, 16_700_000, 480_000], days: dGPT, hours: hGPT),
+                    mod("claude-sonnet-4-6", tokens: 12_100_000, calls: 195, err: 2, cost: 7.65, cache: 745, ttft: 510, tps: 80, mix: [2_500_000, 560_000, 8_640_000, 400_000], days: dClaude, hours: hClaude),
+                    mod("gemini-3-flash", tokens: 3_100_000, calls: 73, err: 1, cost: 1.40, cache: 665, ttft: 370, tps: 88, mix: [800_000, 190_000, 2_060_000, 50_000], days: dFlash, hours: hFlash),
+                    mod("o4-mini", tokens: 500_000, calls: 15, cost: 0.35, cache: 638, ttft: 290, tps: 132, mix: [140_000, 40_000, 300_000, 20_000], days: dMini, hours: hMini),
                 ],
-            ],
-            [
-                "app": "claude",
-                "today": [
-                    "calls": 43, "tokens": Int64(2_600_000), "cost": 1.62, "cache": 764, "tps": 84,
-                    "mix": [520_000, 120_000, 1_860_000, 100_000] as [Int64],
-                ],
-                "week": ["tokens": Int64(12_100_000)],
-                "days": [900_000, 1_600_000, 1_400_000, 2_800_000, 1_800_000, 1_000_000, 2_600_000] as [Int64],
+            ] as [String: Any],
+            "month": [
+                "tokens": Int64(142_000_000), "calls": 2180, "err": 18, "cost": 79.40, "cache": 752, "ttft": 465, "tps": 86,
+                "mix": [27_000_000, 7_200_000, 104_200_000, 3_600_000] as [Int64],
                 "models": [
-                    ["model": "claude-sonnet-4-6", "tokens": Int64(2_600_000), "calls": 43],
+                    mod("gpt-5.4", tokens: 79_500_000, calls: 1140, err: 7, cost: 42.90, cache: 792, ttft: 425, tps: 94, mix: [13_600_000, 3_950_000, 60_250_000, 1_700_000], days: dGPT, hours: hGPT),
+                    mod("claude-sonnet-4-6", tokens: 46_500_000, calls: 730, err: 7, cost: 29.50, cache: 732, ttft: 520, tps: 78, mix: [9_600_000, 2_200_000, 33_100_000, 1_600_000], days: dClaude, hours: hClaude),
+                    mod("gemini-3-flash", tokens: 13_500_000, calls: 260, err: 3, cost: 5.70, cache: 650, ttft: 385, tps: 85, mix: [3_200_000, 900_000, 9_200_000, 200_000], days: dFlash, hours: hFlash),
+                    mod("o4-mini", tokens: 2_500_000, calls: 50, err: 1, cost: 1.30, cache: 615, ttft: 300, tps: 128, mix: [600_000, 150_000, 1_650_000, 100_000], days: dMini, hours: hMini),
                 ],
-            ],
-            [
-                "app": "opencode",
-                "today": [
-                    "calls": 16, "tokens": Int64(500_000), "cost": 0.25, "cache": 680, "tps": 91,
-                    "mix": [130_000, 30_000, 340_000, 0] as [Int64],
-                ],
-                "week": ["tokens": Int64(3_100_000)],
-                "days": [200_000, 400_000, 400_000, 600_000, 600_000, 400_000, 500_000] as [Int64],
+            ] as [String: Any],
+            "hours": [0, 0, 0, 0, 0, 0, 0, 0, 180_000, 620_000, 1_150_000, 940_000, 480_000, 820_000, 1_380_000, 1_240_000, 890_000, 520_000, 180_000, 0, 0, 0, 0, 0] as [Int64],
+            "days": [2_300_000, 5_100_000, 4_400_000, 7_900_000, 6_000_000, 3_500_000, 8_400_000] as [Int64],
+            "dashboard": [
+                "mix": [1_500_000, 400_000, 6_300_000, 200_000] as [Int64],
+                "tps": 94,
                 "models": [
-                    ["model": "gemini-3-flash", "tokens": Int64(500_000), "calls": 16],
+                    mod("gpt-5.4", tokens: 5_220_000, calls: 74, err: 1, cost: 2.78, cache: 817, ttft: 392, tps: 102, mix: [825_000, 240_000, 4_060_000, 95_000], days: dGPT, hours: hGPT),
+                    mod("claude-sonnet-4-6", tokens: 2_600_000, calls: 43, err: 1, cost: 1.62, cache: 764, ttft: 480, tps: 84, mix: [520_000, 120_000, 1_860_000, 100_000], days: dClaude, hours: hClaude),
+                    mod("gemini-3-flash", tokens: 500_000, calls: 16, cost: 0.25, cache: 680, ttft: 350, tps: 91, mix: [130_000, 30_000, 340_000, 0], days: dFlash, hours: hFlash),
+                    mod("o4-mini", tokens: 80_000, calls: 3, cost: 0.07, cache: 571, ttft: 270, tps: 138, mix: [25_000, 10_000, 40_000, 5_000], days: dMini, hours: hMini),
                 ],
             ],
-        ],
-    ]
+            "tools": [
+                [
+                    "app": "codex",
+                    "today": [
+                        "calls": 77, "err": 1, "tokens": Int64(5_300_000), "cost": 2.85, "cache": 812, "ttft": 390, "tps": 102,
+                        "mix": [850_000, 250_000, 4_100_000, 100_000] as [Int64],
+                    ] as [String: Any],
+                    "week": [
+                        "calls": 324, "err": 2, "tokens": Int64(22_400_000), "cost": 12.10, "cache": 798, "ttft": 410, "tps": 98,
+                        "mix": [3_800_000, 1_100_000, 17_000_000, 500_000] as [Int64],
+                        "models": [
+                            mod("gpt-5.4", tokens: 21_900_000, calls: 309, err: 2, cost: 11.75, cache: 804, ttft: 405, tps: 98, mix: [3_660_000, 1_060_000, 16_700_000, 480_000], days: dGPT, hours: hGPT),
+                            mod("o4-mini", tokens: 500_000, calls: 15, cost: 0.35, cache: 638, ttft: 290, tps: 132, mix: [140_000, 40_000, 300_000, 20_000], days: dMini, hours: hMini),
+                        ],
+                    ] as [String: Any],
+                    "month": [
+                        "calls": 1190, "err": 8, "tokens": Int64(82_000_000), "cost": 44.20, "cache": 785, "ttft": 430, "tps": 94,
+                        "mix": [14_200_000, 4_100_000, 61_900_000, 1_800_000] as [Int64],
+                        "models": [
+                            mod("gpt-5.4", tokens: 79_500_000, calls: 1140, err: 7, cost: 42.90, cache: 792, ttft: 425, tps: 94, mix: [13_600_000, 3_950_000, 60_250_000, 1_700_000], days: dGPT, hours: hGPT),
+                            mod("o4-mini", tokens: 2_500_000, calls: 50, err: 1, cost: 1.30, cache: 615, ttft: 300, tps: 128, mix: [600_000, 150_000, 1_650_000, 100_000], days: dMini, hours: hMini),
+                        ],
+                    ] as [String: Any],
+                    "hours": [0, 0, 0, 0, 0, 0, 0, 0, 120_000, 420_000, 780_000, 620_000, 260_000, 540_000, 880_000, 790_000, 510_000, 280_000, 100_000, 0, 0, 0, 0, 0] as [Int64],
+                    "days": [1_200_000, 3_100_000, 2_600_000, 4_500_000, 3_600_000, 2_100_000, 5_300_000] as [Int64],
+                    "models": [
+                        mod("gpt-5.4", tokens: 5_220_000, calls: 74, err: 1, cost: 2.78, cache: 817, ttft: 392, tps: 102, mix: [825_000, 240_000, 4_060_000, 95_000], days: dGPT, hours: hGPT),
+                        mod("o4-mini", tokens: 80_000, calls: 3, cost: 0.07, cache: 571, ttft: 270, tps: 138, mix: [25_000, 10_000, 40_000, 5_000], days: dMini, hours: hMini),
+                    ],
+                ],
+                [
+                    "app": "claude",
+                    "today": [
+                        "calls": 43, "err": 1, "tokens": Int64(2_600_000), "cost": 1.62, "cache": 764, "ttft": 480, "tps": 84,
+                        "mix": [520_000, 120_000, 1_860_000, 100_000] as [Int64],
+                    ] as [String: Any],
+                    "week": [
+                        "calls": 195, "err": 2, "tokens": Int64(12_100_000), "cost": 7.65, "cache": 745, "ttft": 510, "tps": 80,
+                        "mix": [2_500_000, 560_000, 8_640_000, 400_000] as [Int64],
+                        "models": [
+                            mod("claude-sonnet-4-6", tokens: 12_100_000, calls: 195, err: 2, cost: 7.65, cache: 745, ttft: 510, tps: 80, mix: [2_500_000, 560_000, 8_640_000, 400_000], days: dClaude, hours: hClaude),
+                        ],
+                    ] as [String: Any],
+                    "month": [
+                        "calls": 730, "err": 7, "tokens": Int64(46_500_000), "cost": 29.50, "cache": 732, "ttft": 520, "tps": 78,
+                        "mix": [9_600_000, 2_200_000, 33_100_000, 1_600_000] as [Int64],
+                        "models": [
+                            mod("claude-sonnet-4-6", tokens: 46_500_000, calls: 730, err: 7, cost: 29.50, cache: 732, ttft: 520, tps: 78, mix: [9_600_000, 2_200_000, 33_100_000, 1_600_000], days: dClaude, hours: hClaude),
+                        ],
+                    ] as [String: Any],
+                    "hours": hClaude,
+                    "days": dClaude,
+                    "models": [
+                        mod("claude-sonnet-4-6", tokens: 2_600_000, calls: 43, err: 1, cost: 1.62, cache: 764, ttft: 480, tps: 84, mix: [520_000, 120_000, 1_860_000, 100_000], days: dClaude, hours: hClaude),
+                    ],
+                    "window": ["tokens": Int64(1_420_000), "reset": resetAt] as [String: Any],
+                ],
+                [
+                    "app": "opencode",
+                    "today": [
+                        "calls": 16, "err": 0, "tokens": Int64(500_000), "cost": 0.25, "cache": 680, "ttft": 350, "tps": 91,
+                        "mix": [130_000, 30_000, 340_000, 0] as [Int64],
+                    ] as [String: Any],
+                    "week": [
+                        "calls": 73, "err": 1, "tokens": Int64(3_100_000), "cost": 1.40, "cache": 665, "ttft": 370, "tps": 88,
+                        "mix": [800_000, 190_000, 2_060_000, 50_000] as [Int64],
+                        "models": [
+                            mod("gemini-3-flash", tokens: 3_100_000, calls: 73, err: 1, cost: 1.40, cache: 665, ttft: 370, tps: 88, mix: [800_000, 190_000, 2_060_000, 50_000], days: dFlash, hours: hFlash),
+                        ],
+                    ] as [String: Any],
+                    "month": [
+                        "calls": 260, "err": 3, "tokens": Int64(13_500_000), "cost": 5.70, "cache": 650, "ttft": 385, "tps": 85,
+                        "mix": [3_200_000, 900_000, 9_200_000, 200_000] as [Int64],
+                        "models": [
+                            mod("gemini-3-flash", tokens: 13_500_000, calls: 260, err: 3, cost: 5.70, cache: 650, ttft: 385, tps: 85, mix: [3_200_000, 900_000, 9_200_000, 200_000], days: dFlash, hours: hFlash),
+                        ],
+                    ] as [String: Any],
+                    "hours": hFlash,
+                    "days": dFlash,
+                    "models": [
+                        mod("gemini-3-flash", tokens: 500_000, calls: 16, cost: 0.25, cache: 680, ttft: 350, tps: 91, mix: [130_000, 30_000, 340_000, 0], days: dFlash, hours: hFlash),
+                    ],
+                ],
+            ],
+        ]
+    }
 }

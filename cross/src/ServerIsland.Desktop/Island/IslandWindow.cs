@@ -191,7 +191,8 @@ public sealed class IslandWindow : Window
 
     IslandMode CurrentMode()
     {
-        var mode = IslandLayout.Mode(State.Hovering, _engine, _store.Settings.CollapsedStyle);
+        var mode = IslandLayout.Mode(State.Hovering, _engine, _store.Settings.CollapsedStyle,
+            agentMode: IslandLayout.PrefersAgentMode(_engine, _store.Settings));
         // 桌宠模式：收起状态由小章鱼自己显示，面板窗口只在提示 / 展开时出现。
         if (Floating && mode is IslandMode.Collapsed or IslandMode.Hidden) return IslandMode.Hidden;
         return mode;
@@ -202,7 +203,7 @@ public sealed class IslandWindow : Window
         State.Floating = Floating;
         _surface.Floating = Floating;
         if (!Floating && _surface.AnchorBottom) Reposition();
-        var hosts = _engine.OrderedHosts;
+        var hosts = _engine.CardHosts;
         var mode = CurrentMode();
         var contentHeight = State.ContentHeight(hosts, _store.Settings.FoldIdleHosts);
         var spec = IslandLayout.Spec(mode, State.Geometry, contentHeight, Floating);
@@ -350,24 +351,50 @@ public sealed class IslandWindow : Window
         _collapseTimer = null;
     }
 
-    public void SetHovering(bool on)
+    public void SetHovering(bool on, bool keepAgentMode = false)
     {
         CancelCollapse();
         CancelExpand();
-        if (State.Hovering == on) return;
+        if (State.Hovering == on)
+        {
+            if (on && keepAgentMode) { State.SelectAgentMode(true); Rebuild(); }
+            return;
+        }
         State.Hovering = on;
+        if (on) State.WaveUntil = DateTime.Now.AddSeconds(1.5);
         if (!on)
         {
             State.Page = IslandPage.List;
+            State.AgentSessionsTab = false;
             State.Pinned = false;
             State.ShowIdle = false;
         }
         else
         {
-            State.SelectAgentMode(IslandLayout.PrefersAgentMode(_engine));
+            var activeEvent = _engine.CurrentEvent;
+            if (!keepAgentMode)
+            {
+                if (activeEvent != null)
+                {
+                    State.SelectAgentMode(activeEvent.IsAgent);
+                    if (activeEvent.IsAgent) State.AgentSessionsTab = true;
+                }
+                else
+                {
+                    State.SelectAgentMode(IslandLayout.PrefersAgentMode(_engine, _store.Settings));
+                }
+            }
             _engine.DismissEvent();
         }
         Rebuild();
+    }
+
+    public void OpenAgentMode()
+    {
+        State.Page = IslandPage.List;
+        State.SelectAgentMode(true);
+        State.Pinned = true;
+        SetHovering(true, keepAgentMode: true);
     }
 
     /// 托盘图标：打开并固定面板 / 收起。

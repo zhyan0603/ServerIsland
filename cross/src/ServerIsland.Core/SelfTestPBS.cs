@@ -178,7 +178,12 @@ public static class SelfTestPBS
             RemoteScript.Build(new HostConfig("x", kind: HostKind.Slurm) { PathFilter = "/data" }),
         ];
         if (hasBash) check(scripts.All(s => SelfTest.BashSyntax(s).Code == 0), "PBS：列表 / 详情 / 取消 / 结束状态 / 目录过滤脚本 bash 语法正确");
-        check(scripts[2].Contains("qdel '1003[2]'") && scripts[3].Contains("qstat -x -f -t '1003[2]' '1001'"), "PBS：取消和结束状态用 PBS 的作业号");
+        check(scripts[2].Contains("qdel '1003[2]'") && scripts[3].Contains("si_qstat -t '1003[2]' '1001'"), "PBS：取消和结束状态用 PBS 的作业号");
+        if (hasBash) {
+            var torque = "qstat() { if [ \"$1\" = -x ]; then echo '<Data/>'; else printf 'Job Id: 1003[2].pbs01\\n    job_state = R\\n    Output_Path = node:/demo/out\\n'; fi; }\n";
+            var detailPBS = SelfTest.Bash(torque + scripts[1]);
+            check(detailPBS.Contains("job_state = R") && detailPBS.Contains("PATH /demo/out") && !detailPBS.Contains("<Data/>"), "PBS：Torque -x 成功返回 XML 时回退读取详情和日志路径");
+        }
 
         // —— 目录过滤 ——
         check(Parsers.PathMatches("/home/demo/LLZO/relax", ["~/LLZO"], "/home/demo")

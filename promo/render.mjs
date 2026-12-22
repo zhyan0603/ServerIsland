@@ -1,9 +1,9 @@
 // 逐帧渲染发布视频：无头 Chrome 调用 renderFrame(t) → 截图 → 管道送进 FFmpeg。
 // 画面是时间的纯函数，所以与渲染速度无关，帧间隔严格均匀，不会掉帧。
 //
-//   node promo/render.mjs                   # 完整视频 → promo/out/ServerIsland-v0.1.mp4
-//   node promo/render.mjs --vertical        # 竖屏版（1080×1920，手机）→ promo/out/ServerIsland-v0.1-vertical.mp4
-//   node promo/render.mjs --en              # 英文版 → promo/out/ServerIsland-v0.1-en.mp4（可以和 --vertical 一起用）
+//   node promo/render.mjs                   # 完整视频 → promo/out/ServerIsland-v0.6.0.mp4
+//   node promo/render.mjs --vertical        # 竖屏版（1080×1920，手机）→ promo/out/ServerIsland-v0.6.0-vertical.mp4
+//   node promo/render.mjs --en              # 英文版 → promo/out/ServerIsland-v0.6.0-en.mp4（可以和 --vertical 一起用）
 //   node promo/render.mjs --stills 2,5,12   # 只导出这些时刻（秒）的静帧，便于检查
 //   node promo/render.mjs --from 20 --to 26 # 只渲染一段（调试用）
 import { spawn } from "node:child_process";
@@ -55,7 +55,7 @@ if (stills) {
 const from = Number(opt("--from", 0)), to = Number(opt("--to", DURATION));
 const partial = from > 0 || to < DURATION;
 const suffix = (EN ? "-en" : "") + (VERT ? "-vertical" : "");
-const video = join(OUT, partial ? `part-${from}-${to}${suffix}.mp4` : `ServerIsland-v0.1${suffix}.mp4`);
+const video = join(OUT, partial ? `part-${from}-${to}${suffix}.mp4` : `ServerIsland-v0.6.0${suffix}.mp4`);
 const total = Math.round((to - from) * FPS);
 
 // 音乐：响度标准化到 -14 LUFS（视频平台常用）

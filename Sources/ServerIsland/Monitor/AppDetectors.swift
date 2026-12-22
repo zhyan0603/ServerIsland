@@ -5,7 +5,7 @@ import Foundation
 /// 与任务列表在同一次 SSH 轮询中完成，只对任务的工作目录做 `tail -n 1` / `awk` 这类轻量读取。
 /// 新增软件时：在 `script` 里加一个分支输出 key=value，再在 `parse` 里解析即可。
 struct AppProgress: Equatable {
-    enum Kind: String { case nep, gnep, torchnep, mace, deepmd, gpumd, vasp, lammps, custom }
+    enum Kind: String { case nep, gnep, wpt, torchnep, mace, deepmd, hyff, gpumd, vasp, lammps, custom }
     /// VASP 的计算类型。
     enum VaspMode: String { case md, relax, scf, neb }
 
@@ -35,6 +35,38 @@ struct AppProgress: Equatable {
     /// 正常结束标记（VASP 的 OUTCAR 计时段、LAMMPS 的 Total wall time、自定义规则的结束文字）。
     /// nil：这种软件 / 规则没有结束标记。
     var endMarker: Bool?
+    var finalEnergy: Double?
+    var finalForce: Double?
+    var converged = false
+
+    var dpaVersion: Int?
+    var batch: String?
+    var isTraining: Bool { [.nep, .gnep, .wpt, .torchnep, .mace, .hyff, .deepmd].contains(kind) }
+
+    var trainingPosition: String {
+        guard let current else { return "—" }
+        let shown = batch == nil ? current : ceil(current)
+        let counts = Self.compact(shown) + (total.map { " / " + Self.compact($0) } ?? "")
+        return (unit == "epoch" ? "Epoch " + counts : counts + " " + unit)
+            + (batch.map { "  ·  Batch " + $0 } ?? "")
+    }
+
+    var speedLabel: String? {
+        guard let rate, rate > 0 else { return nil }
+        if rate < 0.1 && unit == "epoch" { return Format.duration(1 / rate) + " / epoch" }
+        return Self.compact(rate) + " " + unit + "/s"
+    }
+    var resultSummary: String {
+        var parts = [title, summary]
+        for loss in losses where !["L1", "L2"].contains(loss.label) && !summary.contains(loss.label + " ") {
+            parts.append(loss.label + " " + Self.sci(loss.value))
+        }
+        if let e = finalEnergy { parts.append(String(format: "E(σ→0) %.6f eV", e)) }
+        if let f = finalForce { parts.append(String(format: "Fmax %.4g eV/Å", f)) }
+        if converged { parts.append(L("结构已收敛", "Relaxation converged")) }
+        if !finished { parts.insert(L("末次采样", "Last sample"), at: 0) }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
     var vaspMode: VaspMode?
     /// NEB：正向能垒（最高点 − 初态，eV；没有初态 OUTCAR 时为 nil）、中间像点里最大的 VTST 力、中间像点数。
     var nebBarrier: Double?
@@ -52,9 +84,13 @@ struct AppProgress: Equatable {
         switch kind {
         case .nep: return L("NEP 训练", "NEP training")
         case .gnep: return L("GNEP 训练", "GNEP training")
+        case .wpt: return L("WPT 训练", "WPT training")
         case .torchnep: return L("TorchNEP 训练", "TorchNEP training")
         case .mace: return L("MACE 训练", "MACE training")
-        case .deepmd: return L("DeePMD 训练", "DeePMD training")
+        case .deepmd:
+            if let dpaVersion { return L("DPA-\(dpaVersion) 训练", "DPA-\(dpaVersion) training") }
+            return L("DeePMD 训练", "DeePMD training")
+        case .hyff: return L("HyFF 训练", "HyFF training")
         case .gpumd: return L("GPUMD 模拟", "GPUMD MD")
         case .vasp:
             switch vaspMode ?? .scf {
@@ -71,7 +107,7 @@ struct AppProgress: Equatable {
     var unit: String {
         switch kind {
         case .nep: return L("代", "gen")
-        case .gnep, .torchnep, .mace: return "epoch"
+        case .gnep, .wpt, .torchnep, .mace, .hyff: return "epoch"
         case .gpumd, .lammps, .deepmd: return L("步", "steps")
         case .vasp:
             switch vaspMode ?? .scf {
@@ -111,7 +147,7 @@ struct AppProgress: Equatable {
             parts.append(tot.map { "\(cur)/\($0)\(u)" } ?? "\(cur)\(u)")
         }
         switch kind {
-        case .nep, .gnep, .torchnep, .mace:
+        case .nep, .gnep, .wpt, .torchnep, .mace, .hyff:
             if let l = losses.first { parts.append("\(l.label) \(Self.sci(l.value))") }
         case .deepmd:
             // 损失已按 能量 → 力 排好（有验证集时先验证集），摘要显示前两项
@@ -301,16 +337,29 @@ enum AppDetectors {
             printf '\(marker)DIR %s|%s\\n' "$id" "$d"; echo kind=torchnep; echo "file=$tf"; o=$(dirname "$d/$tf")
             echo "hdr=$(head -n 1 "$d/$tf" | cut -c1-300)"; echo "last=$(tail -n 1 "$d/$tf" | cut -c1-300)"
             head -n 300 "$o/output.log" 2>/dev/null | grep -a '^Training: epochs' | tail -n 1 | sed 's/^/sched=/'
-            awk '$1=="epoch" && $2~/^[0-9]+$/ {print "total="$2; exit}' "$d/nep.in" 2>/dev/null
+            awk '{ sub(/\\r$/, "") } $1=="epoch" && $2~/^[0-9]+$/ {print "total="$2; exit}' "$d/nep.in" 2>/dev/null
             tail -n 40 "$o/output.log" 2>/dev/null | grep -qa '^Done\\. Best loss' && echo done=1
             echo "mtime=$(stat -c %Y "$d/$tf" 2>/dev/null)"
           elif [ -f "$d/loss.out" ] && [ -f "$d/nep.in" ]; then
-            printf '\(marker)DIR %s|%s\\n' "$id" "$d"; echo kind=nep
-            awk '$1=="generation" && $2~/^[0-9]+$/ {print "total="$2; exit}' "$d/nep.in"
-            echo "last=$(tail -n 8 "$d/loss.out" | grep -v '^[[:space:]]*#' | tail -n 1)"; echo "mtime=$(stat -c %Y "$d/loss.out" 2>/dev/null)"
+            printf '\(marker)DIR %s|%s\\n' "$id" "$d"
+            hdr=$( { head -n 8 "$d/loss.out"; tail -n 12 "$d/loss.out"; } 2>/dev/null | grep -a '^# columns ' | tail -n 1 | tr -d '\\r' )
+            ep=$(awk '{ sub(/\\r$/, "") } $1=="epoch" && $2~/^[0-9]+$/ {print $2; exit}' "$d/nep.in")
+            gn=$(awk '{ sub(/\\r$/, "") } $1=="generation" && $2~/^[0-9]+$/ {print $2; exit}' "$d/nep.in")
+            is_wpt=0
+            case "$hdr" in "# columns epoch "*) is_wpt=1;; "# columns generation "*) is_wpt=0;; *) [ -n "$ep" ] && [ -z "$gn" ] && is_wpt=1;; esac
+            if [ "$is_wpt" = 1 ]; then
+              echo kind=wpt
+              [ -n "$hdr" ] && echo "hdr=$hdr"
+              [ -n "$ep" ] && echo "total=$ep"
+              (cd "$d" 2>/dev/null && ls -td -- log *.log *.out 2>/dev/null | grep -vE '^(loss|descriptor|.*_(train|test))\\.out$' | head -n 5) | while IFS= read -r x; do [ -f "$d/$x" ] || continue; if head -n 60 "$d/$x" 2>/dev/null | grep -qaE 'Wisevolve Potential Trainer|Started running WPT\\.'; then tail -n 30 "$d/$x" 2>/dev/null | grep -qa 'Finished running WPT\\.' && echo done=1; break; elif tail -n 30 "$d/$x" 2>/dev/null | grep -qa 'Finished running WPT\\.'; then echo done=1; break; fi; done
+            else
+              echo kind=nep
+              [ -n "$gn" ] && echo "total=$gn"
+            fi
+            echo "last=$(tail -n 8 "$d/loss.out" | grep -v '^[[:space:]]*#' | tail -n 1 | tr -d '\\r')"; echo "mtime=$(stat -c %Y "$d/loss.out" 2>/dev/null)"
           elif [ -f "$d/loss.out" ] && [ -f "$d/gnep.in" ]; then
             printf '\(marker)DIR %s|%s\\n' "$id" "$d"; echo kind=gnep
-            awk '$1=="epoch" && $2~/^[0-9]+$/ {print "total="$2; exit}' "$d/gnep.in"
+            awk '{ sub(/\\r$/, "") } $1=="epoch" && $2~/^[0-9]+$/ {print "total="$2; exit}' "$d/gnep.in"
             echo "last=$(tail -n 1 "$d/loss.out")"; echo "mtime=$(stat -c %Y "$d/loss.out" 2>/dev/null)"
           elif ml=$(cd "$d" 2>/dev/null && ls -td -- logs/*.log 2>/dev/null | grep -v '_debug\\.log$' | head -n 1); [ -n "$ml" ] && head -n 20 "$d/$ml" | grep -qa 'MACE version'; then
             printf '\(marker)DIR %s|%s\\n' "$id" "$d"; echo kind=mace; echo "file=$ml"; t=$(basename "$ml" .log); r="$d/results/${t}_train.txt"
@@ -322,7 +371,7 @@ enum AppDetectors {
           elif [ -f "$d/lcurve.out" ] && head -n 1 "$d/lcurve.out" | grep -qa '^#.*step'; then
             printf '\(marker)DIR %s|%s\\n' "$id" "$d"; echo kind=deepmd
             lg=$(cd "$d" 2>/dev/null && ls -td -- log *.log *.out 2>/dev/null | grep -vx 'lcurve\\.out' | head -n 5)
-            sg=$( { echo lcurve.out; printf '%s\\n' "$lg"; } | while IFS= read -r x; do [ -n "$x" ] && stat -c '%Y.%s' -- "$d/$x" 2>/dev/null; done | tr '\\n' ' ')
+            sg=$( { echo lcurve.out; echo input.json; echo out.json; printf '%s\\n' "$lg"; } | while IFS= read -r x; do [ -n "$x" ] && stat -c '%Y.%s' -- "$d/$x" 2>/dev/null; done | tr '\\n' ' ')
             if si_same "$d" "$sg"; then echo same=1; else echo "sig=$sg"
             echo "hdr=$(head -n 1 "$d/lcurve.out" | cut -c1-400)"
             echo "last=$(tail -n 8 "$d/lcurve.out" | grep -v '^[[:space:]]*#' | tail -n 1 | cut -c1-400)"
@@ -331,8 +380,60 @@ enum AppDetectors {
               if [ -n "$s" ] || printf '%s\\n' "$t" | grep -qa 'DEEPMD'; then [ -n "$s" ] && echo "logsteps=$s"
                 printf '%s\\n' "$t" | grep -qa 'Trained model has been saved to\\|average training time' && echo done=1; break; fi
             done
+            cat "$d/input.json" "$d/out.json" 2>/dev/null | grep -aioE '"type"[[:space:]]*:[[:space:]]*"dpa[0-9]+"' | head -n 1 | tr -dc '0-9\\n' | sed 's/^/dpa=/'
             cat "$d/input.json" "$d/out.json" 2>/dev/null | grep -ao '"\\(numb_steps\\|num_steps\\|stop_batch\\)"[[:space:]]*:[[:space:]]*[0-9]*' | head -n 1 | sed 's/.*:[[:space:]]*/steps=/'
             echo "mtime=$(stat -c %Y "$d/lcurve.out" 2>/dev/null)"; fi
+          elif [ -f "$d/train_config.json" ] && grep -qa '"ewald_cache_mib"\\|"muon_lr_ratio"' "$d/train_config.json"; then
+            printf '\(marker)DIR %s|%s\\n' "$id" "$d"; echo kind=hyff
+            lg=$(cd "$d" 2>/dev/null && ls -td -- log *.log *.out 2>/dev/null | head -n 5)
+            sg=$( { printf '%s\\n' train_config.json metrics.jsonl checkpoint.json train_summary.json; printf '%s\\n' "$lg"; } | while IFS= read -r x; do [ -n "$x" ] && stat -c '%Y.%s' -- "$d/$x" 2>/dev/null; done | tr '\\n' ' ')
+            if si_same "$d" "$sg"; then echo same=1; else echo "sig=$sg"
+            grep -ao '"epochs"[[:space:]]*:[[:space:]]*[0-9]*' "$d/train_config.json" | head -n 1 | sed 's/.*:[[:space:]]*/total=/'
+            if [ -f "$d/metrics.jsonl" ]; then
+              tail -n 20 "$d/metrics.jsonl" | awk '
+              function jnum(s, k,   p, t) {
+                p = "\\"" k "\\"[ \\t]*:[ \\t]*[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?"
+                if (match(s, p)) { t = substr(s, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*/, "", t); return t }
+                return ""
+              }
+              {
+                e = jnum($0, "epoch"); tl = jnum($0, "train_loss")
+                if (e != "") { ep = e; tloss = tl; es = ($0 ~ /"early_stopped"[ \\t]*:[ \\t]*true/) ? 1 : 0 }
+                vl = jnum($0, "loss")
+                if (vl != "") { vloss = vl; ve = jnum($0, "energy_mae_meV_atom"); vf = jnum($0, "force_mae_meV_A"); vs = jnum($0, "stress_mae_GPa") }
+              }
+              END {
+                if (ep != "") printf "mep=%s\\ntloss=%s\\nvloss=%s\\nve=%s\\nvf=%s\\nvs=%s\\n", ep, tloss, vloss, ve, vf, vs
+                if (es) print "done=1"
+              }'
+            fi
+            lf=$(printf '%s\\n' "$lg" | while IFS= read -r x; do [ -f "$d/$x" ] || continue; if head -n 30 "$d/$x" | grep -qa 'HyFF Unified Trainer' || tail -n 30 "$d/$x" | grep -qaE '^[[:space:]]*(ep[[:space:]]+[0-9]+/|\\[Epoch[[:space:]]+[0-9]+)'; then printf '%s\\n' "$x"; break; fi; done)
+            if [ -n "$lf" ]; then
+              echo "file=$lf"
+              [ -f "$d/metrics.jsonl" ] && [ "$d/$lf" -nt "$d/metrics.jsonl" ] && echo log_newer=1
+              tail -n 60 "$d/$lf" | awk '
+              /^[ \\t]*ep[ \\t]+[0-9]+\\/[0-9]+[ \\t]+\\[[ \\t]*[0-9]+\\/[0-9]+\\]/ {
+                s = $0
+                sub(/^[ \\t]*ep[ \\t]+/, "", s); split(s, a, "/"); ep = a[1] + 0; tot = a[2] + 0
+                sub(/^[^\\[]*\\[[ \\t]*/, "", s); split(s, c, "/"); st = c[1] + 0; stot = c[2] + 0
+                l = ""
+                if (match($0, /loss=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) l = substr($0, RSTART + 5, RLENGTH - 5)
+                last_step = ep "/" tot "|" st "/" stot "|" l; is_epoch = 0
+              }
+              /^\\[Epoch[ \\t]+[0-9]+\\/[0-9]+\\]/ {
+                s = $0; sub(/^\\[Epoch[ \\t]+/, "", s); split(s, a, "/"); eep = a[1] + 0; etot = a[2] + 0; el = ""
+                if (match($0, /train_loss=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) el = substr($0, RSTART + 11, RLENGTH - 11)
+                last_ep = eep "/" etot "|" el; is_epoch = 1
+              }
+              /^\\[EarlyStop\\]/ { es = 1 }
+              END {
+                if (last_step != "") print "step=" last_step
+                if (last_ep != "") print "ep=" last_ep
+                print "at_ep=" (is_epoch + 0)
+                if (es) print "done=1"
+              }'
+            fi
+            echo "mtime=$(stat -c %Y "$d/metrics.jsonl" ${lf:+"$d/$lf"} "$d/checkpoint.json" 2>/dev/null | sort -n | tail -n 1)"; fi
           elif [ -f "$d/run.in" ] && { [ -f "$d/neighbor.out" ] || [ -f "$d/thermo.out" ]; }; then
             printf '\(marker)DIR %s|%s\\n' "$id" "$d"; echo kind=gpumd
             sg=$(stat -c '%Y.%s' "$d/run.in" "$d/neighbor.out" "$d/thermo.out" 2>/dev/null | tr '\\n' ' ')
@@ -364,7 +465,7 @@ enum AppDetectors {
             \(vaspIncarAwk) "$d/INCAR"
             tail -n 3000 "$d/OSZICAR" | \(vaspOszicarAwk)
             if [ -f "$d/OUTCAR" ]; then
-              if tail -n 400 "$d/OUTCAR" | grep -q 'General timing and accounting'; then echo done=1; else echo done=0; fi
+              tail -n 400 "$d/OUTCAR" | awk '/General timing and accounting/ {done=1} /reached required accuracy - stopping structural energy minimisation/ {conv=1} /energy  without entropy/ {e=$NF} /FORCES: max atom, RMS/ {f=$5} END {print "done=" (done+0); if(done){print "conv=" (conv+0); print "sigma0=" e; print "fmax=" f} }'
             fi
             echo "mtime=$(stat -c %Y "$d/OSZICAR" 2>/dev/null)"; fi
           elif [ -f "$d/log.lammps" ]; then
@@ -424,6 +525,23 @@ enum AppDetectors {
                         p.losses.removeAll { $0.label.hasSuffix("-test") }
                     }
                 }
+            case .wpt:
+                // WPT 按 epoch 训练（nep.in 默认 epoch = 800）；loss.out 表头为 `# columns epoch loss L1 L2 ... lr`。
+                if let t = kv["total"].flatMap(Double.init), t > 0 { p.total = t } else {
+                    p.total = 800
+                    p.hasTarget = false
+                }
+                let nums = (kv["last"] ?? "").split(separator: " ").compactMap { Double($0) }
+                guard !nums.isEmpty else { return }
+                p.current = nums[0]
+                let labels = Array(wptLossLabels(header: kv["hdr"], columns: nums.count).dropFirst())
+                for (i, v) in nums.dropFirst().enumerated() where i < labels.count {
+                    p.losses.append(.init(label: labels[i], value: v))
+                }
+                let tests = p.losses.filter { $0.label.hasSuffix("-test") }
+                if !tests.isEmpty, tests.allSatisfy({ $0.value == 0 }) {
+                    p.losses.removeAll { $0.label.hasSuffix("-test") }
+                }
             case .torchnep:
                 // output.log 里的 "Training: epochs 1..200"（续跑时是 101..200），其次是 nep.in 的 epoch
                 if let s = kv["sched"], let m = s.range(of: #"\.\.(\d+)"#, options: .regularExpression) {
@@ -454,6 +572,7 @@ enum AppDetectors {
                 // 目标：日志里 "Start to train N steps"（num_epochs 换算后的实际步数）优先，其次输入 JSON 的 numb_steps
                 p.total = (kv["logsteps"] ?? kv["steps"]).flatMap(Double.init).flatMap { $0 > 0 ? $0 : nil }
                 p.hasTarget = p.total != nil
+                p.dpaVersion = kv["dpa"].flatMap(Int.init)
                 p.dataFile = "lcurve.out"
                 let names = deepmdLabels(kv["hdr"] ?? "")
                 let cols = (kv["last"] ?? "").split(separator: " ").map(String.init)
@@ -469,6 +588,12 @@ enum AppDetectors {
                     let ra = deepmdRank(a.element.label), rb = deepmdRank(b.element.label)
                     return ra != rb ? ra < rb : a.offset < b.offset
                 }.map(\.element)
+            case .hyff:
+                guard let h = parseHyff(kv) else { return }
+                p.current = h.current; p.total = h.total; p.hasTarget = h.total != nil
+                p.dataFile = kv["file"]
+                p.batch = h.batch
+                p.losses = h.losses
             case .gpumd:
                 p.total = kv["total"].flatMap(Double.init)
                 p.hasTarget = p.total != nil
@@ -484,6 +609,11 @@ enum AppDetectors {
             case .vasp:
                 guard let v = parseVasp(kv) else { return }
                 p.vaspMode = v.mode; p.current = v.current; p.total = v.total; p.hasTarget = v.total != nil
+                if p.endMarker == true && v.mode != .neb {
+                    p.finalEnergy = kv["sigma0"].flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil }
+                    p.finalForce = kv["fmax"].flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil }
+                    p.converged = v.mode == .relax && kv["conv"] == "1"
+                }
                 if v.mode == .neb {
                     let n = parseNeb(nebImgs, images: kv["images"].flatMap(Int.init))
                     p.nebBarrier = n.barrier; p.nebForce = n.force; p.nebImages = kv["images"].flatMap(Int.init)
@@ -603,6 +733,29 @@ enum AppDetectors {
         }
     }
 
+    /// WPT loss.out 各列的名字：优先从 `# columns epoch loss ... lr` 表头映射，缺表头时按列数兜底（11 列 NEP、15 列 qNEP）。
+    static func wptLossLabels(header: String? = nil, columns n: Int) -> [String] {
+        let map: [String: String] = [
+            "epoch": "epoch", "loss": "Loss", "total": "Total", "L1": "L1", "L2": "L2",
+            "rmse_energy_train": "Energy", "rmse_force_train": "Force", "rmse_virial_train": "Virial",
+            "rmse_charge_train": "Charge", "rmse_bec_train": "BEC",
+            "rmse_energy_test": "E-test", "rmse_force_test": "F-test", "rmse_virial_test": "V-test",
+            "rmse_charge_test": "Q-test", "rmse_bec_test": "Z-test", "lr": "lr",
+        ]
+        if let h = header, h.hasPrefix("# columns ") {
+            let cols = h.dropFirst(10).split(separator: " ").map { map[String($0)] ?? String($0) }
+            if !cols.isEmpty { return cols }
+        }
+        let head = ["epoch", "Loss", "L1", "L2"]
+        switch n {
+        case 15: return head + ["Energy", "Force", "Virial", "Charge", "BEC", "E-test", "F-test", "V-test", "Q-test", "Z-test", "lr"]
+        case 14: return head + ["Energy", "Force", "Virial", "Charge", "BEC", "E-test", "F-test", "V-test", "Q-test", "Z-test"]
+        case 11: return head + ["Energy", "Force", "Virial", "E-test", "F-test", "V-test", "lr"]
+        case 7...: return head + ["Energy", "Force", "Virial", "E-test", "F-test", "V-test"]
+        default: return ["epoch", "Loss", "Energy", "Force", "Virial"]
+        }
+    }
+
     /// TorchNEP loss.out 的表头 → 每列的名字（含第一列 epoch）：`rmse_e(eV/atom)` → `E (eV/atom)`，`loss` → `Loss`。
     static func torchnepLabels(_ header: String) -> [String] {
         let short = ["e": "E", "f": "F", "v": "V", "stress": "S"]
@@ -656,6 +809,59 @@ enum AppDetectors {
             values.append(.init(label: unit.isEmpty ? name : "\(name) (\(unit))", value: v))
         }
         return (ep, values)
+    }
+
+    /// HyFF：合并 metrics.jsonl（按 epoch）与训练日志（按 batch），同一 epoch 内也能看到实时进度与 loss。
+    static func parseHyff(_ kv: [String: String]) -> (current: Double, total: Double?, losses: [AppProgress.Value], batch: String?)? {
+        let stepParts = (kv["step"] ?? "").split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        let epFrac = stepParts.count >= 1 ? stepParts[0].split(separator: "/").compactMap { Int($0) } : []
+        let batchFrac = stepParts.count >= 2 ? stepParts[1].split(separator: "/").compactMap { Int($0) } : []
+        let stepEp = epFrac.count == 2 ? epFrac[0] : nil
+        let stepTot = epFrac.count == 2 ? epFrac[1] : nil
+        let stepLoss = stepParts.count >= 3 ? Double(stepParts[2]) : nil
+
+        let epParts = (kv["ep"] ?? "").split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        let logEpPair = epParts.count >= 1 ? epParts[0].split(separator: "/").compactMap { Int($0) } : []
+        let logEp = logEpPair.count == 2 ? logEpPair[0] : nil
+        let logTot = logEpPair.count == 2 ? logEpPair[1] : nil
+        let epLoss = epParts.count >= 2 ? Double(epParts[1]) : nil
+
+        let total = kv["total"].flatMap(Double.init).flatMap { $0 > 0 ? $0 : nil }
+            ?? (stepTot ?? logTot).flatMap { $0 > 0 ? Double($0) : nil }
+        let mep = kv["mep"].flatMap(Double.init)
+        let maxLogEp = [stepEp, logEp].compactMap { $0 }.max()
+        let staleMetrics = kv["log_newer"] == "1" && mep != nil && maxLogEp != nil && Int(mep!) > maxLogEp!
+
+        var logProgress: Double?
+        let atEp = kv["at_ep"] == "1"
+        if atEp, let le = logEp {
+            logProgress = Double(le)
+        } else if let se = stepEp, batchFrac.count == 2, batchFrac[1] > 0 {
+            logProgress = Double(max(se - 1, 0)) + min(Double(batchFrac[0]) / Double(batchFrac[1]), 1.0)
+        } else if let le = logEp {
+            logProgress = Double(le)
+        }
+
+        let current: Double? = staleMetrics ? logProgress : [mep, logProgress].compactMap { $0 }.max()
+        guard let cur = current else { return nil }
+        if let t = total, cur > t * 1.000001 { return nil }
+
+        let inNewEpoch = !atEp && stepLoss != nil && (staleMetrics || (stepEp ?? 0) > Int(mep ?? 0))
+        let trainLoss = inNewEpoch ? stepLoss : (staleMetrics ? (epLoss ?? stepLoss) : (kv["tloss"].flatMap(Double.init) ?? epLoss ?? stepLoss))
+        let valLoss = staleMetrics ? nil : kv["vloss"].flatMap(Double.init)
+        var values: [AppProgress.Value] = []
+        if let tl = trainLoss, tl.isFinite {
+            values.append(.init(label: valLoss != nil ? "Train" : "Loss", value: tl))
+        }
+        if let vl = valLoss, vl.isFinite { values.append(.init(label: "Val", value: vl)) }
+        if !staleMetrics {
+            if let ve = kv["ve"].flatMap(Double.init), ve.isFinite { values.append(.init(label: "MAE E", value: ve)) }
+            if let vf = kv["vf"].flatMap(Double.init), vf.isFinite { values.append(.init(label: "MAE F", value: vf)) }
+            if let vs = kv["vs"].flatMap(Double.init), vs.isFinite { values.append(.init(label: "MAE S", value: vs)) }
+        }
+        let batch = !atEp && logProgress == cur && batchFrac.count == 2 && batchFrac[0] > 0 && batchFrac[0] <= batchFrac[1]
+            ? "\(batchFrac[0])/\(batchFrac[1])" : nil
+        return (cur, total, values, batch)
     }
 }
 

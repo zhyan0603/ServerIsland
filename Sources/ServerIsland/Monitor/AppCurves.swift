@@ -61,7 +61,8 @@ enum AppCurves {
     /// 哪些任务有曲线：NEP / GNEP / TorchNEP / MACE 训练、VASP 结构优化（能量 + 最大力）。
     static func sources(for app: AppProgress) -> [Source] {
         switch app.kind {
-        case .nep, .gnep: return [.loss(path: app.dir + "/loss.out", kind: app.kind)]
+        case .nep, .gnep, .wpt: return [.loss(path: app.dir + "/loss.out", kind: app.kind)]
+        case .hyff: return [.loss(path: app.dir + "/metrics.jsonl", kind: .hyff)]
         case .torchnep, .mace, .deepmd: return app.dataFile.map { [.loss(path: app.dir + "/" + $0, kind: app.kind)] } ?? []
         case .vasp where app.vaspMode == .relax: return [.vaspEnergy(path: app.dir + "/OSZICAR"), .vaspForce(path: app.dir + "/OUTCAR")]
         case .vasp where app.vaspMode == .neb: return [.neb(dir: app.dir)]
@@ -92,6 +93,7 @@ enum AppCurves {
     static func script(_ src: Source, offset: Int, head: String) -> String {
         if case .vaspForce = src { return forceScript(src.path, offset: offset, head: head) }
         if case .neb(let dir) = src { return nebScript(dir) }
+        if case .loss(let path, .hyff) = src { return hyffScript(path, offset: offset, head: head) }
         let filter: String
         var extra = ""
         switch src {
@@ -166,6 +168,59 @@ enum AppCurves {
 """
     }
 
+    /// HyFF：优先增量读 metrics.jsonl（按 epoch，至少 2 行后启用）；第 1 轮尚未结束时退回训练日志里的每步 loss。
+    static func hyffScript(_ path: String, offset: Int, head: String) -> String {
+        """
+        f=\(SSHRunner.shellQuote(path))
+        d=$(dirname "$f")
+        off=\(max(0, offset))
+        m=0
+        if [ -f "$f" ]; then
+          n=$(wc -l < "$f" | tr -d ' ')
+          if [ "$n" -ge 2 ]; then m=1; fi
+        fi
+        if [ "$m" -eq 1 ]; then
+          h="ep|$(head -n 1 "$f" | cut -c1-170)"
+          if [ "$h" != \(SSHRunner.shellQuote(head)) ] || [ "$n" -lt "$off" ]; then off=0; echo reset=1; fi
+          if [ $((n - off)) -gt \(maxRows) ]; then off=$((n - \(maxRows))); echo reset=1; fi
+          echo "n=$n"; echo "head=$h"
+          tail -n +$((off + 1)) "$f" | head -n $((n - off)) | awk '
+          function jnum(s, k,   p, t) {
+            p = "\\"" k "\\"[ \\t]*:[ \\t]*[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?"
+            if (match(s, p)) { t = substr(s, RSTART, RLENGTH); sub(/^[^:]*:[ \\t]*/, "", t); return t }
+            return "-1"
+          }
+          {
+            e = jnum($0, "epoch"); tl = jnum($0, "train_loss")
+            if (e != "-1" && tl != "-1") print e, tl, jnum($0, "loss"), jnum($0, "energy_mae_meV_atom"), jnum($0, "force_mae_meV_A"), jnum($0, "stress_mae_GPa")
+          }' | sed 's/^/row=/'
+        else
+          lf=$(cd "$d" 2>/dev/null && ls -td -- log *.log *.out 2>/dev/null | head -n 5 | while IFS= read -r x; do [ -f "$d/$x" ] || continue; if head -n 30 "$d/$x" | grep -qa 'HyFF Unified Trainer' || tail -n 30 "$d/$x" | grep -qaE '^[[:space:]]*ep[[:space:]]+[0-9]+/'; then printf '%s\\n' "$x"; break; fi; done)
+          if [ -z "$lf" ]; then echo '\(marker)NOFILE'; exit 0; fi
+          f="$d/$lf"
+          n=$(wc -l < "$f" | tr -d ' ')
+          h="step|$(head -n 1 "$f" | cut -c1-170)"
+          if [ "$h" != \(SSHRunner.shellQuote(head)) ] || [ "$n" -lt "$off" ]; then off=0; echo reset=1; fi
+          if [ $((n - off)) -gt \(maxRows) ]; then off=$((n - \(maxRows))); echo reset=1; fi
+          echo "n=$n"; echo "head=$h"
+          tail -n +$((off + 1)) "$f" | head -n $((n - off)) | awk '
+          /^[ \\t]*ep[ \\t]+[0-9]+\\/[0-9]+[ \\t]+\\[[ \\t]*[0-9]+\\/[0-9]+\\]/ {
+            s = $0; sub(/^[ \\t]*ep[ \\t]+/, "", s); split(s, a, "/"); ep = a[1] + 0
+            sub(/^[^\\[]*\\[[ \\t]*/, "", s); split(s, c, "/"); st = c[1] + 0; stot = c[2] + 0
+            if (stot <= 0) next
+            x = (ep - 1) + st / stot
+            l = "-1"; e = "-1"; f = "-1"; stv = "-1"
+            if (match($0, /loss=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) l = substr($0, RSTART + 5, RLENGTH - 5)
+            if (match($0, /\\(e=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) e = substr($0, RSTART + 3, RLENGTH - 3)
+            if (match($0, / f=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) f = substr($0, RSTART + 3, RLENGTH - 3)
+            if (match($0, / s=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) stv = substr($0, RSTART + 3, RLENGTH - 3)
+            if (l != "-1") printf "%.6g %s %s %s %s\\n", x, l, e, f, stv
+          }' | sed 's/^/row=/'
+        fi
+
+        """
+    }
+
     /// 把一次输出合并进缓存。读不到文件时返回 nil。
     static func merge(_ stdout: String, into cache: CurveCache) -> CurveCache? {
         let lines = stdout.components(separatedBy: "\n")
@@ -190,6 +245,7 @@ enum AppCurves {
     /// 一个来源可能出好几张图（NEB 出两张）。
     static func curves(_ src: Source, rows: [[Double]], extra: [String: String] = [:]) -> [AppCurve] {
         if case .neb = src { return nebCurves(rows: rows, extra: extra) }
+        if case .loss(_, .hyff) = src { return hyffCurves(rows: rows, extra: extra) }
         return [curve(src, rows: rows, extra: extra)].compactMap { $0 }
     }
 
@@ -246,6 +302,7 @@ enum AppCurves {
 
     static func curve(_ src: Source, rows: [[Double]], extra: [String: String] = [:]) -> AppCurve? {
         if case .neb = src { return nebCurves(rows: rows, extra: extra).first }
+        if case .loss(_, .hyff) = src { return hyffCurves(rows: rows, extra: extra).first }
         guard rows.count >= 2 else { return nil }
         switch src {
         case .loss(_, .deepmd):
@@ -264,6 +321,9 @@ enum AppCurves {
                     return [x] + r.dropFirst()
                 }
                 names = AppDetectors.nepLossLabels(columns: data.last?.count ?? 0)
+            case .wpt:
+                names = AppDetectors.wptLossLabels(columns: rows.last?.count ?? 0)
+                data = monotonic(rows)
             case .torchnep:
                 names = AppDetectors.torchnepLabels(extra["head"] ?? "")
                 data = monotonic(rows)
@@ -344,6 +404,33 @@ enum AppCurves {
         }
         guard !series.isEmpty else { return nil }
         return AppCurve(title: "Loss", series: series, logY: true, xLabel: L("步", "step"))
+    }
+
+    /// HyFF：第 1 轮尚未写满 2 条 metrics.jsonl 时画日志里的每步 loss；之后并排画 Loss（训练 / 验证）与验证集 MAE（E / F / S）。
+    static func hyffCurves(rows: [[Double]], extra: [String: String] = [:]) -> [AppCurve] {
+        let data = monotonic(rows)
+        guard data.count >= 2 else { return [] }
+        func series(_ name: String, _ col: Int) -> AppCurve.Series? {
+            let pts = data.compactMap { r -> CGPoint? in
+                guard col < r.count, r[col].isFinite, r[col] > 0 else { return nil }
+                return CGPoint(x: r[0], y: r[col])
+            }
+            return pts.count >= 2 ? .init(name: name, points: downsample(pts)) : nil
+        }
+        if (extra["head"] ?? "").hasPrefix("step|") {
+            let s = [("Loss", 1), ("E", 2), ("F", 3), ("S", 4)].compactMap { series($0.0, $0.1) }
+            return s.isEmpty ? [] : [AppCurve(title: "Loss", series: s, logY: true, xLabel: "epoch")]
+        }
+        var out: [AppCurve] = []
+        let lossSeries = [(L("训练", "Train"), 1), (L("验证", "Valid"), 2)].compactMap { series($0.0, $0.1) }
+        if !lossSeries.isEmpty {
+            out.append(AppCurve(title: "Loss", series: lossSeries, logY: true, xLabel: "epoch"))
+        }
+        let maeSeries = [("E", 3), ("F", 4), ("S", 5)].compactMap { series($0.0, $0.1) }
+        if !maeSeries.isEmpty {
+            out.append(AppCurve(title: L("验证 MAE", "Val MAE"), series: maeSeries, logY: true, xLabel: "epoch"))
+        }
+        return out
     }
 
     /// 横轴倒退（从较早的检查点续跑，日志 / loss.out 是追加写入的）时，丢掉之前跑过、又被重跑的那一段。

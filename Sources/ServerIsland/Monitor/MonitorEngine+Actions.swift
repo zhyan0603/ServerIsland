@@ -210,6 +210,9 @@ extension MonitorEngine {
             var e = e
             if e.dir == nil { e.dir = byID[e.id]?.dir }
             if e.note == nil { e.note = byID[e.id]?.note }
+            e.speed = byID[e.id]?.speed
+            e.gpus = byID[e.id]?.gpus
+            if e.result == nil { e.result = byID[e.id]?.result }
             if e.errorTail == nil { e.errorTail = byID[e.id]?.errorTail }
             return e
         }

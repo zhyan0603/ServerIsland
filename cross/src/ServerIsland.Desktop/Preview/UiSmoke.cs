@@ -33,13 +33,23 @@ public static class UiSmoke
                 island.State.Page = new IslandPage(PageKind.Job, host.Id, job.Id);
             }, () => island),
             (0.2, "4-all-jobs", () => island.State.OpenAllJobs(), () => island),
+            (0.2, "4a-calendar", () =>
+            {
+                island.State.Jobs = new JobsFilter(Timeline: true, Horizon: 28);
+                island.State.RequestRebuild();
+            }, () =>
+            {
+                if (!island.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text is "今天" or "Today"))
+                    Errors.Add("Calendar did not render");
+                return island;
+            }),
             (0.2, "4b-all-jobs-starred", () =>
             {
                 // 关注一个任务，再只看关注的任务
                 var host = store.Settings.Hosts[0];
                 var job = engine.Snapshots[host.Id].Jobs.Last(j => j.ArrayJobID == null || j.Array != null);
                 if (!engine.IsStarred(host.Id, job.Id)) engine.ToggleStar(host.Id, job);
-                island.State.Jobs = island.State.Jobs with { StarredOnly = true };
+                island.State.Jobs = new JobsFilter(StarredOnly: true);
                 island.State.RequestRebuild();
             }, () =>
             {
@@ -53,13 +63,24 @@ public static class UiSmoke
                     Errors.Add("AgentIsland did not replace the server page");
                 return island;
             }),
+            (0.2, "4c-agent-perf", () => { island.State.AgentModelPerf = true; island.RequestRebuild(); }, () =>
+            {
+                if (!island.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text is "缓存" or "Cache"))
+                    Errors.Add("AgentIsland Perf view did not render Cache column");
+                island.State.AgentModelPerf = false;
+                return island;
+            }),
             (0.2, "4d-agent-collapsed", () => island.SetHovering(false), () =>
             {
                 if (IslandLayout.PrefersAgentMode(1, [AgentState.Working, AgentState.Attention])
                     || !IslandLayout.PrefersAgentMode(0, [AgentState.Working])
                     || !IslandLayout.PrefersAgentMode(0, [AgentState.Attention])
-                    || IslandLayout.PrefersAgentMode(0, [AgentState.Done, AgentState.Error]))
-                    Errors.Add("AgentIsland priority does not match server and agent activity");
+                    || IslandLayout.PrefersAgentMode(0, [AgentState.Done, AgentState.Error])
+                    || !IslandLayout.PrefersAgentMode(IslandStartMode.Remember, true, 3, [AgentState.Done])
+                    || IslandLayout.PrefersAgentMode(IslandStartMode.Remember, false, 0, [AgentState.Working])
+                    || IslandLayout.PrefersAgentMode(IslandStartMode.Server, true, 0, [AgentState.Attention])
+                    || !IslandLayout.PrefersAgentMode(IslandStartMode.Agent, false, 5, []))
+                    Errors.Add("AgentIsland priority does not match server, agent activity, or start mode");
                 return island;
             }),
             (0.2, "4e-server-reopened", () =>

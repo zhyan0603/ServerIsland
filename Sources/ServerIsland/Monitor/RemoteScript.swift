@@ -142,7 +142,7 @@ enum RemoteScript {
             .map { "\($0.key)\t\($0.value)" }
             .joined(separator: "\n")
         let envPrefix = sigPayload.isEmpty ? "" : "SI_ASIG=\(SSHRunner.shellQuote(sigPayload)) "
-        return "if command -v python3 >/dev/null 2>&1 && { [ -d \"$HOME/.gemini\" ] || [ -d \"$HOME/.claude/projects\" ] || [ -d \"$HOME/.codex/sessions\" ] || [ -f \"$HOME/.local/share/opencode/opencode.db\" ]; }; then\n"
+        return "if command -v python3 >/dev/null 2>&1 && { [ -d \"$HOME/.gemini\" ] || [ -d \"$HOME/.claude/projects\" ] || [ -d \"$HOME/.codex/sessions\" ] || [ -f \"${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db\" ] || [ -f \"$HOME/.local/share/opencode/opencode.db\" ] || [ -f \"$HOME/.opencode/opencode.db\" ]; }; then\n"
             + envPrefix + "python3 - <<'SI_AGENTS_PY'\n"
             + #"""
     import glob, json, os, sqlite3, time
@@ -197,6 +197,10 @@ enum RemoteScript {
             if ln:
                 return ln[:60]
         return ""
+
+    def is_tag_block(s):
+        s = str(s or "").lstrip()
+        return len(s) > 1 and s[0] == "<" and (s[1].isalpha() or s[1] in "/!")
 
     def file_sig(p, wal=False):
         try:
@@ -304,20 +308,26 @@ enum RemoteScript {
     def claude_text(content):
         if isinstance(content, str):
             s = content.strip()
+            if s.startswith("[Request interrupted by user"):
+                return "", "interrupted"
             if s.startswith("<command-") or s.startswith("<local-command") or s.startswith("<system-reminder"):
-                return "", False
-            return clean_title(s), False
+                return "", "user"
+            return clean_title(s), "user"
         if isinstance(content, list):
             texts = [b.get("text") or "" for b in content if isinstance(b, dict) and b.get("type") == "text"]
             has_tr = any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+            has_user_tx = False
             for tx in texts:
                 s = tx.strip()
+                if s.startswith("[Request interrupted by user"):
+                    return "", "interrupted"
                 if s and not s.startswith("<system-reminder") and not s.startswith("<command-") and not s.startswith("<local-command"):
+                    has_user_tx = True
                     ct = clean_title(s)
                     if ct:
-                        return ct, False
-            return "", has_tr and not texts
-        return "", False
+                        return ct, "user"
+            return "", "tool_result" if (has_tr and not has_user_tx) else "user"
+        return "", "user"
 
     def scan_claude(p, sig):
         sid = os.path.basename(p)[:-6]
@@ -349,12 +359,12 @@ enum RemoteScript {
                         cwd = d["cwd"]
                     if t == "user" and not d.get("isMeta"):
                         msg = d.get("message") or {}
-                        txt, only_tr = claude_text(msg.get("content") if isinstance(msg, dict) else d.get("content"))
+                        txt, ukind = claude_text(msg.get("content") if isinstance(msg, dict) else d.get("content"))
                         if txt and not title:
                             title = txt
                         if ts >= last_ts:
                             last_ts = ts
-                            last_type = "tool_result" if only_tr else "user"
+                            last_type = ukind
                             last_tools = []
                             last_stop = None
                             last_err = False
@@ -440,14 +450,19 @@ enum RemoteScript {
                             cur_model = m
                     elif t == "event_msg":
                         if pt == "user_message":
-                            if not title:
-                                title = clean_title(pl.get("message") or "")
+                            umsg = str(pl.get("message") or "").strip()
+                            if umsg and not is_tag_block(umsg):
+                                open_reqs.clear()
+                                if not title:
+                                    title = clean_title(umsg)
                             last_ts = max(last_ts, ts)
                         elif pt == "task_started":
                             in_turn = True
                             last_ts = max(last_ts, ts)
                         elif pt == "task_complete":
                             in_turn = False
+                            for rcid in [k for k, v in open_reqs.items() if not v[0]]:
+                                del open_reqs[rcid]
                             last_ts = max(last_ts, ts)
                         elif pt == "turn_aborted":
                             in_turn = False
@@ -478,18 +493,79 @@ enum RemoteScript {
                             name = str(pl.get("name") or "").split(".")[-1]
                             cid = pl.get("call_id") or ""
                             if name in ("request_user_input", "request_user_input_async") and cid:
-                                open_reqs[cid] = name.endswith("_async")
+                                args_raw = pl.get("arguments")
+                                args = args_raw if isinstance(args_raw, dict) else None
+                                if args is None and isinstance(args_raw, str):
+                                    try:
+                                        args = json.loads(args_raw)
+                                    except Exception:
+                                        args = None
+                                qs = args.get("questions") if isinstance(args, dict) else None
+                                if isinstance(qs, list) and qs:
+                                    qlist = [str((q.get("title") or q.get("question") or "") if isinstance(q, dict) else "").strip() for q in qs]
+                                    open_reqs[cid] = [name.endswith("_async"), set(range(len(qs))), qlist]
                         elif pt == "function_call_output":
                             cid = pl.get("call_id") or ""
-                            if cid in open_reqs and not open_reqs[cid]:
+                            if cid in open_reqs and not open_reqs[cid][0]:
                                 del open_reqs[cid]
                         elif pt == "message" and pl.get("role") == "user":
                             cnt = pl.get("content") or []
-                            body = "\n".join(b.get("text") or "" for b in cnt if isinstance(b, dict))
-                            if body.strip() and not body.strip().startswith("<"):
-                                open_reqs.clear()
-                                if not title:
-                                    title = clean_title(body)
+                            texts = [b.get("text") or "" for b in cnt if isinstance(b, dict)]
+                            body = "\n".join(texts)
+                            otag = "<send_user_message_question_reply>"
+                            ctag = "</send_user_message_question_reply>"
+                            b0 = body.find(otag)
+                            b1 = body.find(ctag)
+                            if b0 >= 0 and b1 >= b0 + len(otag):
+                                try:
+                                    replies = json.loads(body[b0 + len(otag):b1].strip())
+                                except Exception:
+                                    replies = None
+                                if isinstance(replies, list):
+                                    matched_any = False
+                                    for rep in replies:
+                                        if not isinstance(rep, dict):
+                                            continue
+                                        qid_raw = rep.get("questionItemId")
+                                        qid = qid_raw if isinstance(qid_raw, list) else None
+                                        if qid is None and isinstance(qid_raw, str):
+                                            try:
+                                                qid = json.loads(qid_raw)
+                                            except Exception:
+                                                qid = None
+                                        if isinstance(qid, list) and len(qid) >= 3 and isinstance(qid[1], str) and isinstance(qid[2], int):
+                                            rcid, ridx = qid[1], qid[2]
+                                            if rcid in open_reqs:
+                                                open_reqs[rcid][1].discard(ridx)
+                                                if not open_reqs[rcid][1]:
+                                                    del open_reqs[rcid]
+                                            matched_any = True
+                                        elif isinstance(rep.get("call_id"), str) and rep["call_id"] in open_reqs:
+                                            rcid = rep["call_id"]
+                                            ridx = rep.get("index")
+                                            if isinstance(ridx, int):
+                                                open_reqs[rcid][1].discard(ridx)
+                                            else:
+                                                open_reqs[rcid][1].clear()
+                                            if not open_reqs[rcid][1]:
+                                                del open_reqs[rcid]
+                                            matched_any = True
+                                    if not matched_any and replies:
+                                        qtexts = {str(rep.get("question") or "").strip() for rep in replies if isinstance(rep, dict)} - {""}
+                                        if qtexts:
+                                            for rcid in list(open_reqs):
+                                                idxs, qlist = open_reqs[rcid][1], open_reqs[rcid][2]
+                                                for qi in list(idxs):
+                                                    if qi < len(qlist) and qlist[qi] in qtexts:
+                                                        idxs.discard(qi)
+                                                if not idxs:
+                                                    del open_reqs[rcid]
+                            else:
+                                user_parts = [tx.strip() for tx in texts if tx.strip() and not is_tag_block(tx)]
+                                if user_parts:
+                                    open_reqs.clear()
+                                    if not title:
+                                        title = clean_title("\n".join(user_parts))
         except OSError:
             return
         slist = []
@@ -514,19 +590,37 @@ enum RemoteScript {
         except Exception:
             return
         try:
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(message)")}
-            if not {"session_id", "time_created", "data"}.issubset(cols):
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            sm_cols = {r[1] for r in conn.execute("PRAGMA table_info(session_message)")} if "session_message" in tables else set()
+            m_cols = {r[1] for r in conn.execute("PRAGMA table_info(message)")} if "message" in tables else set()
+            sm_ok = {"session_id", "time_created", "data"}.issubset(sm_cols)
+            m_ok = {"session_id", "time_created", "data"}.issubset(m_cols)
+            if not sm_ok and not m_ok:
                 return
-            mx_row = conn.execute("SELECT MAX(time_created) FROM message").fetchone()
+            if sm_ok and m_ok:
+                sm_mx = float((conn.execute("SELECT MAX(time_created) FROM session_message").fetchone() or [0])[0] or 0)
+                m_mx = float((conn.execute("SELECT MAX(time_created) FROM message").fetchone() or [0])[0] or 0)
+                use_sm = sm_mx >= m_mx
+            else:
+                use_sm = sm_ok
+            msg_table = "session_message" if use_sm else "message"
+            cols = sm_cols if use_sm else m_cols
+            mx_row = conn.execute(f"SELECT MAX(time_created) FROM {msg_table}").fetchone()
             mx = float(mx_row[0] or 0) if mx_row else 0.0
             cut_arg = int(cutoff * 1000) if mx > 1e12 else int(cutoff)
-            scols = {r[1] for r in conn.execute("PRAGMA table_info(session)")}
-            if "id" in scols:
-                sel = ["id", "title" if "title" in scols else "''", "directory" if "directory" in scols else "''",
-                       "parent_id" if "parent_id" in scols else "''"]
-                for sid, stitle, sdir, sparent in conn.execute(f"SELECT {', '.join(sel)} FROM session"):
-                    sinfo[str(sid)] = (str(stitle or ""), str(sdir or ""), str(sparent or ""))
-            for sid, tc, raw in conn.execute("SELECT session_id, time_created, data FROM message WHERE time_created >= ? ORDER BY time_created ASC", (cut_arg,)):
+            for stbl in ("session", "session_v2"):
+                if stbl not in tables:
+                    continue
+                scols = {r[1] for r in conn.execute(f"PRAGMA table_info({stbl})")}
+                if "id" in scols:
+                    sel = ["id", "title" if "title" in scols else "''", "directory" if "directory" in scols else "''",
+                           "parent_id" if "parent_id" in scols else "''"]
+                    for sid, stitle, sdir, sparent in conn.execute(f"SELECT {', '.join(sel)} FROM {stbl}"):
+                        sinfo[str(sid)] = (str(stitle or ""), str(sdir or ""), str(sparent or ""))
+            has_type = "type" in cols
+            order_col = ", seq ASC" if "seq" in cols else ""
+            sel_cols = "session_id, " + ("type, " if has_type else "'', ") + "time_created, data"
+            for sid, mtype, tc, raw in conn.execute(f"SELECT {sel_cols} FROM {msg_table} WHERE time_created >= ? ORDER BY time_created ASC{order_col}", (cut_arg,)):
                 ts = parse_ts(tc)
                 if ts < cutoff or not raw:
                     continue
@@ -535,11 +629,27 @@ enum RemoteScript {
                 except Exception:
                     continue
                 sid = str(sid)
-                role = d.get("role") or ""
-                model = str(d.get("modelID") or (d.get("model") or {}).get("modelID") or "").strip()
-                err = bool(d.get("error"))
-                completed = bool((d.get("time") or {}).get("completed"))
-                mstate[sid] = (ts, role, model or (mstate.get(sid) or (0, "", "", False, False))[2], err, completed)
+                role = str(mtype or d.get("role") or "").strip()
+                mobj = d.get("model")
+                if isinstance(mobj, dict):
+                    model = str(d.get("modelID") or mobj.get("modelID") or mobj.get("id") or "").strip()
+                else:
+                    model = str(d.get("modelID") or mobj or "").strip()
+                prev = mstate.get(sid) or (0, "", "", False, False)
+                if role == "idle":
+                    err = str(d.get("outcome") or "").lower() == "failed" or bool(d.get("error"))
+                    mstate[sid] = (ts, role, model or prev[2], err, True)
+                    continue
+                if role in ("synthetic", "system", "model-switched", "compaction"):
+                    if sid not in mstate or d.get("error"):
+                        mstate[sid] = (ts, role, model or prev[2], bool(d.get("error")), not bool(d.get("error")))
+                    continue
+                fin = str(d.get("finish") or "")
+                err = bool(d.get("error")) or fin == "error"
+                completed = bool((d.get("time") or {}).get("completed")) or err
+                if role == "assistant" and fin == "tool-calls" and not err:
+                    completed = False
+                mstate[sid] = (ts, role, model or prev[2], err, completed)
                 if role == "assistant":
                     tok = d.get("tokens") or {}
                     in_t = int(tok.get("input") or 0)
@@ -611,8 +721,18 @@ enum RemoteScript {
                 else:
                     scan_codex(p, sig)
 
-    oc_db = os.path.expanduser("~/.local/share/opencode/opencode.db")
-    if os.path.isfile(oc_db):
+    oc_candidates = []
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    if xdg_data:
+        oc_candidates.append(os.path.join(xdg_data, "opencode", "opencode.db"))
+    oc_candidates.append(os.path.expanduser("~/.local/share/opencode/opencode.db"))
+    oc_candidates.append(os.path.expanduser("~/.opencode/opencode.db"))
+    seen_oc = set()
+    for oc_db in oc_candidates:
+        oc_real = os.path.realpath(oc_db)
+        if oc_real in seen_oc or not os.path.isfile(oc_db):
+            continue
+        seen_oc.add(oc_real)
         sig = file_sig(oc_db, wal=True)
         if sig is not None:
             if cached.get(oc_db) == sig:
@@ -626,9 +746,8 @@ enum RemoteScript {
 
     static func sacctScript(for host: HostConfig, jobIDs: [String]) -> String {
         if host.kind == .pbs {
-            // PBS Pro / OpenPBS 用 qstat -x 查已结束的作业；Torque 没有 -x，已结束的作业会以 C 状态保留一段时间。
             let ids = jobIDs.compactMap(safeSlurmID).map { SSHRunner.shellQuote(pbsID($0)) }.joined(separator: " ")
-            return wrap(host, [("sacct", pbsFunction + "{ qstat -x -f -t \(ids) 2>/dev/null || qstat -f -t \(ids) 2>/dev/null; } | si_pbs a")])
+            return wrap(host, [("sacct", pbsQuery + pbsFunction + "si_qstat -t \(ids) 2>/dev/null | si_pbs a")])
         }
         let cmd = host.commands.sacct.replacingOccurrences(of: "{jobs}", with: jobIDs.joined(separator: ","))
         var s = ""
@@ -672,12 +791,12 @@ enum RemoteScript {
         switch job.source {
         case .slurm where host.kind == .pbs:
             let q = SSHRunner.shellQuote(pbsID(id))
-            let full = "{ qstat -x -f \(q) 2>/dev/null || qstat -f \(q); }"
+            let full = "printf '%s\\n' \"$SI_FULL\""
             // Output_Path / Error_Path 形如 主机名:/路径；作业运行时 PBS 常把输出先放在计算节点的 spool 里，结束后才拷回来。
             return wrap(host, [
-                ("qstat", full),
-                ("stdout", pbsFunction + "SI_P=$(\(full) 2>/dev/null | si_pbsval Output_Path); SI_P=${SI_P#*:}\n" + tailVar("SI_P", lines: logLines)),
-                ("stderr", pbsFunction + "SI_O=$(\(full) 2>/dev/null | si_pbsval Output_Path); SI_O=${SI_O#*:}\nSI_E=$(\(full) 2>/dev/null | si_pbsval Error_Path); SI_E=${SI_E#*:}\n[ \"$SI_E\" = \"$SI_O\" ] && SI_E=''\n" + tailVar("SI_E", lines: logLines)),
+                ("qstat", pbsQuery + "SI_FULL=$(si_qstat \(q)) && " + full),
+                ("stdout", pbsFunction + "SI_P=$(\(full) | si_pbsval Output_Path); SI_P=${SI_P#*:}\n" + tailVar("SI_P", lines: logLines)),
+                ("stderr", "SI_O=$(\(full) | si_pbsval Output_Path); SI_O=${SI_O#*:}\nSI_E=$(\(full) | si_pbsval Error_Path); SI_E=${SI_E#*:}\n[ \"$SI_E\" = \"$SI_O\" ] && SI_E=''\n" + tailVar("SI_E", lines: logLines)),
             ])
         case .slurm:
             return wrap(host, [
@@ -759,7 +878,8 @@ enum RemoteScript {
         var body = ""
         if host.kind == .pbs, let sid {
             let q = SSHRunner.shellQuote(pbsID(sid))
-            let full = "{ qstat -x -f \(q) 2>/dev/null || qstat -f \(q) 2>/dev/null; }"
+            let full = "printf '%s\\n' \"$SI_FULL\""
+            body += pbsQuery + "SI_FULL=$(si_qstat \(q) 2>/dev/null)\n"
             body += pbsFunction
             body += "SI_E=$(\(full) | si_pbsval Error_Path); SI_E=${SI_E#*:}\n"
             body += "SI_O=$(\(full) | si_pbsval Output_Path); SI_O=${SI_O#*:}\n"
@@ -923,6 +1043,20 @@ enum RemoteScript {
     { k = "" }
     END { out() }'; }
     si_pbsval() { awk -v key="$1" '/^\t/ { if (on) { t = $0; sub(/^\t+/, "", t); val = val t }; next } { on = 0 } $0 ~ ("^ +" key " = ") { on = 1; val = substr($0, index($0, " = ") + 3) } END { print val }'; }
+
+    """#
+
+    // PBS Pro / OpenPBS 用 -x 查历史，Torque 的 -x 可能成功返回 XML。多作业查询即使报错也可能有有效记录。
+    private static let pbsQuery = #"""
+    si_qstat() {
+        local result
+        result=$(qstat -x -f "$@" 2>/dev/null) || :
+        if grep -q '^Job Id: ' <<< "$result"; then
+            printf '%s\n' "$result"
+        else
+            qstat -f "$@"
+        fi
+    }
 
     """#
 

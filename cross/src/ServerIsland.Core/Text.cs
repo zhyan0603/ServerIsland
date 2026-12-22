@@ -118,5 +118,19 @@ public static class Format
 
     public static string Percent(double v) => $"{(int)Math.Round(v * 100, MidpointRounding.AwayFromZero)}%";
 
+    public static string Tokens(long count)
+    {
+        if (count >= 999_950_000)
+        {
+            double b = count / 1_000_000_000.0;
+            if (b >= 100) return Text.Fmt(b, "0") + "B";
+            var s = Text.Fmt(b, "0.0");
+            return (s.EndsWith(".0", StringComparison.Ordinal) ? s[..^2] : s) + "B";
+        }
+        if (count >= 1_000_000) return Text.Fmt(count / 1_000_000.0, "0.0") + "M";
+        if (count >= 1_000) return Text.Fmt(count / 1_000.0, "0") + "k";
+        return $"{count}";
+    }
+
     public static string Time(DateTime d) => d.ToString("HH:mm", CultureInfo.InvariantCulture);
 }

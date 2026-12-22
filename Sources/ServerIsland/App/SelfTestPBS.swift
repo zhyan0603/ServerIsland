@@ -125,7 +125,10 @@ enum SelfTestPBS {
                        RemoteScript.sacctScript(for: pbs, jobIDs: ["1003_2", "1001"]), AppDetectors.script(host: pbs),
                        RemoteScript.build(for: { var h = HostConfig(alias: "x", kind: .slurm); h.pathFilter = "/data"; return h }())]
         check(scripts.allSatisfy(syntaxOK), "PBS：列表 / 详情 / 取消 / 结束状态 / 目录过滤脚本 bash 语法正确")
-        check(scripts[2].contains("qdel '1003[2]'") && scripts[3].contains("qstat -x -f -t '1003[2]' '1001'"), "PBS：取消和结束状态用 PBS 的作业号")
+        check(scripts[2].contains("qdel '1003[2]'") && scripts[3].contains("si_qstat -t '1003[2]' '1001'"), "PBS：取消和结束状态用 PBS 的作业号")
+        let torque = "qstat() { if [ \"$1\" = -x ]; then echo '<Data/>'; else printf 'Job Id: 1003[2].pbs01\\n    job_state = R\\n    Output_Path = node:/demo/out\\n'; fi; }\n"
+        let detailPBS = bash(torque + scripts[1])
+        check(detailPBS.contains("job_state = R") && detailPBS.contains("PATH /demo/out") && !detailPBS.contains("<Data/>"), "PBS：Torque -x 成功返回 XML 时回退读取详情和日志路径")
 
         // —— 目录过滤 ——
         check(Parsers.pathMatches("/home/demo/LLZO/relax", prefixes: ["~/LLZO"], home: "/home/demo")

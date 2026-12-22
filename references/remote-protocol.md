@@ -119,7 +119,9 @@ squeue 的解析是**从两端按位置取列**，所以作业名里有 `|` 也�
    - 用 `awk '!seen[$2]++'` 按目录去重，每个目录只算一个任务。
 2. **由目录里的文件决定软件类型**（`dirBody`）：
    - **TorchNEP**（排在 NEP 前面）：`si_tnep` 在目录本身和一层子目录（默认 `output/`）里找第一行是 `# epoch  loss  rmse_e(...)` 表头的 `loss.out`，输出 `file=`（相对路径，曲线要用）、`hdr=`（表头，决定各列名字）、`last=`；目标优先取同目录 `output.log` 前 300 行里的 `Training: epochs 1..N`，其次 `nep.in` 的 `epoch`；`output.log` 末尾有 `Done. Best loss` 时 `done=1`（**只输出 done=1，不输出 done=0**：版本不同找不到这一行时，按 当前 ≥ 目标 判断，不误报失败）；
-   - `loss.out` + `nep.in` → NEP：目标是 `generation`（没写时默认 100000，并标记 `hasTarget=false`）；当前代数和各项 loss 取自 loss.out 最后一行**不以 # 开头**的数据（新版 GPUMD 每次开始训练会先写 `# format_version` / `# output_interval` / `# columns` 表头）；列数决定列名（`AppDetectors.nepLossLabels`：10 普通、12 带 ediff、14/16 带电荷、6 偶极 / 极化率）；
+   - `loss.out` + `nep.in` → 自动区分 **WPT** 与 **NEP（SNES）**：先看 `loss.out` 前 8 / 后 12 行的 `# columns ` 表头（`# columns epoch ` → WPT，`# columns generation ` → NEP）；无表头时看 `nep.in` 有 `epoch` 且无 `generation` 则为 WPT，否则为 NEP（`awk` 解析 `nep.in` 时去掉 `\r` 兼容 Windows 换行）：
+     - **WPT**：按 `epoch` 训练，目标取 `nep.in` 的 `epoch`（未写时默认 800，`hasTarget=false`），单位 `epoch`；列名优先从 `# columns epoch loss ... lr` 映射（11 列普通 NEP、15 列 qNEP 带 Charge / BEC / lr），无测试集时全 0 的 `-test` 列隐藏；在最新 WPT 日志末尾（排除 `loss.out` / `descriptor.out` / `*_{train,test}.out`）检测到 `Finished running WPT.` 时输出 `done=1`（只输出 `done=1`，支持到达 `min_lr` 提前正常结束）。曲线横轴直接用第 1 列实际 `epoch` 并过一遍 `monotonic`。
+     - **NEP（SNES）**：目标是 `generation`（没写时默认 100000，并标记 `hasTarget=false`）；当前代数和各项 loss 取自 loss.out 最后一行**不以 # 开头**的数据（新版 GPUMD 每次开始训练会先写 `# format_version` / `# output_interval` / `# columns` 表头）；列数决定列名（`AppDetectors.nepLossLabels`：10 普通、12 带 ediff、14/16 带电荷、6 偶极 / 极化率）；
    - `loss.out` + `gnep.in` → GNEP：目标是 `epoch`（默认 50）；
    - **MACE**：`logs/*.log`（去掉 `_debug.log`）里最新的一个，前 20 行有 `MACE version`。目标 = `logs/<名字>_debug.log` 里参数 Namespace 的 `max_num_epochs`；当前 = max(日志最后一行 `INFO: Epoch N:` 的 N+1，`results/<名字>_train.txt` 最后一行 `"epoch": K` 的 K)（epoch 从 0 数；日志每 eval_interval 个 epoch 才一行，results 每个 batch 一行）；误差按 `名字=数字 单位` 通用地取（error_table 不同名字不同）；`Training complete` → `done=1`（提前停止也算完成，同样只输出 done=1）。mtime 取日志和 results 里较新的；
    - （VASP、LAMMPS、自定义规则见下一节）
@@ -130,6 +132,9 @@ squeue 的解析是**从两端按位置取列**，所以作业名里有 `|` 也�
      - 签名：lcurve.out 和这几个日志的 `%Y.%s`，没变就 `same=1`（日志要 grep，所以做这一步）。
      - 曲线：lcurve.out，E / F / V 各一条（有验证集用验证集，多任务取第一个，没有就用训练集并标"训练集"；三项都没有时画总误差），横轴是 step，过一遍 `monotonic`。
      - 实测（一台单卡工作站上 DeePMD v3.2.1 PyTorch 后端、num_epochs=100 → 3016700 步）：识别、目标、曲线增量读取都正常。
+   - **HyFF**（2026-12-16）：`train_config.json`（含 `"ewald_cache_mib"` 或 `"muon_lr_ratio"`）。总 epoch 取自 `train_config.json` 的 `epochs`；进度合并 `metrics.jsonl`（每轮末尾写入 `epoch`、`train_loss`、`valid` 里的 `loss` / `energy_mae_meV_atom` / `force_mae_meV_A` / `stress_mae_GPa`、`early_stopped`）与训练日志（`log` / `*.log` / `*.out`，`  ep  E/T [B/N] loss=...` 实时给出当前轮内的小数进度与 batch loss，以及 `[EarlyStop]` 结束标记）。
+     - 签名：`train_config.json`、`metrics.jsonl`、`checkpoint.json`、`train_summary.json` 及最近 5 个日志的 `%Y.%s`，没变就 `same=1`。
+     - 曲线：第 1 轮尚未写满 2 条 `metrics.jsonl` 时回退读取日志里的每步 loss（`head=step|...`）；写满 2 条后自动 `reset=1` 切换到增量读取 `metrics.jsonl`（`head=ep|...`），并排绘制 `Loss`（训练 / 验证）与 `验证 MAE`（`E` / `F` / `S`），缺省值写 `-1` 占位、过一遍 `monotonic` 处理断点续训。
    - `run.in` + (`neighbor.out` | `thermo.out`) → GPUMD：目标是所有 `run N` 之和；当前步数优先取 `neighbor.out` 最后一行（`Neighbor info at step N: radial(max=,actual=), angular(...)`），否则用 `thermo.out` 的有效行数 × `dump_thermo`；
    - 同时输出 `mtime=$(stat -c %Y …)`，用来判断输出是否停止更新。
 3. loss.out 的列：`gen Total L1 L2 Energy Force Virial [E-test F-test V-test]`（7 列及以上），或者 `epoch Loss Energy Force Virial`。test 列全为 0 时不显示。
@@ -162,7 +167,7 @@ squeue 的解析是**从两端按位置取列**，所以作业名里有 `|` 也�
 
 ### 详情页曲线（`Monitor/AppCurves.swift`，2026-10-17）
 
-- NEP / GNEP / TorchNEP / MACE 的 loss；VASP 结构优化每个离子步的 E0 和**最大力**（两张图并排，2026-10-18）。**只在详情页打开时读**：第一次立即读，之后每 20 秒一次（日志末尾仍是 4 秒）。
+- NEP / GNEP / TorchNEP / MACE / DeePMD / HyFF 的 loss；VASP 结构优化每个离子步的 E0 和**最大力**（两张图并排，2026-10-18）。**只在详情页打开时读**：第一次立即读，之后每 20 秒一次（日志末尾仍是 4 秒）。
 - 增量：`MonitorEngine.curveCaches`（键是 主机 + 文件路径）记住已读行数和文件第一行。脚本把偏移量和第一行一起传过去，服务器上比较：第一行变了或文件变短 → `reset=1` 从头读；一次最多 5 万行。
 - `head -n $((n-off))` 只取 `wc -l` 数到的完整行，正在写的半行下次再读。
 - 输出：`n=`、`head=`、可选的 `reset=1`，再加上 `row=` 开头的数据行。loss.out 只保留第一列是整数的行；OSZICAR 只取"步号 + E0"两列。

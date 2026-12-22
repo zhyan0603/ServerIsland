@@ -55,6 +55,8 @@ final class DisplayLink: ObservableObject {
     private var pendingSnap: DispatchWorkItem?
     /// 不是副屏固件（握手没回应）的设备，本次运行内不再尝试。
     private var rejected: Set<String> = []
+    /// 仅自检注入：模拟已握手通道的发送成功 / 失败。
+    var testWrite: ((Transport, [String: Any]) -> Bool)?
 
     init(engine: MonitorEngine, store: ConfigStore) {
         self.engine = engine
@@ -133,9 +135,8 @@ final class DisplayLink: ObservableObject {
         }
         agents.onAlert = { [weak self] s in
             self?.sendAgentAlert(s)
-            self?.engine.phonePush.agent(s)
         }
-        store.$settings.map { $0.phonePush.wantsAgents || $0.agentDesktopAlerts }.removeDuplicates()
+        store.$settings.map { $0.phonePush.wantsAgents || $0.wantsAgentDesktopAlerts }.removeDuplicates()
             .sink { [weak self] _ in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.updateAgentMonitor() } }
             }
@@ -158,16 +159,18 @@ final class DisplayLink: ObservableObject {
 
     private func updateAgentMonitor() {
         guard !engine.demo else { return }
-        if linked || agentPageVisible || agentIslandActive || store.settings.agentDesktopAlerts || store.settings.phonePush.wantsAgents {
+        if linked || agentPageVisible || agentIslandActive || store.settings.wantsAgentDesktopAlerts || store.settings.phonePush.wantsAgents {
             agents.start()
         } else {
             agents.stop()
         }
     }
 
-    /// 由 MonitorEngine.emit 调用（静音的服务器在那之前就被过滤掉了）。
-    func send(event: IslandEvent) {
-        guard linked, !event.isAgent else { return }
+    /// 由 MonitorEngine.emit 调用（静音的服务器和勿扰时段在那之前就被过滤掉了）。
+    /// 返回 true 表示实际握手的副屏已接管该事件，本机可跳过重复提醒。
+    @discardableResult
+    func send(event: IslandEvent) -> Bool {
+        guard linked, !event.isAgent else { return false }
         let kind: String
         switch event.kind {
         case .finished: kind = "finished"
@@ -176,7 +179,7 @@ final class DisplayLink: ObservableObject {
         case .warning: kind = "warning"
         case .info: kind = "info"
         }
-        write(["t": "event", "kind": kind, "title": event.title, "sub": event.subtitle, "host": event.hostName])
+        return write(["t": "event", "kind": kind, "title": event.title, "sub": event.subtitle, "host": event.hostName])
     }
 
     // MARK: - 连接
@@ -346,23 +349,41 @@ final class DisplayLink: ObservableObject {
         return data
     }
 
-    /// 发给副屏：走当前通道。
-    private func write(_ obj: [String: Any]) {
-        switch transport {
-        case .usb: writeUSB(obj)
-        case .ble: writeBLE(obj)
-        case nil: break
+    func receiveForTest(_ line: String, from: Transport) {
+        handle(line: line, from: from)
+    }
+
+    func disconnectForTest() {
+        usbReady = false
+        bleReady = false
+        refreshTransport()
+    }
+
+    func triggerAgentAlertForTest(_ s: AgentSession) {
+        sendAgentAlert(s)
+    }
+
+    /// 发给副屏：走当前已握手通道，返回是否已提交发送。
+    @discardableResult
+    private func write(_ obj: [String: Any]) -> Bool {
+        guard linked, let t = transport else { return false }
+        if let testWrite { return testWrite(t, obj) }
+        switch t {
+        case .usb: return usbReady && writeUSB(obj)
+        case .ble: return bleReady && writeBLE(obj)
         }
     }
 
-    private func writeUSB(_ obj: [String: Any]) {
-        guard let port, let data = Self.encode(obj) else { return }
-        port.write(data)
+    @discardableResult
+    private func writeUSB(_ obj: [String: Any]) -> Bool {
+        guard let port, let data = Self.encode(obj) else { return false }
+        return port.write(data)
     }
 
-    private func writeBLE(_ obj: [String: Any]) {
-        guard let ble, let data = Self.encode(obj) else { return }
-        ble.write(data)
+    @discardableResult
+    private func writeBLE(_ obj: [String: Any]) -> Bool {
+        guard let ble, let data = Self.encode(obj) else { return false }
+        return ble.write(data)
     }
 
     /// 设置页改了板子上的某一项：先在本地显示新值，再发给板子（板子应用后会回一条完整的 settings）。
@@ -410,7 +431,7 @@ final class DisplayLink: ObservableObject {
         aiReading = true
         lastRemoteUsageSig = remoteUsageSignature()
         Task.detached(priority: .utility) { [remotes] in
-            let local = AIUsage.snapshot(dashboard: true)
+            let local = AIUsage.sharedSnapshot(dashboard: true)
             let prices = AIUsage.modelPrices()
             let msg = Self.aiUsageMessage(local: local, remotes: remotes, prices: prices)
             await MainActor.run {
@@ -449,56 +470,61 @@ final class DisplayLink: ObservableObject {
         let remoteSnaps = remotes.map { AIUsage.remoteSnapshot(from: $0.data.buckets, now: now, calendar: calendar, prices: prices) }
         guard var msg = AIUsage.mergedSnapshot(local: local, remotes: remoteSnaps) else { return nil }
 
+        msg["daily"] = nil
         msg["dashboard"] = nil
+        if var week = msg["week"] as? [String: Any] {
+            week["models"] = nil
+            week["mix"] = nil
+            msg["week"] = week
+        }
         if let tools = msg["tools"] as? [[String: Any]] {
             msg["tools"] = tools.map { row -> [String: Any] in
                 var clean = row
                 clean["models"] = nil
+                clean["hours"] = nil
+                clean["month"] = nil
                 if var t = clean["today"] as? [String: Any] { t["mix"] = nil; clean["today"] = t }
+                if var w = clean["week"] as? [String: Any] { w["models"] = nil; w["mix"] = nil; clean["week"] = w }
                 return clean
             }
         }
 
-        // 把远端最近 7 天的量加进 month（或远端-only 时兜底生成 month），避免“30 天”小于“最近 7 天”或全 0。
+        // 无本机 month 时（纯远端），用远端最近 7 天兜底生成 month 供副屏显示；已有本机 month 时 mergedSnapshot 已合入远端 7 天用量。
         if !remoteSnaps.isEmpty {
-            var remCalls = 0
-            var remTokens: Int64 = 0
-            var remCost = 0.0
-            var remMix: [Int64] = [0, 0, 0, 0]
-            for r in remoteSnaps {
-                let rw = r["week"] as? [String: Any] ?? [:]
-                remCalls += rw["calls"] as? Int ?? 0
-                remTokens += rw["tokens"] as? Int64 ?? 0
-                remCost += rw["cost"] as? Double ?? 0
-                if let m = rw["mix"] as? [Int64], m.count == 4 {
-                    for i in 0..<4 { remMix[i] += m[i] }
+            if var month = msg["month"] as? [String: Any] {
+                month["models"] = nil
+                month["mix"] = nil
+                month["tokens"] = max(month["tokens"] as? Int64 ?? 0,
+                                      (msg["week"] as? [String: Any])?["tokens"] as? Int64 ?? 0)
+                msg["month"] = month
+            } else {
+                var remCalls = 0
+                var remTokens: Int64 = 0
+                var remCost = 0.0
+                var remMix: [Int64] = [0, 0, 0, 0]
+                for r in remoteSnaps {
+                    let rw = r["week"] as? [String: Any] ?? [:]
+                    remCalls += rw["calls"] as? Int ?? 0
+                    remTokens += rw["tokens"] as? Int64 ?? 0
+                    remCost += rw["cost"] as? Double ?? 0
+                    if let m = rw["mix"] as? [Int64], m.count == 4 {
+                        for i in 0..<4 { remMix[i] += m[i] }
+                    }
                 }
+                let weekTok = (msg["week"] as? [String: Any])?["tokens"] as? Int64 ?? 0
+                let cacheable = remMix[0] + remMix[2] + remMix[3]
+                msg["month"] = [
+                    "calls": remCalls, "tokens": max(remTokens, weekTok),
+                    "in": remMix[0], "out": remMix[1], "cr": remMix[2], "cw": remMix[3],
+                    "cost": cents(remCost), "sessions": 0,
+                    "cache": cacheable > 0 ? Int((Double(remMix[2]) * 1000 / Double(cacheable)).rounded()) : 0,
+                ] as [String: Any]
+                msg["monthScope"] = "7d"
             }
-            var month = msg["month"] as? [String: Any] ?? [
-                "calls": 0, "tokens": (local?["week"] as? [String: Any])?["tokens"] as? Int64 ?? 0,
-                "in": Int64(0), "out": Int64(0), "cr": Int64(0), "cw": Int64(0),
-                "cost": (local?["week"] as? [String: Any])?["cost"] as? Double ?? 0.0,
-                "sessions": 0, "cache": 0,
-            ]
-            let newCalls = (month["calls"] as? Int ?? 0) + remCalls
-            let newTokens = max((month["tokens"] as? Int64 ?? 0) + remTokens,
-                                (msg["week"] as? [String: Any])?["tokens"] as? Int64 ?? 0)
-            let newIn = (month["in"] as? Int64 ?? 0) + remMix[0]
-            let newOut = (month["out"] as? Int64 ?? 0) + remMix[1]
-            let newCR = (month["cr"] as? Int64 ?? 0) + remMix[2]
-            let newCW = (month["cw"] as? Int64 ?? 0) + remMix[3]
-            let newCost = (month["cost"] as? Double ?? 0) + remCost
-            let cacheable = newIn + newCR + newCW
-            month["calls"] = newCalls
-            month["tokens"] = newTokens
-            month["in"] = newIn
-            month["out"] = newOut
-            month["cr"] = newCR
-            month["cw"] = newCW
-            month["cost"] = cents(newCost)
-            month["cache"] = cacheable > 0 ? Int((Double(newCR) * 1000 / Double(cacheable)).rounded()) : 0
+        } else if var month = msg["month"] as? [String: Any] {
+            month["models"] = nil
+            month["mix"] = nil
             msg["month"] = month
-            if local == nil { msg["monthScope"] = "7d" }
         }
 
         if !remotes.isEmpty {
@@ -568,6 +594,28 @@ final class DisplayLink: ObservableObject {
         cwd.isEmpty ? "" : (cwd as NSString).lastPathComponent
     }
 
+    static func moodName(_ m: PetMood) -> String {
+        switch m {
+        case .idle: return "idle"
+        case .working: return "working"
+        case .waiting: return "waiting"
+        case .happy: return "happy"
+        case .sad: return "sad"
+        case .worried: return "worried"
+        case .wave: return "wave"
+        case .sparkle: return "sparkle"
+        case .bubble: return "bubble"
+        case .sprout: return "sprout"
+        case .flower: return "flower"
+        case .music: return "music"
+        case .coffee: return "coffee"
+        case .moon: return "moon"
+        case .training: return "training"
+        case .longTraining: return "longTraining"
+        case .sprint: return "sprint"
+        }
+    }
+
     func sendAgents() {
         guard linked else { return }
         let now = Date()
@@ -579,11 +627,12 @@ final class DisplayLink: ObservableObject {
             if s.plan.total > 0 { o["todo"] = ["done": s.plan.done, "total": s.plan.total, "now": s.plan.now] }
             return o
         }
-        write(["t": "agents", "list": list])
+        write(["t": "agents", "mood": Self.moodName(engine.agentPetMood), "list": list])
     }
 
-    func sendAgentHardwareAlert(_ s: AgentSession) {
-        guard linked else { return }
+    @discardableResult
+    func sendAgentHardwareAlert(_ s: AgentSession) -> Bool {
+        guard linked else { return false }
         let name = Self.toolName(s.tool)
         let proj = Self.project(s.cwd)
         let kind: String, title: String, detail: String
@@ -593,14 +642,20 @@ final class DisplayLink: ObservableObject {
         default: kind = "agent_done"; title = L("\(name) 回答完了", "\(name) is done"); detail = s.title
         }
         let sub = [proj, detail].filter { !$0.isEmpty }.joined(separator: " · ")
+        guard write(["t": "event", "kind": kind, "title": title, "sub": sub, "host": s.hostName, "tool": s.tool]) else {
+            return false
+        }
         DebugLog.log("副屏 Agent：\(s.tool) \(s.state.rawValue)")
-        write(["t": "event", "kind": kind, "title": title, "sub": sub, "host": s.hostName, "tool": s.tool])
         sendAgents()
+        return true
     }
 
     private func sendAgentAlert(_ s: AgentSession) {
-        engine.emitAgentDesktopAlert(s)
-        sendAgentHardwareAlert(s)
+        if let id = s.hostID, store.host(id)?.muted == true { return }
+        if !sendAgentHardwareAlert(s) {
+            engine.emitAgentDesktopAlert(s)
+        }
+        engine.phonePush.agent(s)
     }
 
     /// 最近结束的任务（所有服务器合在一起，新的在前）。
@@ -692,16 +747,20 @@ final class DisplayLink: ObservableObject {
         let mood: String
         switch engine.petMood {
         case .idle: mood = "idle"
-        case .working: mood = "working"
+        case .working, .training, .longTraining, .sprint, .sprout, .coffee, .music: mood = "working"
+        case .wave, .bubble, .moon: mood = "idle"
+        case .sparkle, .flower: mood = "happy"
         case .waiting: mood = "waiting"
         case .happy: mood = "happy"
         case .sad: mood = "sad"
         case .worried: mood = "worried"
         }
+        let petMood = Self.moodName(engine.petMood)
         // now / tz：副屏的时钟用电脑的时间（UTC 秒 + 时区偏移秒）。
         var message: [String: Any] = ["t": "snap", "lang": Lang.isEnglish ? "en" : "zh", "mood": mood,
                 "run": engine.totalRunning, "pend": engine.totalPending, "hosts": hosts,
                 "now": Int(now.timeIntervalSince1970), "tz": TimeZone.current.secondsFromGMT(for: now)]
+        if petMood != mood { message["petMood"] = petMood }
         // 计费打开时：今天 / 本月 / 上月已结束任务的费用、正在运行的每小时费用（都是估算）。
         if store.settings.billingEnabled {
             let s = CostSummary(engine.costEntriesWithRunning(), now: now)
@@ -807,8 +866,24 @@ final class SerialPort: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ServerIsland.serial")
     private var source: DispatchSourceRead?
     private var buffer = Data()
+    private let stateLock = NSLock()
+    private var closed = false
     @MainActor var onLine: ((String) -> Void)?
     @MainActor var onClose: (() -> Void)?
+
+    private var isClosed: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return closed
+    }
+
+    private func markClosed() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if closed { return false }
+        closed = true
+        return true
+    }
 
     init?(path: String) {
         self.path = path
@@ -831,21 +906,30 @@ final class SerialPort: @unchecked Sendable {
         src.resume()
     }
 
-    func write(_ data: Data) {
-        queue.async { [fd] in
+    @discardableResult
+    func write(_ data: Data) -> Bool {
+        guard !isClosed else { return false }
+        queue.async { [self] in
+            guard !self.isClosed else { return }
             var offset = 0
+            var failed = false
             let deadline = Date().addingTimeInterval(2)
             data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
                 while offset < data.count && Date() < deadline {
                     let n = Darwin.write(fd, base + offset, data.count - offset)
-                    if n > 0 { offset += n } else if errno == EAGAIN { usleep(2000) } else { break }
+                    if n > 0 { offset += n }
+                    else if errno == EAGAIN || errno == EINTR { usleep(2000) }
+                    else { failed = true; break }
                 }
             }
+            if failed || offset < data.count { self.failOnQueue() }
         }
+        return true
     }
 
     func close() {
+        guard markClosed() else { return }
         queue.async { [self] in
             source?.cancel()
             source = nil
@@ -853,15 +937,19 @@ final class SerialPort: @unchecked Sendable {
         }
     }
 
+    private func failOnQueue() {
+        guard markClosed() else { return }
+        source?.cancel()
+        source = nil
+        Darwin.close(fd)
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.onClose?() } }
+    }
+
     private func readAvailable() {
         var chunk = [UInt8](repeating: 0, count: 4096)
         let n = read(fd, &chunk, chunk.count)
         if n <= 0 {
-            if n == 0 || (errno != EAGAIN && errno != EINTR) {
-                source?.cancel()
-                source = nil
-                DispatchQueue.main.async { MainActor.assumeIsolated { self.onClose?() } }
-            }
+            if n == 0 || (errno != EAGAIN && errno != EINTR) { failOnQueue() }
             return
         }
         buffer.append(contentsOf: chunk[0..<n])

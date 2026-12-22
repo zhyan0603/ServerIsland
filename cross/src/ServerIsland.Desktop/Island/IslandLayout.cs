@@ -48,7 +48,7 @@ public static class IslandLayout
     public const int MaxJobs = 5;
     public const double EmptyState = 104;
     /// 二级页面（详情 / 历史 / 监听）的固定高度。
-    public const double AgentHeight = 410;
+    public const double AgentHeight = 372;
     public const double PageHeight = 420;
     /// 没有任务时留在屏幕顶端的把手（Windows / Linux 上没有硬件刘海可以藏）。
     public const double HandleWidth = 96, HandleHeight = 7;
@@ -63,7 +63,7 @@ public static class IslandLayout
     {
         var p = new CardParts { Paused = host.Paused };
         if (host.Paused && snap.LastUpdate == null && !snap.IsRefreshing) return p;
-        if (snap.Health.IsProblem) return p with { Problem = true };
+        if (snap.Health.IsProblem) return p with { Problem = true, JobRows = Math.Min(snap.Jobs.Count, MaxJobs), More = Math.Max(0, snap.Jobs.Count - MaxJobs) };
         if (snap.LastUpdate == null) return p with { Connecting = true };
         var m = snap.Metrics;
         bool metrics = (host.ShowCPU && m.CpuPercent != null) || (host.ShowMemory && m.MemoryFraction != null) || (host.ShowGPU && snap.Gpus.Count > 0);
@@ -128,11 +128,23 @@ public static class IslandLayout
     public static bool PrefersAgentMode(MonitorEngine engine) =>
         PrefersAgentMode(engine.TotalRunning, engine.AllAgentSessions.Select(s => s.State));
 
-    public static IslandMode Mode(bool hovering, MonitorEngine engine, CollapsedStyle style)
+    public static bool PrefersAgentMode(MonitorEngine engine, AppSettings settings) =>
+        PrefersAgentMode(settings.IslandStartMode, settings.LastAgentMode, engine.TotalRunning, engine.AllAgentSessions.Select(s => s.State));
+
+    public static bool PrefersAgentMode(IslandStartMode mode, bool lastAgent, int running, IEnumerable<AgentState> states) => mode switch
+    {
+        IslandStartMode.Auto => PrefersAgentMode(running, states),
+        IslandStartMode.Remember => lastAgent,
+        IslandStartMode.Server => false,
+        _ => true,
+    };
+
+    public static IslandMode Mode(bool hovering, MonitorEngine engine, CollapsedStyle style, bool? agentMode = null)
     {
         if (hovering) return IslandMode.Expanded;
         if (engine.CurrentEvent != null) return IslandMode.Toast;
-        bool visible = PrefersAgentMode(engine) ? style != CollapsedStyle.Never : WingsVisible(engine, style);
+        bool showsAgents = agentMode ?? PrefersAgentMode(engine, engine.Store.Settings);
+        bool visible = showsAgents ? style != CollapsedStyle.Never : WingsVisible(engine, style);
         return visible ? IslandMode.Collapsed : IslandMode.Hidden;
     }
 

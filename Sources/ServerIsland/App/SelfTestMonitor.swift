@@ -10,6 +10,24 @@ enum SelfTestMonitor {
               && !IslandLayout.prefersAgentMode(running: 0, states: [.done, .error]),
               "刘海默认页：有服务器任务时优先服务器，空闲时显示正在工作或待处理的 Agent")
         // —— 队列查询失败：沿用上一份任务列表，不当成任务结束 ——
+        do {
+            var risk = RemoteJob(id: "1", name: "md", state: .running, source: .slurm, elapsed: 900, limit: 1200,
+                                 app: AppProgress(kind: .gpumd, dir: ".", current: 10, total: 1000, rate: 1), eta: 990)
+            var prior: RemoteJob?
+            for step in 10...12 {
+                risk.app?.current = Double(step)
+                risk.trackRisk(previous: prior)
+                prior = risk
+            }
+            check(risk.overrunSamples == 3 && risk.overrun == 690, "超时风险：连续三次稳定推进")
+            risk.app?.hasTarget = false
+            risk.trackRisk(previous: prior)
+            check(risk.overrunSamples == 0 && risk.overrun == nil, "超时风险：没有明确目标时重置")
+            var relax = AppProgress(kind: .vasp, dir: ".", endMarker: true, vaspMode: .relax)
+            let normal = relax.resultSummary
+            relax.converged = true
+            check(normal != relax.resultSummary, "VASP：正常结束与结构收敛分开")
+        }
         let host = HostConfig(alias: "x", kind: .slurm)
         let before = [RemoteJob(id: "101", name: "relax", state: .running, source: .slurm)]
         func listed(_ rc: Int, _ lines: [String]) -> Bool {
@@ -315,26 +333,41 @@ enum SelfTestMonitor {
             append(root, "response_item", ["type": "function_call_output", "call_id": "sync", "output": #"{"answers":{}}"#])
             monitor.readCodex(root, alert: true)
             check(alerts == 3 && monitor.list.first?.state == .working, "Codex：同步提问和返回结果配对，不重复提醒")
+            append(root, "response_item", ["type": "function_call", "name": "request_user_input_async", "call_id": "ask2", "arguments": #"{"questions":[{"title":"Keep title?"}]}"#])
+            monitor.readCodex(root, alert: false)
+            append(root, "response_item", ["type": "message", "role": "user", "content": [["type": "input_text", "text": "<environment_context>\n<cwd>/demo</cwd>\n</environment_context>"]]])
+            monitor.readCodex(root, alert: false)
+            check(monitor.list.first?.state == .attention && monitor.list.first?.title != "<environment_context>",
+                  "Codex：<environment_context> 系统块不清除等待状态且不污染标题")
+            append(root, "response_item", ["type": "message", "role": "user", "content": [["type": "input_text", "text": "<environment_context/>"], ["type": "input_text", "text": "继续下一步"]]])
+            monitor.readCodex(root, alert: false)
+            check(monitor.list.first?.state == .working && monitor.list.first?.title == "继续下一步",
+                  "Codex：多块用户消息里的真实文本清除等待状态并更新标题")
 
             let tools = AgentReader()
             var needsInput = 0
             tools.onAlert = { if $0.state == .attention { needsInput += 1 } }
-            tools.apply(["tool": "claude", "session": "c", "event": "PreToolUse", "toolName": "AskUserQuestion"], alert: true)
+            tools.apply(["tool": "claude", "session": "c", "event": "PreToolUse", "toolName": "AskUserQuestion", "message": "Confirm?"], alert: true)
             check(tools.list.first?.state == .attention && needsInput == 1, "Claude：AskUserQuestion 进入等待回答并提醒")
+            tools.apply(["tool": "claude", "session": "c", "event": "Notification", "kind": "idle_prompt"], alert: true)
+            check(tools.sessions["claude|c"]?.state == .done && tools.sessions["claude|c"]?.message.isEmpty == true,
+                  "Claude：idle_prompt 结束会话并清空待确认提示语")
+            tools.apply(["tool": "claude", "session": "c", "event": "PreToolUse", "toolName": "AskUserQuestion"], alert: true)
+            check(tools.list.first?.state == .attention && needsInput == 2, "Claude：再次 AskUserQuestion 进入等待回答并提醒")
             tools.apply(["tool": "claude", "session": "c", "event": "PostToolUse", "toolName": "AskUserQuestion"], alert: true)
             tools.apply(["tool": "claude", "session": "c", "event": "Notification", "kind": "elicitation_response"], alert: true)
-            check(tools.list.first?.state == .working && needsInput == 1, "Claude：问题答复或 MCP 答复后恢复，不再次报需要确认")
+            check(tools.list.first?.state == .working && needsInput == 2, "Claude：问题答复或 MCP 答复后恢复，不再次报需要确认")
             let t0 = Date().timeIntervalSince1970 + 10
             tools.apply(["tool": "claude", "session": "late", "event": "PermissionRequest", "toolName": "Bash", "at": t0], alert: true)
             tools.apply(["tool": "claude", "session": "late", "event": "PostToolUse", "toolName": "Bash", "at": t0 + 3], alert: true)
             tools.apply(["tool": "claude", "session": "late", "event": "Notification", "kind": "permission_prompt", "at": t0 + 1], alert: true)
-            check(tools.sessions["claude|late"]?.state == .working && needsInput == 2, "Claude：晚到的 permission_prompt 通知不会把已批准的会话改回需要确认")
+            check(tools.sessions["claude|late"]?.state == .working && needsInput == 3, "Claude：晚到的 permission_prompt 通知不会把已批准的会话改回需要确认")
             tools.apply(["tool": "opencode", "session": "o", "event": "question.asked", "message": "Choose a mode"], alert: true)
-            check(needsInput == 3, "OpenCode：question.asked 会提醒")
+            check(needsInput == 4, "OpenCode：question.asked 会提醒")
             tools.apply(["tool": "opencode", "session": "o", "event": "question.replied"], alert: true)
             tools.apply(["tool": "opencode", "session": "o", "event": "permission.asked"], alert: true)
             tools.apply(["tool": "opencode", "session": "o", "event": "permission.replied"], alert: true)
-            check(needsInput == 4 && tools.sessions["opencode|o"]?.state == .working, "OpenCode：问题及权限答复均解除等待")
+            check(needsInput == 5 && tools.sessions["opencode|o"]?.state == .working, "OpenCode：问题及权限答复均解除等待")
             tools.apply(["tool": "opencode", "session": "o", "event": "session.status", "status": "idle"], alert: false)
             check(tools.sessions["opencode|o"]?.state == .done, "OpenCode：idle 状态不会误判为工作中")
 
@@ -494,27 +527,61 @@ enum SelfTestMonitor {
         let raSnap = AIUsage.remoteSnapshot(from: resolvedRA.data.buckets, now: raNow, calendar: utcCal)
         let raToday = raSnap["today"] as? [String: Any]
         let raWeek = raSnap["week"] as? [String: Any]
+        let raHours = raSnap["hours"] as? [Int64] ?? []
         let raTools = raSnap["tools"] as? [[String: Any]] ?? []
         let raNoCost = (raSnap["hasCost"] as? Bool) == false
         check(raToday?["tokens"] as? Int64 == 8_600 && raToday?["calls"] as? Int == 10
               && raWeek?["tokens"] as? Int64 == 13_600
+              && raWeek?["calls"] as? Int == 15
+              && raHours.count == 24 && raHours[2] == 7_600 && raHours[3] == 1_000
+              && raSnap["month"] == nil
               && raTools.count == 3 && raNoCost,
-              "远端 Agent：多工具聚合与无费用标记")
+              "远端 Agent：多工具聚合、24h 分布与无费用标记")
 
         let demoUsage = DemoData.agentUsage
         let merged = AIUsage.mergedSnapshot(local: demoUsage, remotes: [raSnap])
         let mergedToday = merged?["today"] as? [String: Any]
+        let mergedWeek = merged?["week"] as? [String: Any]
+        let mergedMonth = merged?["month"] as? [String: Any]
         let mergedDetails = merged?["dashboard"] as? [String: Any]
         let mergedModels = mergedDetails?["models"] as? [[String: Any]] ?? []
+        let mergedHours = merged?["hours"] as? [Int64] ?? []
+        let mergedTools = merged?["tools"] as? [[String: Any]] ?? []
+        let claudeRow = mergedTools.first { ($0["app"] as? String) == "claude" }
         let localDetails = demoUsage["dashboard"] as? [String: Any]
         let localTps = localDetails?["tps"] as? Int
         let mergedTps = mergedDetails?["tps"] as? Int
         let mergedPartial = (merged?["partialCost"] as? Bool) == true
         let mergedHasModelCost = mergedModels.contains { ($0["cost"] as? Double ?? 0) > 0 }
+        let demoHours2 = (demoUsage["hours"] as? [Int64])?[2] ?? 0
         check(mergedToday?["tokens"] as? Int64 == 8_408_600
               && mergedToday?["calls"] as? Int == 146
+              && mergedToday?["err"] as? Int == 2
+              && (mergedToday?["ttft"] as? Int ?? 0) > 0
+              && (mergedWeek?["calls"] as? Int ?? 0) > 146
+              && (mergedMonth?["tokens"] as? Int64 ?? 0) >= (mergedWeek?["tokens"] as? Int64 ?? 0)
+              && mergedHours.count == 24 && mergedHours[2] == demoHours2 + 7_600
+              && claudeRow?["window"] != nil
               && mergedPartial && mergedTps == localTps && mergedHasModelCost,
-              "远端 Agent：与本机用量合并（partialCost、加权 tps、保留模型费用）")
+              "远端 Agent：与本机用量合并（partialCost、加权 tps、24h、Claude 窗口、保留模型费用）")
+
+        check(IslandLayout.prefersAgentMode(mode: .auto, lastAgent: false, running: 1, states: [.working]) == false
+              && IslandLayout.prefersAgentMode(mode: .auto, lastAgent: false, running: 0, states: [.working]) == true
+              && IslandLayout.prefersAgentMode(mode: .remember, lastAgent: true, running: 3, states: [.done]) == true
+              && IslandLayout.prefersAgentMode(mode: .remember, lastAgent: false, running: 0, states: [.working]) == false
+              && IslandLayout.prefersAgentMode(mode: .server, lastAgent: true, running: 0, states: [.attention]) == false
+              && IslandLayout.prefersAgentMode(mode: .agent, lastAgent: false, running: 5, states: []) == true,
+              "AgentIsland：展开默认模式（auto / remember / server / agent）")
+
+        do {
+            var cur = AppSettings(), imp = AppSettings()
+            cur.lastAgentMode = true
+            imp.islandStartMode = .remember
+            imp.lastAgentMode = false
+            let applied = ConfigTransfer.apply(current: cur, imported: imp, mode: .replace)
+            check(applied.islandStartMode == .remember && applied.lastAgentMode == true,
+                  "设置导入导出：替换模式保留上次界面模式记忆")
+        }
 
         // 本机直读兜底统计（无 CC Switch 数据库时直接读取 Claude / Codex 本地日志）。
         do {
@@ -536,6 +603,21 @@ enum SelfTestMonitor {
                 #"{"type":"event_msg","timestamp":"2026-12-02T03:02:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":250,"cached_input_tokens":90,"output_tokens":50}}}}"#,
             ].joined(separator: "\n") + "\n"
             try codexLines.write(to: codexDir.appendingPathComponent("r.jsonl"), atomically: true, encoding: .utf8)
+
+            func codexTotal() -> Int64 {
+                AIUsage.collectLocalAgentBuckets(home: localHome.path, excluding: [], now: raNow, useCache: true)
+                    .filter { $0.tool == "codex" }.reduce(0) { $0 + $1.inputTokens + $1.outputTokens + $1.cacheReadTokens }
+            }
+            let file = codexDir.appendingPathComponent("r.jsonl")
+            let initial = codexTotal()
+            let extra = codexLines.split(separator: "\n").last!.replacingOccurrences(of: "250", with: "350") + "\n"
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(extra.utf8))
+            try handle.close()
+            let appended = codexTotal()
+            try codexLines.write(to: file, atomically: true, encoding: .utf8)
+            check(initial == 300 && appended == 400 && codexTotal() == 300, "Codex 用量：增量、截断与累计计数去重")
 
             let missingDB = localHome.appendingPathComponent("nonexistent.db").path
             let fb = AIUsage.snapshot(databasePath: missingDB, localHome: localHome.path, now: raNow, dashboard: true, calendar: utcCal)
@@ -654,6 +736,94 @@ enum SelfTestMonitor {
                       && cacheRound.data.buckets.count == firstRun.buckets.count
                       && cacheRound.data.sessions.count == firstRun.sessions.count,
                       "远端 Agent 采集脚本：未变更文件走 K 行签名缓存复用")
+
+                // 远端 Codex 异步提问确认回复（<send_user_message_question_reply>）、多块用户消息，以及远端 Claude 用户中断恢复。
+                let cxURL = cxDir.appendingPathComponent("cx-1.jsonl")
+                let askArgs = #"{"questions":[{"title":"Allow run?"},{"title":"Save log?"}]}"#
+                let reply0 = #"[{"answer":"Yes","questionItemId":"[\"request_user_input_async\",\"call_async1\",0]"}]"#
+                let reply1 = #"[{"answer":"Yes","questionItemId":"[\"request_user_input_async\",\"call_async1\",1]"}]"#
+                var cxExtra = [
+                    #"{"type":"response_item","timestamp":"\#(isoRecent)","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_async1","arguments":\#(String(decoding: try JSONEncoder().encode(askArgs), as: UTF8.self))}}"#,
+                    #"{"type":"response_item","timestamp":"\#(isoRecent)","payload":{"type":"function_call_output","call_id":"call_async1","output":"{\"accepted\":true}"}}"#,
+                    #"{"type":"response_item","timestamp":"\#(isoRecent)","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context><cwd>/home/demo/cx</cwd></environment_context>"}]}}"#,
+                ]
+                try (cxLog + cxExtra.joined(separator: "\n") + "\n").write(to: cxURL, atomically: true, encoding: .utf8)
+                let remAsk = runAgentsScript([:]).sessions.first { $0.tool == "codex" }?.state
+                cxExtra.append(#"{"type":"response_item","timestamp":"\#(isoRecent)","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":\#(String(decoding: try JSONEncoder().encode("<send_user_message_question_reply>\n\(reply0)\n</send_user_message_question_reply>"), as: UTF8.self))}]}}"#)
+                try (cxLog + cxExtra.joined(separator: "\n") + "\n").write(to: cxURL, atomically: true, encoding: .utf8)
+                let remPartial = runAgentsScript([:]).sessions.first { $0.tool == "codex" }?.state
+                cxExtra.append(#"{"type":"response_item","timestamp":"\#(isoRecent)","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":\#(String(decoding: try JSONEncoder().encode("<send_user_message_question_reply>\n\(reply1)\n</send_user_message_question_reply>"), as: UTF8.self))}]}}"#)
+                try (cxLog + cxExtra.joined(separator: "\n") + "\n").write(to: cxURL, atomically: true, encoding: .utf8)
+                let remAnswered = runAgentsScript([:]).sessions.first { $0.tool == "codex" }?.state
+                cxExtra += [
+                    #"{"type":"response_item","timestamp":"\#(isoRecent)","payload":{"type":"function_call","name":"request_user_input_async","call_id":"call_async2","arguments":\#(String(decoding: try JSONEncoder().encode(askArgs), as: UTF8.self))}}"#,
+                    #"{"type":"response_item","timestamp":"\#(isoRecent)","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context/>"},{"type":"input_text","text":"继续运行"}]}}"#,
+                ]
+                try (cxLog + cxExtra.joined(separator: "\n") + "\n").write(to: cxURL, atomically: true, encoding: .utf8)
+                let remMultiBlock = runAgentsScript([:]).sessions.first { $0.tool == "codex" }?.state
+
+                let clURL = clDir.appendingPathComponent("cl-1.jsonl")
+                let clInterrupt = [
+                    #"{"type":"assistant","timestamp":"\#(isoRecent)","message":{"id":"m_ask","model":"claude-sonnet-4-6","stop_reason":"tool_use","content":[{"type":"tool_use","name":"AskUserQuestion"}]}}"#,
+                    #"{"type":"user","timestamp":"\#(isoRecent)","cwd":"/home/demo/cl","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
+                ].joined(separator: "\n") + "\n"
+                try (clLog + clInterrupt).write(to: clURL, atomically: true, encoding: .utf8)
+                let remClDone = runAgentsScript([:]).sessions.first { $0.tool == "claude" }?.state
+                check(remAsk == "attention" && remPartial == "attention" && remAnswered == "working"
+                      && remMultiBlock == "working" && remClDone == "done",
+                      "远端 Agent 采集脚本：Codex 异步确认回复/多块消息与 Claude 用户中断解除待确认")
+
+                // OpenCode v2：session_v2 + session_message（type 列作角色、model.id 作模型名、tool-calls/idle 状态）。
+                let v2Home = FileManager.default.temporaryDirectory.appendingPathComponent("si-ocv2-\(UUID().uuidString)")
+                defer { try? FileManager.default.removeItem(at: v2Home) }
+                let v2Dir = v2Home.appendingPathComponent(".local/share/opencode")
+                try FileManager.default.createDirectory(at: v2Dir, withIntermediateDirectories: true)
+                let v2Db = v2Dir.appendingPathComponent("opencode.db").path
+                let seedV2 = Process()
+                seedV2.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                let oldTsMs = Int64(now.addingTimeInterval(-3600).timeIntervalSince1970 * 1000)
+                let newTsMs = Int64(now.addingTimeInterval(-10).timeIntervalSince1970 * 1000)
+                seedV2.arguments = ["python3", "-c", """
+                import sqlite3, json, sys
+                conn = sqlite3.connect(sys.argv[1])
+                conn.execute("CREATE TABLE session (id TEXT, title TEXT, directory TEXT, parent_id TEXT)")
+                conn.execute("CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT)")
+                conn.execute("CREATE TABLE session_v2 (id TEXT, title TEXT, directory TEXT, parent_id TEXT)")
+                conn.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)")
+                conn.execute("INSERT INTO session VALUES ('v1', 'Legacy v1', '/home/demo/v1', '')")
+                conn.execute("INSERT INTO message VALUES ('m0', 'v1', ?, ?)", (int(sys.argv[2]), json.dumps({"role":"assistant","modelID":"old-model","tokens":{"input":10,"output":5},"time":{"completed":int(sys.argv[2])}})))
+                conn.execute("INSERT INTO session_v2 VALUES ('v2a', 'Step5 fix', '/home/demo/oc2', '')")
+                conn.execute("INSERT INTO session_v2 VALUES ('v2b', 'Err run', '/home/demo/oc2', '')")
+                conn.execute("INSERT INTO session_message VALUES ('m1', 'v2a', 'assistant', 1, ?, ?)", (int(sys.argv[3]), json.dumps({"model":{"id":"step-5","providerID":"stepfun"},"finish":"tool-calls","tokens":{"input":100,"output":50,"reasoning":20,"cache":{"read":300,"write":0}},"time":{"created":int(sys.argv[3]),"completed":int(sys.argv[3])}})))
+                conn.execute("INSERT INTO session_message VALUES ('m2', 'v2b', 'assistant', 1, ?, ?)", (int(sys.argv[2]), json.dumps({"model":{"id":"step-5","providerID":"stepfun"},"tokens":{"input":40,"output":10,"reasoning":0,"cache":{"read":0,"write":0}},"time":{"completed":int(sys.argv[2])}})))
+                conn.execute("INSERT INTO session_message VALUES ('m3', 'v2b', 'idle', 2, ?, ?)", (int(sys.argv[3]), json.dumps({"outcome":"failed"})))
+                conn.commit()
+                """, v2Db, "\(oldTsMs)", "\(newTsMs)"]
+                try seedV2.run(); seedV2.waitUntilExit()
+
+                let v2Body = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.remoteAgentsScript() + "\nprintf '@@SI:RC 0\\n@@SI:END\\n'"
+                let p2 = Process()
+                p2.executableURL = URL(fileURLWithPath: "/bin/bash")
+                p2.arguments = ["-s"]
+                var env2 = ProcessInfo.processInfo.environment
+                env2["HOME"] = v2Home.path
+                p2.environment = env2
+                let inp2 = Pipe(), outp2 = Pipe()
+                p2.standardInput = inp2; p2.standardOutput = outp2; p2.standardError = outp2
+                try? p2.run()
+                try? inp2.fileHandleForWriting.write(contentsOf: Data(v2Body.utf8))
+                try? inp2.fileHandleForWriting.close()
+                let v2Parsed = Parsers.remoteAgents(RemoteScript.parse(String(decoding: outp2.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)).sections["agents"]?.lines ?? [])
+                p2.waitUntilExit()
+                let v2Tok = v2Parsed.buckets.reduce(0) { $0 + $1.inputTokens + $1.outputTokens + $1.cacheReadTokens + $1.cacheWriteTokens }
+                let v2Local = AIUsage.snapshot(databasePath: v2Home.appendingPathComponent("none.db").path, localHome: v2Home.path, now: now, dashboard: true)
+                check(v2Parsed.buckets.allSatisfy { $0.tool == "opencode" && $0.model == "step-5" }
+                      && v2Tok == 520
+                      && v2Parsed.sessions.first { $0.id == "v2a" }?.state == "working"
+                      && v2Parsed.sessions.first { $0.id == "v2b" }?.state == "error"
+                      && v2Parsed.sessions.first { $0.id == "v2b" }?.model == "step-5"
+                      && (v2Local?["today"] as? [String: Any])?["tokens"] as? Int64 == 520,
+                      "OpenCode v2：session_v2 / session_message、model.id 与本地兜底统计")
             }
         } catch {
             check(false, "远端 Agent 脚本实测失败：\(error)")
@@ -814,9 +984,11 @@ enum SelfTestMonitor {
             if let idx = store.settings.hosts.firstIndex(where: { $0.id == ra.id }) { store.settings.hosts[idx].muted = false }
             await ingest(ra, [("procs", 0, []), ("agents", 0, ["S\tcodex\tr2\tattention\t\(nowTs)\t/home/demo/app\tgpt-5.4\t2000\tConfirm?"])])
             let attnFired = events.count == 1 && events.first?.isAgent == true && events.first?.kind == .warning
+            await ingest(ra, [("procs", 0, []), ("agents", 0, ["S\tcodex\tr3\tattention\t\(nowTs - 1900)\t/home/demo/app\tgpt-5.4\t2000\tStale confirm"])])
+            let decayedOnRead = engine.remoteAgentSessions.first { $0.id == "r3" }?.state == .done
             store.settings.agentDesktopAlerts = prevAgentAlerts
-            results.items.append((firstSilent && hasRemoteMerged && doneFired && mutedSilent && attnFired,
-                                  "流程：远端 Agent 状态流转提醒、汇总入 allAgentSessions 与静音拦截"))
+            results.items.append((firstSilent && hasRemoteMerged && doneFired && mutedSilent && attnFired && decayedOnRead,
+                                  "流程：远端 Agent 状态流转提醒、汇总入 allAgentSessions、静音拦截与读取时衰减"))
 
             // 长时间无新输出疑似卡住提醒：仅关注/监听任务生效，同一次停滞只报一次，恢复后可重触发。
             events = []
@@ -932,7 +1104,9 @@ enum SelfTestMonitor {
             let dlMsgMerged = DisplayLink.aiUsageMessage(local: DemoData.agentUsage, remotes: dlRemote, prices: testPrices, now: agyBucketNow, calendar: utcCal)
             let dlSources = dlMsgMerged?["sources"] as? [[String: Any]] ?? []
             let dlTools = dlMsgMerged?["tools"] as? [[String: Any]] ?? []
-            let dlHasNoDash = dlMsgMerged?["dashboard"] == nil && dlTools.allSatisfy { $0["models"] == nil }
+            let dlHasNoDash = dlMsgMerged?["dashboard"] == nil
+                && (dlMsgMerged?["week"] as? [String: Any])?["models"] == nil
+                && dlTools.allSatisfy { $0["models"] == nil && $0["hours"] == nil && $0["month"] == nil }
             let dlMonth = dlMsgMerged?["month"] as? [String: Any]
             let dlWeekTok = (dlMsgMerged?["week"] as? [String: Any])?["tokens"] as? Int64 ?? 0
             let dlRemoteOnly = DisplayLink.aiUsageMessage(local: nil, remotes: dlRemote, prices: testPrices, now: agyBucketNow, calendar: utcCal)
@@ -941,6 +1115,237 @@ enum SelfTestMonitor {
                 && (dlRemoteOnly?["sources"] as? [[String: Any]])?.count == 1
             results.items.append((dlSources.count == 2 && dlHasNoDash && ((dlMonth?["tokens"] as? Int64 ?? 0) >= dlWeekTok) && dlRemoteOnlyOK,
                                   "副屏 AI：合并本机与远端用量、按来源列表、month 补齐与裁剪大模型表"))
+
+            // Token B 单位 & 按模型缓存率 / 速度 / 首字 / 错误 / provider 去前缀归一化合并
+            let fmtOK = Format.tokens(2_000_000_000) == "2B"
+                && Format.tokens(1_540_000_000) == "1.5B"
+                && Format.tokens(999_960_000) == "1B"
+                && Format.tokens(999_940_000) == "999.9M"
+                && Format.tokens(120_000_000_000) == "120B"
+
+            var perfModelOK = false
+            let perfRoot = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("si-perf-test-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: perfRoot, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: perfRoot) }
+            let perfDB = perfRoot.appendingPathComponent("perf.db").path
+            var pdb: OpaquePointer?
+            if sqlite3_open(perfDB, &pdb) == SQLITE_OK, let pdb {
+                let nowSec = Int(Date().timeIntervalSince1970)
+                let ddl = """
+                CREATE TABLE proxy_request_logs(app_type TEXT, model TEXT, data_source TEXT, status_code INTEGER, created_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_creation_tokens INTEGER, input_token_semantics INTEGER, total_cost_usd REAL, latency_ms INTEGER, first_token_ms INTEGER, session_id TEXT, error_message TEXT);
+                INSERT INTO proxy_request_logs VALUES('claude', 'anthropic/claude-sonnet-4-6', 'proxy', 200, \(nowSec), 100, 100, 800, 100, 2, 0.05, 1100, 100, 's1', '');
+                INSERT INTO proxy_request_logs VALUES('claude', 'claude-sonnet-4-6', 'proxy', 500, \(nowSec), 0, 0, 0, 0, 2, 0.0, 500, 300, 's1', 'err');
+                """
+                sqlite3_exec(pdb, ddl, nil, nil, nil)
+                sqlite3_close(pdb)
+                if let snap = AIUsage.snapshot(databasePath: perfDB, localHome: perfRoot.path, now: Date(), dashboard: true),
+                   let dashModels = (snap["dashboard"] as? [String: Any])?["models"] as? [[String: Any]],
+                   dashModels.count == 1, let m = dashModels.first {
+                    perfModelOK = (m["model"] as? String) == "claude-sonnet-4-6"
+                        && (m["calls"] as? Int) == 2
+                        && (m["err"] as? Int) == 1
+                        && (m["cache"] as? Int) == 800
+                        && (m["ttft"] as? Int) == 200
+                        && (m["tps"] as? Int) == 100
+                        && (m["days"] as? [Int64])?.count == 7
+                        && (m["hours"] as? [Int64])?.count == 24
+                }
+            }
+            let stepBucket = RemoteAgentBucket(tool: "opencode", hourUTC: String(agyHourStr), model: "stepfun/step-5",
+                                               calls: 5, inputTokens: 100_000, outputTokens: 20_000, cacheReadTokens: 400_000, cacheWriteTokens: 0)
+            let remPerfSnap = AIUsage.remoteSnapshot(from: [stepBucket], now: agyBucketNow, calendar: utcCal)
+            let remMod = ((remPerfSnap["dashboard"] as? [String: Any])?["models"] as? [[String: Any]])?.first
+            let remPerfOK = (remMod?["model"] as? String) == "step-5"
+                && (remMod?["cache"] as? Int) == 800
+                && (remMod?["days"] as? [Int64])?.count == 7
+                && (remMod?["hours"] as? [Int64])?.count == 24
+            results.items.append((fmtOK && perfModelOK && remPerfOK,
+                                  "Token 格式化（B 单位）与按模型缓存命中 / 速度 / 首字 / 去前缀归一化"))
+
+            // CC Switch 价格增强：split 列全为 0 但 total_cost_usd > 0 的模型、-preview / 档位后缀 / 4 位日期 / 多级前缀 / rollups。
+            var priceFixOK = false
+            let priceRoot = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("si-price-test-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: priceRoot, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: priceRoot) }
+            let priceDB = priceRoot.appendingPathComponent("price.db").path
+            var prdb: OpaquePointer?
+            if sqlite3_open(priceDB, &prdb) == SQLITE_OK, let prdb {
+                let nowSec = Int(Date().timeIntervalSince1970)
+                let ddl = """
+                CREATE TABLE proxy_request_logs(app_type TEXT, model TEXT, data_source TEXT, status_code INTEGER, created_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_creation_tokens INTEGER, input_token_semantics INTEGER, input_cost_usd REAL, output_cost_usd REAL, cache_read_cost_usd REAL, cache_creation_cost_usd REAL, total_cost_usd REAL, latency_ms INTEGER, first_token_ms INTEGER, session_id TEXT, error_message TEXT);
+                CREATE TABLE model_pricing(model_id TEXT, display_name TEXT, input_cost_per_million REAL, output_cost_per_million REAL, cache_read_cost_per_million REAL, cache_creation_cost_per_million REAL);
+                CREATE TABLE usage_daily_rollups(date TEXT, app_type TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_creation_tokens INTEGER, total_cost_usd REAL, input_token_semantics INTEGER);
+                INSERT INTO proxy_request_logs VALUES('opencode', 'step-5', 'opencode_session', 200, \(nowSec), 10000, 1000, 0, 0, 0, 0, 0, 0, 0, 0.015, 500, 100, 's1', '');
+                INSERT INTO proxy_request_logs VALUES('opencode', 'custom-total-only', 'opencode_session', 200, \(nowSec), 100000, 20000, 0, 0, 0, 0, 0, 0, 0, 0.20, 500, 100, 's2', '');
+                INSERT INTO model_pricing VALUES('step-5-preview', 'Step 5 Preview', 0.98, 2.80, 0.10, 0);
+                INSERT INTO model_pricing VALUES('gemini-2.5-pro', 'Gemini 2.5 Pro', 1.25, 10.0, 0.125, 0);
+                INSERT INTO model_pricing VALUES('step-3.5-flash-2603', 'Step 3.5 Flash 2603', 0.10, 0.30, 0.02, 0);
+                INSERT INTO model_pricing VALUES('gpt-5.4', 'GPT-5.4', 2.50, 15.0, 0.25, 0);
+                INSERT INTO usage_daily_rollups VALUES('2026-11-01', 'claude', 'legacy-rollup-model', 100000, 20000, 0, 0, 0.40, 2);
+                """
+                sqlite3_exec(prdb, ddl, nil, nil, nil)
+                sqlite3_close(prdb)
+                let loaded = AIUsage.modelPrices(databasePath: priceDB)
+                let stepMatch = AIUsage.matchModelPrice("openrouter/stepfun/step-5", prices: loaded)
+                let stepCompact = AIUsage.matchModelPrice("Step5", prices: loaded)
+                let stepDisp = AIUsage.matchModelPrice("Step 5", prices: loaded)
+                let hTiered = AIUsage.matchModelPrice("gemini-2.5-pro-tiered-high", prices: loaded)
+                let hParens = AIUsage.matchModelPrice("Gemini 2.5 Pro (Medium)", prices: loaded)
+                let flash35 = AIUsage.matchModelPrice("step-3.5-flash", prices: loaded)
+                let totalOnly = AIUsage.matchModelPrice("custom-total-only", prices: loaded)
+                let rollupMod = AIUsage.matchModelPrice("legacy-rollup-model", prices: loaded)
+                let noMiniMisMatch = AIUsage.matchModelPrice("gpt-5.4-mini", prices: loaded) == nil
+                priceFixOK = abs((stepMatch?.inputPerToken ?? 0) - 0.98e-6) < 1e-12
+                    && abs((stepCompact?.inputPerToken ?? 0) - 0.98e-6) < 1e-12
+                    && abs((stepDisp?.outputPerToken ?? 0) - 2.80e-6) < 1e-12
+                    && abs((hTiered?.inputPerToken ?? 0) - 1.25e-6) < 1e-12
+                    && abs((hParens?.inputPerToken ?? 0) - 1.25e-6) < 1e-12
+                    && abs((flash35?.inputPerToken ?? 0) - 0.10e-6) < 1e-12
+                    && (totalOnly?.inputPerToken ?? 0) > 0
+                    && (rollupMod?.inputPerToken ?? 0) > 0
+                    && noMiniMisMatch
+                    && AIUsage.canonicalModelName("openrouter/stepfun/step-5") == "step-5"
+            }
+
+            // Agent 本机细粒度提醒开关 + 可调停滞时长阈值
+            events = []
+            store.settings.agentDesktopAlerts = true
+            store.settings.agentAlertAttention = true
+            store.settings.agentAlertDone = false
+            store.settings.agentAlertError = true
+            let dummyDone = AgentSession(tool: "claude", id: "g1", cwd: "/tmp/p", title: "t", state: .done, message: "", changedAt: Date())
+            let dummyErr = AgentSession(tool: "claude", id: "g2", cwd: "/tmp/p", title: "t", state: .error, message: "", changedAt: Date())
+            engine.emitAgentDesktopAlert(dummyDone)
+            let doneBlocked = events.isEmpty
+            engine.emitAgentDesktopAlert(dummyErr)
+            let errAllowed = events.count == 1 && events.first?.kind == .failed
+            store.settings.agentDesktopAlerts = false
+            store.settings.agentAlertDone = true
+
+            events = []
+            store.settings.alertStalled = true
+            store.settings.stalledMinutes = 120
+            await ingest(stHost, stallApps(mtimeFresh))
+            await ingest(stHost, stallApps(nowTs - 3600))
+            let stall2hSilent = events.isEmpty
+            await ingest(stHost, stallApps(nowTs - 7300))
+            let stall2hFired = events.count == 1 && events.first?.jobID == "901"
+            store.settings.alertStalled = false
+            store.settings.stalledMinutes = 30
+            results.items.append((priceFixOK && doneBlocked && errAllowed && stall2hSilent && stall2hFired,
+                                  "价格匹配（step-5 / 档位 / 总价回退 / rollups）、Agent 细粒度提醒与可调卡住阈值"))
+
+            // 副屏通知去重（USB/BLE 握手、服务器/本地 Agent/远端 Agent、失败回退、未转发事件、勿扰、静音）与细分 Tako 心情
+            let dlStore = ConfigStore(persist: false)
+            dlStore.settings.soundEnabled = false
+            dlStore.settings.islandAlerts = true
+            dlStore.settings.agentDesktopAlerts = true
+            dlStore.settings.agentAlertAttention = true
+            dlStore.settings.agentAlertDone = true
+            dlStore.settings.agentAlertError = true
+            var moodHost = HostConfig(alias: "mood-box", kind: .slurm)
+            moodHost.enabled = true
+            var mutedHost = HostConfig(alias: "muted-box", kind: .slurm)
+            mutedHost.enabled = true
+            mutedHost.muted = true
+            dlStore.settings.hosts = [moodHost, mutedHost]
+            let dlEngine = MonitorEngine(store: dlStore)
+            var dlLocalEvents: [IslandEvent] = []
+            dlEngine.onEvent = { dlLocalEvents.append($0) }
+            let link = DisplayLink(engine: dlEngine, store: dlStore)
+            dlEngine.displayLink = link
+            var boardMsgs: [[String: Any]] = []
+            var allowSend = true
+            link.testWrite = { _, obj in
+                guard allowSend else { return false }
+                boardMsgs.append(obj)
+                return true
+            }
+            let srvEv = IslandEvent(kind: .finished, title: "job done", subtitle: "1m", hostName: "mood-box", hostID: moodHost.id)
+            let agLocal = AgentSession(tool: "claude", id: "la1", cwd: "/tmp/p", title: "q", state: .attention, message: "ok?", changedAt: Date())
+            let agRemote = AgentSession(tool: "antigravity", id: "ra1", cwd: "/tmp/r", title: "r", state: .done, message: "", changedAt: Date(), hostName: "mood-box", hostID: moodHost.id)
+            let usageWarn = { () -> IslandEvent in
+                var e = IslandEvent(kind: .warning, title: "usage", subtitle: "2x", hostName: "AgentIsland")
+                e.isAgent = true
+                return e
+            }()
+
+            // 1) 未握手：全部走本机
+            dlEngine.emit(srvEv)
+            link.triggerAgentAlertForTest(agLocal)
+            dlEngine.dispatchAgentAlert(agRemote)
+            let preHandshakeOK = boardMsgs.isEmpty && dlLocalEvents.count == 3 && dlEngine.currentEvent != nil
+            dlEngine.dismissEvent()
+            dlLocalEvents.removeAll()
+
+            // 2) USB 握手连接：服务器 / 本地 Agent / 远端 Agent 由板端接管，跳过本机；未转发的 isAgent 警告与勿扰时段仍走本机；静音主机两边都跳过
+            link.receiveForTest("{\"t\":\"hello\",\"app\":\"serverisland-display\",\"proto\":1,\"fw\":\"0.4.12\"}", from: .usb)
+            boardMsgs.removeAll()
+            dlEngine.emit(srvEv)
+            link.triggerAgentAlertForTest(agLocal)
+            dlEngine.dispatchAgentAlert(agRemote)
+            let usbDedupOK = dlLocalEvents.isEmpty && dlEngine.currentEvent == nil
+                && boardMsgs.filter { ($0["t"] as? String) == "event" }.count == 3
+                && boardMsgs.contains { ($0["t"] as? String) == "agents" && ($0["mood"] as? String) != nil }
+
+            boardMsgs.removeAll()
+            dlEngine.emit(usageWarn)
+            let unforwardedLocalOK = boardMsgs.isEmpty && dlLocalEvents.count == 1 && dlEngine.currentEvent != nil
+            dlEngine.dismissEvent()
+            dlLocalEvents.removeAll()
+
+            dlStore.settings.quietHours = true
+            dlStore.settings.quietStart = 0
+            dlStore.settings.quietEnd = 24 * 60
+            dlEngine.emit(srvEv)
+            let quietLocalOK = boardMsgs.isEmpty && dlLocalEvents.count == 1 && dlEngine.currentEvent == nil
+            dlStore.settings.quietHours = false
+            dlLocalEvents.removeAll()
+
+            let mutedEv = IslandEvent(kind: .failed, title: "muted", subtitle: "", hostName: "muted-box", hostID: mutedHost.id)
+            dlEngine.emit(mutedEv)
+            let mutedBothSkipOK = boardMsgs.isEmpty && dlLocalEvents.isEmpty
+
+            // 3) 已知发送失败：全部回退本机
+            allowSend = false
+            dlEngine.emit(srvEv)
+            link.triggerAgentAlertForTest(agLocal)
+            dlEngine.dispatchAgentAlert(agRemote)
+            let failFallbackOK = boardMsgs.isEmpty && dlLocalEvents.count == 3 && dlEngine.currentEvent != nil
+            dlEngine.dismissEvent()
+            dlLocalEvents.removeAll()
+            allowSend = true
+
+            // 4) 蓝牙握手连接同样去重；断开后恢复本机
+            link.disconnectForTest()
+            link.receiveForTest("{\"t\":\"hello\",\"app\":\"serverisland-display\",\"proto\":1,\"fw\":\"0.4.12\"}", from: .ble)
+            boardMsgs.removeAll()
+            dlEngine.emit(srvEv)
+            let bleDedupOK = dlLocalEvents.isEmpty && dlEngine.currentEvent == nil
+                && boardMsgs.filter { ($0["t"] as? String) == "event" }.count == 1
+            link.disconnectForTest()
+            boardMsgs.removeAll()
+            dlEngine.emit(srvEv)
+            let disconnectLocalOK = boardMsgs.isEmpty && dlLocalEvents.count == 1 && dlEngine.currentEvent != nil
+            dlEngine.dismissEvent()
+
+            // 5) Tako 细分心情：保留旧 mood，同时输出可选 petMood
+            var longJob = RemoteJob(id: "701", name: "long", state: .running, source: .slurm)
+            longJob.elapsed = 12000
+            dlEngine.setSnapshot(HostSnapshot(health: .ok, jobs: [longJob], lastUpdate: Date()), for: moodHost.id)
+            let coffeeSnap = DisplayLink.snapshot(engine: dlEngine, store: dlStore)
+            var shortJob = RemoteJob(id: "702", name: "short", state: .running, source: .slurm)
+            shortJob.elapsed = 60
+            dlEngine.setSnapshot(HostSnapshot(health: .ok, jobs: [shortJob], lastUpdate: Date()), for: moodHost.id)
+            let workSnap = DisplayLink.snapshot(engine: dlEngine, store: dlStore)
+            let moodSnapOK = (coffeeSnap["mood"] as? String) == "working"
+                && (coffeeSnap["petMood"] as? String) == "coffee"
+                && (workSnap["mood"] as? String) == "working"
+                && workSnap["petMood"] == nil
+
+            results.items.append((preHandshakeOK && usbDedupOK && unforwardedLocalOK && quietLocalOK
+                                  && mutedBothSkipOK && failFallbackOK && bleDedupOK && disconnectLocalOK && moodSnapOK,
+                                  "副屏通知去重（USB/BLE 握手、服务器与本地/远端 Agent、失败回退、勿扰/静音）与 Tako 细分心情"))
             sem.signal()
         }
         while sem.wait(timeout: .now()) == .timedOut { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }

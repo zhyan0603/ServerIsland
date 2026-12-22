@@ -14,8 +14,10 @@ public sealed record IslandPage(PageKind Kind, Guid Host = default, string Job =
 public sealed class IslandState
 {
     public bool Hovering;
+    public DateTime WaveUntil;
     public bool IsAgentMode { get; private set; }
     public bool AgentSessionsTab;
+    public bool AgentModelPerf;
     public event Action? ModeChanged;
     public bool Pinned;
     /// 合并的空闲机器是否临时展开。
@@ -107,6 +109,8 @@ public sealed class JobDetailState : PageStateBase
     public bool ShowStderr;
     /// 详情页的小曲线（VASP 结构优化有能量和最大力两张，并排显示）。
     public List<AppCurve> Curves = [];
+    public int? ExpandedChart;
+    public Dictionary<int, CurveChart.Selection> ChartSelections = [];
     public CancelStageKind Stage = CancelStageKind.Idle;
     public bool Force;
     public CancelOutcome? Outcome;
@@ -137,12 +141,14 @@ public sealed class PartitionsState : PageStateBase
     public string? Error;
     public bool Loading;
     public bool Started;
+    public bool SortByCpu;
+    public bool FreeOnly;
 }
 
 public enum JobsStatus { All, Running, Pending, Array }
 
 /// 全部任务页的筛选条件。放在 IslandState 里：从这里打开详情再返回时保持不变。
-public sealed record JobsFilter(string Query = "", Guid? Host = null, JobsStatus Status = JobsStatus.All, bool StarredOnly = false)
+public sealed record JobsFilter(string Query = "", Guid? Host = null, JobsStatus Status = JobsStatus.All, bool StarredOnly = false, bool Focus = false, bool Timeline = false, bool CalendarView = true, int Horizon = 7, DateTime? SelectedDay = null)
 {
     public bool Matches(RemoteJob j, bool starred, string hostName)
     {
@@ -165,6 +171,7 @@ public sealed class AllJobsState : PageStateBase
     public Avalonia.Controls.TextBox? SearchBox;
     public Avalonia.Vector ScrollOffset;
     public bool ShowHistory;
+    public List<(Guid Host, string Id)> Compare = [];
     public int HistoryOutcome;   // 0=全部 1=已完成 2=失败/超时
     public HashSet<string> ExpandedErrors = new(StringComparer.Ordinal);
 }

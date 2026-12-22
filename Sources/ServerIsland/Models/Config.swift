@@ -87,6 +87,32 @@ enum DisplayMode: String, Codable {
     case island, pet
 }
 
+/// 展开灵动岛时默认显示 ServerIsland 还是 AgentIsland。
+enum IslandStartMode: String, Codable, CaseIterable, Identifiable {
+    case auto
+    case remember
+    case server
+    case agent
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .auto: return L("自动（空闲且有活跃 Agent 时进 AgentIsland）", "Automatic (AgentIsland when idle & agents active)")
+        case .remember: return L("记住上次模式", "Remember Last Mode")
+        case .server: return L("始终 ServerIsland", "Always ServerIsland")
+        case .agent: return L("始终 AgentIsland", "Always AgentIsland")
+        }
+    }
+    var shortLabel: String {
+        switch self {
+        case .auto: return L("自动", "Automatic")
+        case .remember: return L("记住上次", "Remember Last")
+        case .server: return L("始终 ServerIsland", "Always ServerIsland")
+        case .agent: return L("始终 AgentIsland", "Always AgentIsland")
+        }
+    }
+}
+
 enum CollapsedStyle: String, Codable, CaseIterable, Identifiable {
     case auto
     case always
@@ -187,7 +213,7 @@ struct HostConfig: Codable, Identifiable, Equatable {
     var detectApps = true
     /// 按这些进程名（pgrep -x，正则）查找计算软件；占用 GPU 或 CPU 很高的进程也会检查。
     var appProcessNames = HostConfig.defaultAppProcessNames
-    static let defaultAppProcessNames = "gpumd|nep|gnep|vasp_std|vasp_gam|vasp_ncl|lmp|lmp_mpi|lmp_serial"
+    static let defaultAppProcessNames = "gpumd|nep|gnep|wpt|vasp_std|vasp_gam|vasp_ncl|lmp|lmp_mpi|lmp_serial"
     /// Slurm 机器上同时显示不经过 Slurm、直接运行的进程（单机 Slurm 工作站很常见）。
     var slurmAlsoProcesses = false
     /// 读取 ~/.bashrc 等文件里的 PATH 设置，补全非交互 shell 缺少的路径（如装在家目录下的 Slurm）。
@@ -251,7 +277,10 @@ struct HostConfig: Codable, Identifiable, Equatable {
         detectApps = try c.decodeIfPresent(Bool.self, forKey: .detectApps) ?? true
         appProcessNames = try c.decodeIfPresent(String.self, forKey: .appProcessNames) ?? Self.defaultAppProcessNames
         // 旧版默认值自动升级（用户改过的保持不动）
-        if appProcessNames == "gpumd|nep|gnep" { appProcessNames = Self.defaultAppProcessNames }
+        if appProcessNames == "gpumd|nep|gnep"
+            || appProcessNames == "gpumd|nep|gnep|vasp_std|vasp_gam|vasp_ncl|lmp|lmp_mpi|lmp_serial" {
+            appProcessNames = Self.defaultAppProcessNames
+        }
         slurmAlsoProcesses = try c.decodeIfPresent(Bool.self, forKey: .slurmAlsoProcesses) ?? false
         importShellPath = try c.decodeIfPresent(Bool.self, forKey: .importShellPath) ?? true
         hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? ""
@@ -310,6 +339,8 @@ struct AppSettings: Codable, Equatable {
     /// 灵动岛显示在哪块屏幕：""=自动（有刘海的屏幕 → 内建屏幕 → 主屏幕），"primary"=主屏幕，其它=屏幕名称。
     var islandScreen = ""
     var displayMode: DisplayMode = .island
+    var islandStartMode: IslandStartMode = .auto
+    var lastAgentMode = false
     /// 桌宠窗口在 macOS 桌面坐标中的位置。
     var macPetPosition: CGPoint?
     /// 关注的任务（跨服务器）。任务从完整的列表里消失后自动移除。
@@ -323,6 +354,8 @@ struct AppSettings: Codable, Equatable {
     var alertUnknown = true
     /// 关注（⭐）或手动监听的运行中计算任务长时间无新输出时提醒一次。
     var alertStalled = false
+    /// 卡住提醒的无输出时长阈值（分钟，默认 30）。
+    var stalledMinutes = 30
     /// 勿扰时段：这段时间里不响铃、不在刘海弹窗，系统通知照发但不出声（默认关）。时间是一天里的分钟数，起点晚于终点表示跨午夜。
     var quietHours = false
     var quietStart = 23 * 60
@@ -347,6 +380,16 @@ struct AppSettings: Codable, Equatable {
     /// 手机推送（企业微信群机器人）。key 只存钥匙串，不在这里。
     var phonePush = PhonePushSettings()
     var agentDesktopAlerts = false
+    var agentAlertAttention = true
+    var agentAlertDone = true
+    var agentAlertError = true
+    var agentUsageAlerts = false
+    var agentDailyBudget = 0
+    var agentSessionAlerts = false
+
+    var wantsAgentDesktopAlerts: Bool {
+        agentDesktopAlerts && (agentAlertAttention || agentAlertDone || agentAlertError)
+    }
 
     init() {}
 
@@ -369,6 +412,8 @@ struct AppSettings: Codable, Equatable {
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
         islandScreen = try c.decodeIfPresent(String.self, forKey: .islandScreen) ?? ""
         displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? .island
+        islandStartMode = try c.decodeIfPresent(IslandStartMode.self, forKey: .islandStartMode) ?? .auto
+        lastAgentMode = try c.decodeIfPresent(Bool.self, forKey: .lastAgentMode) ?? false
         macPetPosition = try c.decodeIfPresent(CGPoint.self, forKey: .macPetPosition)
         starredJobs = try c.decodeIfPresent([StarredJob].self, forKey: .starredJobs) ?? []
         alertScope = try c.decodeIfPresent(AlertScope.self, forKey: .alertScope) ?? .all
@@ -383,6 +428,7 @@ struct AppSettings: Codable, Equatable {
         weatherCity = try c.decodeIfPresent(String.self, forKey: .weatherCity) ?? ""
         alertUnknown = try c.decodeIfPresent(Bool.self, forKey: .alertUnknown) ?? true
         alertStalled = try c.decodeIfPresent(Bool.self, forKey: .alertStalled) ?? false
+        stalledMinutes = max(10, try c.decodeIfPresent(Int.self, forKey: .stalledMinutes) ?? 30)
         quietHours = try c.decodeIfPresent(Bool.self, forKey: .quietHours) ?? false
         quietStart = try c.decodeIfPresent(Int.self, forKey: .quietStart) ?? 23 * 60
         quietEnd = try c.decodeIfPresent(Int.self, forKey: .quietEnd) ?? 8 * 60
@@ -390,6 +436,12 @@ struct AppSettings: Codable, Equatable {
         currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "¥"
         phonePush = try c.decodeIfPresent(PhonePushSettings.self, forKey: .phonePush) ?? PhonePushSettings()
         agentDesktopAlerts = try c.decodeIfPresent(Bool.self, forKey: .agentDesktopAlerts) ?? false
+        agentAlertAttention = try c.decodeIfPresent(Bool.self, forKey: .agentAlertAttention) ?? true
+        agentAlertDone = try c.decodeIfPresent(Bool.self, forKey: .agentAlertDone) ?? true
+        agentUsageAlerts = try c.decodeIfPresent(Bool.self, forKey: .agentUsageAlerts) ?? false
+        agentDailyBudget = try c.decodeIfPresent(Int.self, forKey: .agentDailyBudget) ?? 0
+        agentSessionAlerts = try c.decodeIfPresent(Bool.self, forKey: .agentSessionAlerts) ?? false
+        agentAlertError = try c.decodeIfPresent(Bool.self, forKey: .agentAlertError) ?? true
     }
 
     /// 现在是否在勿扰时段里。起点等于终点时不算勿扰。

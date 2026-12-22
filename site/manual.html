@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ServerIsland Guide</title>
-  <meta name="description" content="How to install and use ServerIsland on macOS, Windows and Linux: adding servers, the notch panel, alerts, logins and progress detection.">
+  <meta name="description" content="How to install and use ServerIsland and AgentIsland on macOS, Windows and Linux: adding servers, the notch panel, alerts, AI agent usage & sessions, logins and progress detection.">
   <script>
     (function () {
       var l = null;
@@ -18,7 +18,7 @@
     })();
   </script>
   <link rel="icon" type="image/png" href="assets/favicon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261108a">
+  <link rel="stylesheet" href="css/style.css?v=20261213b">
 </head>
 <body data-title-zh="使用手册 — ServerIsland" data-title-en="Guide — ServerIsland">
 
@@ -30,6 +30,7 @@
   <nav class="nav-links">
     <a href="index.html#features"><span lang="zh">功能</span><span lang="en">Features</span></a>
     <a href="index.html#apps"><span lang="zh">计算软件</span><span lang="en">Software</span></a>
+    <a href="index.html#agents">AgentIsland</a>
     <a href="index.html#display"><span lang="zh">桌面副屏</span><span lang="en">Display</span></a>
     <a class="current" href="manual.html"><span lang="zh">使用手册</span><span lang="en">Guide</span></a>
     <a href="index.html#opensource"><span lang="zh">开源</span><span lang="en">Open source</span></a>
@@ -67,6 +68,7 @@
     <a href="#billing"><span lang="zh">估算费用</span><span lang="en">Cost estimates</span></a>
     <a href="#login"><span lang="zh">登录方式与跳板机</span><span lang="en">Logins &amp; jump hosts</span></a>
     <a href="#progress"><span lang="zh">计算进度</span><span lang="en">Progress</span></a>
+    <a href="#agents">AgentIsland</a>
     <a href="#display"><span lang="zh">桌面副屏</span><span lang="en">Desk display</span></a>
     <a href="#winlinux"><span lang="zh">Windows 与 Linux</span><span lang="en">Windows &amp; Linux</span></a>
     <a href="#faq"><span lang="zh">常见问题</span><span lang="en">FAQ</span></a>
@@ -176,11 +178,13 @@
       <figure class="shot"><img data-shot="expanded" alt="Expanded panel" loading="lazy"></figure>
       <table>
         <tr><th><span lang="zh">位置</span><span lang="en">Where</span></th><th><span lang="zh">作用</span><span lang="en">What it does</span></th></tr>
+        <tr><td><span lang="zh">顶部 ServerIsland ⇆</span><span lang="en">Top ServerIsland ⇆</span></td><td><span lang="zh">在 ServerIsland（服务器）与 AgentIsland（AI 助手）之间切换</span><span lang="en">Switch between ServerIsland (servers) and AgentIsland (AI agents)</span></td></tr>
+        <tr><td><span lang="zh">顶部 ☰ / 🪙</span><span lang="en">Top ☰ / 🪙</span></td><td><span lang="zh">全部任务（跨服务器搜索、关注筛选、近 7 天历史与失败日志摘要）/ 计费汇总（开启计费后出现）</span><span lang="en">All Jobs (cross-server search, starred filter, 7-day history &amp; failure snippets) / Costs (shown when Billing is on)</span></td></tr>
         <tr><td><span lang="zh">顶部 ⏱ 1m</span><span lang="en">Top ⏱ 1m</span></td><td><span lang="zh">所有服务器的刷新间隔；也可以改成"仅手动刷新"</span><span lang="en">Refresh interval for all servers, or "Manual refresh only"</span></td></tr>
         <tr><td><span lang="zh">顶部 📌</span><span lang="en">Top 📌</span></td><td><span lang="zh">固定面板：鼠标移开也不收起</span><span lang="en">Pin: keep the panel open when the mouse leaves</span></td></tr>
         <tr><td><span lang="zh">顶部 ↻ / ⚙</span><span lang="en">Top ↻ / ⚙</span></td><td><span lang="zh">立即刷新全部 / 打开设置</span><span lang="en">Refresh everything now / open Settings</span></td></tr>
-        <tr><td><span lang="zh">卡片上的 👁 或 ▦</span><span lang="en">Card 👁 or ▦</span></td><td><span lang="zh">直连服务器：从高负载进程里挑一个"监听"；Slurm：查看各分区空闲的 CPU / GPU</span><span lang="en">Direct servers: pick a busy process to watch; Slurm: free CPUs / GPUs per partition</span></td></tr>
-        <tr><td><span lang="zh">卡片上的 🕘</span><span lang="en">Card 🕘</span></td><td><span lang="zh">最近 24 小时结束的任务</span><span lang="en">Jobs that ended in the last 24 hours</span></td></tr>
+        <tr><td><span lang="zh">卡片上的 👁 或 ▦</span><span lang="en">Card 👁 or ▦</span></td><td><span lang="zh">直连服务器：从高负载进程里挑一个"监听"；Slurm：查看各分区空闲 CPU / GPU（支持按 GPU / CPU 排序和仅看有空闲）</span><span lang="en">Direct servers: pick a busy process to watch; Slurm: free CPUs / GPUs per partition (sortable by GPU / CPU, with Free Only filter)</span></td></tr>
+        <tr><td><span lang="zh">卡片上的 🕘</span><span lang="en">Card 🕘</span></td><td><span lang="zh">最近 7 天结束的任务（带工作目录与失败日志末尾预览）</span><span lang="en">Jobs that ended in the last 7 days (with working folders and failure log previews)</span></td></tr>
         <tr><td><span lang="zh">卡片上的 1m / ⏸ / 🔔</span><span lang="en">Card 1m / ⏸ / 🔔</span></td><td><span lang="zh">这台服务器自己的刷新间隔 / 暂停自动刷新 / 静音</span><span lang="en">This server's own interval / pause auto refresh / mute</span></td></tr>
         <tr><td><span lang="zh">任务行</span><span lang="en">A job row</span></td><td><span lang="zh">点击看详情和日志；右键复制作业号、名称或完整命令</span><span lang="en">Click for details and the log; right-click to copy the ID, name or full command</span></td></tr>
       </table>
@@ -202,8 +206,12 @@
     <section id="alerts">
       <h2><span lang="zh">提醒与提示音</span><span lang="en">Alerts &amp; sounds</span></h2>
       <ul>
-        <li><span lang="zh"><b>什么时候提醒</b>：任务完成或失败、排队的任务开始运行、数组作业全部结束（可选：第一个元素失败时也提醒）、磁盘快满了。</span>
-            <span lang="en"><b>When</b>: a job finishes or fails, a pending job starts, a job array completes (optionally also on its first failure), a disk is nearly full.</span></li>
+        <li><span lang="zh"><b>什么时候提醒</b>：任务完成或失败、排队的任务开始运行、数组作业全部结束（可选：第一个元素失败时也提醒）、任务进度长时间不动（疑似卡住）、磁盘快满了，以及 AgentIsland 的 AI 会话提醒。</span>
+            <span lang="en"><b>When</b>: a job finishes or fails, a pending job starts, a job array completes (optionally on its first failure), a job's progress stalls, a disk is nearly full, and AgentIsland AI session alerts.</span></li>
+        <li><span lang="zh"><b>疑似卡住提醒</b>：在 设置 → 通用 → 提醒 打开"任务疑似卡住"后，当识别到进度的任务在设定时间内没有任何推进，就会提醒一次；判定时长可在 30 分钟 / 1 小时 / 2 小时 / 4 小时之间选择（默认 30 分钟）。</span>
+            <span lang="en"><b>Stalled job alerts</b>: enable "Job appears stalled" under Settings → General → Alerts to get notified when a tracked job's progress stops advancing; choose a threshold of 30m, 1h, 2h or 4h (30 minutes by default).</span></li>
+        <li><span lang="zh"><b>Agent 桌面提醒</b>：在 设置 → Agent 里打开"桌面提醒"，可分别勾选"需要你确认"、"回答完了"、"出错"三类事件；弹窗出现时鼠标悬停展开，会直接进入 AgentIsland 的会话页。</span>
+            <span lang="en"><b>Agent desktop alerts</b>: enable "Desktop Alerts" under Settings → Agent and toggle "Needs your confirmation", "Response finished" and "Error" independently; hovering an agent pop-up opens AgentIsland straight to the Sessions tab.</span></li>
         <li><span lang="zh"><b>怎么判断成功还是失败</b>：Slurm 优先看 <code>sacct</code>；集群没开作业记录时，按计算软件的输出判断是正常结束还是提前退出；都没有就只说"已离开队列"，不瞎猜。</span>
             <span lang="en"><b>Success or failure</b>: Slurm jobs use <code>sacct</code>; without job accounting, the software's own output tells a clean finish from an early exit; if neither is available it just says "left the queue" — no guessing.</span></li>
         <li><span lang="zh"><b>提示音</b>：成功和失败是两种声音，可以在 设置 → 通用 → 提示音 里试听、调音量或关掉。</span>
@@ -241,8 +249,8 @@
       <ul>
         <li><span lang="zh"><b>默认只推送关注（⭐）的任务</b>。平时人在电脑前看刘海就够了；要离开、或者有一个重要的任务时，给它点个 ☆，结束时手机就会收到。也可以改成"全部任务"或"和刘海提醒一样"。手动监听的进程总是推送。</span>
             <span lang="en"><b>Only starred jobs by default.</b> At your desk the island is enough; before you leave, or for one important job, star it and your phone hears when it ends. You can switch to "All Jobs" or "Same as Island Alerts". Watched processes always push.</span></li>
-        <li><span lang="zh"><b>事件</b>：完成、失败、结果未知默认开，开始运行默认关；磁盘快满等服务器警告默认开；Claude Code / Codex / OpenCode 的"需要你确认 / 回答完了"默认关（Claude Code 和 OpenCode 需要在同一页装一下钩子）。</span>
-            <span lang="en"><b>Events</b>: Finished, Failed and Unknown are on, Started is off; server warnings such as a nearly full disk are on; Claude Code / Codex / OpenCode "needs you / done" alerts are off (Claude Code and OpenCode need the hooks on the same page).</span></li>
+        <li><span lang="zh"><b>事件</b>：完成、失败、结果未知默认开，开始运行默认关；磁盘快满等服务器警告默认开；AI 编程助手的"需要你确认 / 回答完了"默认关（本机工具在 设置 → Agent 里一键接入，远端服务器在对应服务器页开启即可）。</span>
+            <span lang="en"><b>Events</b>: Finished, Failed and Unknown are on, Started is off; server warnings such as a nearly full disk are on; AI agent "needs you / done" alerts are off (connect local tools under Settings → Agent, or turn on Remote AI Agents per server).</span></li>
         <li><span lang="zh"><b>消息内容</b>："详细"包括作业号、分区、资源、用时和时间上限、起止时间、失败原因、计算软件进度、目录（只显示最后两层，不带用户名）、费用（打开计费时）；"简洁"只有标题和服务器。不会发送用户名、主机地址和日志。</span>
             <span lang="en"><b>Message</b>: "Detailed" includes the job ID, partition, resources, run time and limit, start and end times, the failure reason, app progress, the folder (last two levels, no username) and the cost (with billing on); "Brief" has just the title and server. Usernames, host addresses and logs are never sent.</span></li>
         <li><span lang="zh"><b>不刷屏</b>：10 秒内的提醒合并成一条，每分钟最多 15 条；勿扰时段不推送（失败的可以照常推送）；静音的服务器不推送。</span>
@@ -308,8 +316,8 @@ GNEP 训练：200/200 epoch · loss 1.23e-2
     <!-- 进度 -->
     <section id="progress">
       <h2><span lang="zh">计算进度</span><span lang="en">Computation progress</span></h2>
-      <p><span lang="zh">ServerIsland 会看任务工作目录里的文件，自动认出 NEP / GNEP、TorchNEP、MACE、DeePMD-kit、GPUMD、VASP 和 LAMMPS，显示真实的进度而不只是"运行中"。格式对不上时宁可不显示，也不会给你一个错的数字。</span>
-         <span lang="en">ServerIsland looks at the files in each job's working directory and recognises NEP / GNEP, TorchNEP, MACE, DeePMD-kit, GPUMD, VASP and LAMMPS, so you see real progress instead of just "RUNNING". If anything doesn't match, it shows nothing rather than a wrong number.</span></p>
+      <p><span lang="zh">ServerIsland 会看任务工作目录里的文件，自动认出 NEP / GNEP、WPT、HyFF、TorchNEP、MACE、DeePMD-kit、GPUMD、VASP 和 LAMMPS，显示真实的进度而不只是"运行中"。格式对不上时宁可不显示，也不会给你一个错的数字。</span>
+         <span lang="en">ServerIsland looks at the files in each job's working directory and recognises NEP / GNEP, WPT, HyFF, TorchNEP, MACE, DeePMD-kit, GPUMD, VASP and LAMMPS, so you see real progress instead of just "RUNNING". If anything doesn't match, it shows nothing rather than a wrong number.</span></p>
       <ul>
         <li><span lang="zh"><b>自己的程序</b>：设置 → 进度识别 → 添加规则。填一个文件名（可以用 <code>*.log</code>）和关键字（比如 <code>epoch</code>），点"测试"就能在真实目录上试，规则对所有服务器生效。</span>
             <span lang="en"><b>Your own code</b>: Settings → Progress Detection → Add Rule. Give a file name (wildcards like <code>*.log</code> work) and a keyword such as <code>epoch</code>, then hit "Test" against a real directory. Rules apply to every server.</span></li>
@@ -320,11 +328,35 @@ GNEP 训练：200/200 epoch · loss 1.23e-2
       <p><span lang="zh">各软件具体怎么识别，见<a href="features.html#software">功能详解</a>。</span><span lang="en">How each package is detected is covered in the <a href="features.html#software">feature tour</a>.</span></p>
     </section>
 
+    <!-- AgentIsland -->
+    <section id="agents">
+      <h2>AgentIsland</h2>
+      <p><span lang="zh">AgentIsland 与 ServerIsland 共用同一个刘海 / 桌面小章鱼。点顶部标题旁的 <b>⇆</b> 就能在服务器与 AI 编程助手之间切换；也可以在 设置 → 通用 → 启动默认进入 中选择默认打开 ServerIsland、AgentIsland 或记住上次模式。</span>
+         <span lang="en">AgentIsland shares the same notch or desktop pet with ServerIsland. Click <b>⇆</b> next to the header title to switch between servers and AI coding agents, or set your startup mode under Settings → General → Default Mode (ServerIsland, AgentIsland or Remember Last).</span></p>
+      <figure class="shot"><img data-shot="agents" alt="AgentIsland usage overview" loading="lazy"></figure>
+      <h3><span lang="zh">1. 接入本机与远端工具</span><span lang="en">1. Connect local &amp; remote tools</span></h3>
+      <ul>
+        <li><span lang="zh"><b>本机工具（设置 → Agent → 工具接入）</b>：支持 Claude Code、OpenCode、Antigravity、Kimi、DeepSeek、WorkBuddy 一键安装钩子或插件（自动保留并备份原配置，随时可一键卸载）；<b>Codex</b> 无需安装，自动读取 <code>~/.codex/sessions</code>。</span>
+            <span lang="en"><b>Local tools (Settings → Agent → Integrations)</b>: one-click hook / plugin setup for Claude Code, OpenCode, Antigravity, Kimi, DeepSeek and WorkBuddy (existing configs are preserved and backed up, and can be uninstalled in one click); <b>Codex</b> needs no setup and is read directly from <code>~/.codex/sessions</code>.</span></li>
+        <li><span lang="zh"><b>远端服务器</b>：在某台服务器的设置页打开 <b>显示内容 → 采集远端 AI Agent</b>，即可通过现有 SSH 通道只读汇总远端上的 Claude Code、Codex、OpenCode、Antigravity 用量与近期会话，服务器上无需装钩子。</span>
+            <span lang="en"><b>Remote servers</b>: turn on <b>Display → Collect Remote AI Agents</b> on any server's page to aggregate Claude Code, Codex, OpenCode and Antigravity usage and live sessions over SSH — read-only, no hooks required on the server.</span></li>
+      </ul>
+      <h3><span lang="zh">2. 用量、费用与性能</span><span lang="en">2. Usage, cost &amp; performance</span></h3>
+      <p><span lang="zh"><b>用量</b>标签支持切换 <b>今日 / 7 天 / 30 天</b> 与 <b>全部 / 本机 / 单台服务器</b>，在 7 天柱状图和今日 24 小时曲线之间切换，并点击任意模型或工具交叉筛选。切到<b>性能</b>列还能查看各模型的缓存命中率、生成速度（tok/s）与首字时间（TTFT）。</span>
+         <span lang="en">The <b>Usage</b> tab switches between <b>Today / 7d / 30d</b> and <b>All / Local / per-server</b>, toggles between the 7-day bar chart and today's 24-hour chart, and lets you click any model or tool to cross-filter. Switch to the <b>Performance</b> view for cache hit rate, throughput (tok/s) and time to first token (TTFT).</span></p>
+      <div class="callout tip"><p><span lang="zh"><b>费用估算</b>：本机装有 CC Switch 时，AgentIsland 会只读读取 <code>~/.cc-switch/cc-switch.db</code> 的用量与模型单价表，并自动匹配带厂商前缀、日期或推理档位后缀的模型（例如 <code>step-5</code> ↔ <code>step-5-preview</code>），用来估算本机直读与远端服务器的费用。没有安装 CC Switch 时仅显示 Token 与性能，不编造价格。</span>
+        <span lang="en"><b>Cost estimates</b>: if CC Switch is installed locally, AgentIsland reads <code>~/.cc-switch/cc-switch.db</code> (read-only) for usage and model pricing, automatically matching provider prefixes, dates and effort/preview variants to estimate local and remote costs. Without CC Switch, tokens and performance are shown cleanly without fabricated prices.</span></p></div>
+      <h3><span lang="zh">3. 实时会话与提醒</span><span lang="en">3. Live sessions &amp; alerts</span></h3>
+      <p><span lang="zh"><b>会话</b>标签集中列出活跃的本机和远端会话，可按状态（待确认 / 出错 / 工作中）、工具和来源筛选，展开查看任务计划进度，或一键复制恢复命令、在终端里打开工作目录。桌面提醒可在 <b>设置 → Agent</b> 分别勾选"需要你确认 / 回答完了 / 出错"。</span>
+         <span lang="en">The <b>Sessions</b> tab lists active local and remote sessions — filter by status (Needs You / Error / Working), tool or source, expand task plan checklists, copy a resume command or open the folder in Terminal. Desktop alerts can be toggled per event (Needs You / Done / Error) under <b>Settings → Agent</b>.</span></p>
+      <figure class="shot"><img data-shot="agents-sessions" alt="AgentIsland live sessions" loading="lazy"></figure>
+    </section>
+
     <!-- 桌面副屏 -->
     <section id="display">
       <h2><span lang="zh">桌面副屏</span><span lang="en">Desk display</span></h2>
-      <p><span lang="zh">ServerIsland 桌面副屏是一块 2.16 寸的 AMOLED 触摸小屏，放在电脑旁边显示任务进度、服务器资源、AI 用量、Claude Code / Codex / OpenCode 的状态和提醒。副屏只从电脑拿数据，服务器上不用装任何东西。在哪里买见<a href="index.html#display">首页</a>（闲鱼）。</span>
-         <span lang="en">The ServerIsland Display is a 2.16-inch AMOLED touch screen that sits next to your computer and shows job progress, server resources, AI usage, Claude Code / Codex / OpenCode status and alerts. It only talks to your computer — nothing is installed on your servers. See the <a href="index.html#display">home page</a> for where to get one (Xianyu).</span></p>
+      <p><span lang="zh">ServerIsland 桌面副屏是一块 2.16 寸的 AMOLED 触摸小屏，放在电脑旁边显示任务进度、服务器资源、费用、AI 用量、Claude Code / Codex / OpenCode / Antigravity 的状态和提醒。副屏只从电脑拿数据，服务器上不用装任何东西。在哪里买见<a href="index.html#display">首页</a>（闲鱼）。</span>
+         <span lang="en">The ServerIsland Display is a 2.16-inch AMOLED touch screen that sits next to your computer and shows job progress, server resources, costs, AI usage, Claude Code / Codex / OpenCode / Antigravity status and alerts. It only talks to your computer — nothing is installed on your servers. See the <a href="index.html#display">home page</a> for where to get one (Xianyu).</span></p>
       <ol>
         <li><span lang="zh">设置 → 通用 → 扩展 → 打开<b>外接副屏（ESP32）</b>，侧栏会多出一个"副屏"页。</span>
             <span lang="en">Settings → General → Extensions → turn on <b>External Display (ESP32)</b>; a Display page appears in the sidebar.</span></li>
@@ -336,25 +368,25 @@ GNEP 训练：200/200 epoch · loss 1.23e-2
       <ul>
         <li><span lang="zh"><b>副屏上的设置</b>：表盘、屏幕方向、亮度、夜间熄屏、提示音都能在副屏页里改，改了直接同步到副屏；也可以在副屏上自己改。</span>
             <span lang="en"><b>On the display</b>: face, orientation, brightness, night hours and sounds can be changed on the Display page and sync straight to the board — or change them on the display itself.</span></li>
-        <li><span lang="zh"><b>Agent 提醒</b>：在副屏页给 Claude Code 装上钩子、给 OpenCode 装上插件（一键安装，原来的配置会保留并备份）；Codex 不用装。对话需要你确认、回答完了时副屏会"叮咚"一声。</span>
-            <span lang="en"><b>Agent alerts</b>: install the Claude Code hooks and the OpenCode plugin from the Display page (one click; your existing configuration is kept and backed up); Codex needs nothing. The display chimes when a session needs your OK or has finished.</span></li>
-        <li><span lang="zh"><b>AI 用量</b>：电脑上装了 CC Switch 时自动显示今天、7 天、30 天的 Token 和费用（只在本机读取）。</span>
-            <span lang="en"><b>AI usage</b>: with CC Switch installed on your computer, today's, 7-day and 30-day tokens and costs show up automatically (read locally only).</span></li>
+        <li><span lang="zh"><b>Agent 提醒</b>：在 设置 → Agent 里一键接入本机工具，或在服务器设置开启远端 AI Agent 采集；对话需要你确认、回答完了时副屏会"叮咚"一声。</span>
+            <span lang="en"><b>Agent alerts</b>: connect local tools under Settings → Agent, or enable Remote AI Agents per server; the display chimes when a session needs your OK or has finished.</span></li>
+        <li><span lang="zh"><b>AI 用量</b>：自动同步本机（CC Switch / 本地日志）与已开启远端采集的服务器 Token 用量和费用。</span>
+            <span lang="en"><b>AI usage</b>: automatically syncs local (CC Switch / local logs) and remote-server AI token usage and costs.</span></li>
         <li><span lang="zh"><b>日程和天气</b>：可以填截止日期倒计时和天气城市；Mac 版还能显示系统日历里的日程。</span>
             <span lang="en"><b>Calendar and weather</b>: add deadline countdowns and a weather city; the Mac version can also show events from your system calendar.</span></li>
       </ul>
     </section>
 
-    <!-- Windows / Linux -->
+    <!-- 显示方式与 Windows / Linux -->
     <section id="winlinux">
-      <h2><span lang="zh">Windows 与 Linux</span><span lang="en">Windows &amp; Linux</span></h2>
-      <p><span lang="zh">Windows 和 Linux 版功能和 Mac 版一样，只是电脑上没有刘海，所以多了两种显示方式，在 设置 → 通用 → 显示方式 里切换：</span>
-         <span lang="en">The Windows and Linux versions do everything the Mac version does. There's no notch, so you get two ways to show it — switch under Settings → General → Display Style:</span></p>
+      <h2><span lang="zh">桌面小章鱼与 Windows / Linux</span><span lang="en">Desktop pet &amp; Windows / Linux</span></h2>
+      <p><span lang="zh">macOS、Windows 和 Linux 都可以在 设置 → 通用 → 显示方式 里切换两种显示形态（外接没有刘海的显示器时也很好用）：</span>
+         <span lang="en">macOS, Windows and Linux all support two display styles under Settings → General → Display Style (handy on external displays without a notch too):</span></p>
       <ul>
-        <li><span lang="zh"><b>灵动岛</b>（默认）：挂在主屏幕顶部正中，用法和 Mac 一样，鼠标移上去展开。</span>
-            <span lang="en"><b>Island</b> (default): hangs from the top center of your main screen and works just like on a Mac — hover to expand.</span></li>
-        <li><span lang="zh"><b>桌面小章鱼</b>：Tako 待在桌面上，可以拖到任何地方；身上的小徽章显示运行数或异常，鼠标移上去展开面板，点一下固定。</span>
-            <span lang="en"><b>Desktop pet</b>: Tako sits on your desktop and can be dragged anywhere; a little badge shows running jobs or problems. Hover to open the panel, click to pin it.</span></li>
+        <li><span lang="zh"><b>刘海 / 灵动岛</b>（默认）：macOS 贴着硬件刘海，Windows / Linux 挂在主屏幕顶部正中，鼠标移上去展开。</span>
+            <span lang="en"><b>Notch / Island</b> (default): hugs the hardware notch on macOS or hangs from the top center of your main screen on Windows / Linux — hover to expand.</span></li>
+        <li><span lang="zh"><b>桌面小章鱼</b>：Tako 待在桌面上，可以拖到任何地方；身上的小徽章显示运行数或异常，鼠标移上去展开面板，点一下固定，右键可直接切回 ServerIsland / AgentIsland。</span>
+            <span lang="en"><b>Desktop pet</b>: Tako sits on your desktop and can be dragged anywhere; a little badge shows running jobs or problems. Hover to open the panel, click to pin, and right-click to switch ServerIsland / AgentIsland.</span></li>
       </ul>
       <figure class="shot narrow"><img data-shot="cross-pet" alt="Desktop pet mode" loading="lazy"></figure>
       <ul>
@@ -417,9 +449,9 @@ GNEP 训练：200/200 epoch · loss 1.23e-2
   </span>
 </footer>
 
-<script src="js/config.js?v=20261108a"></script>
-<script src="js/tako.js?v=20261108a"></script>
-<script src="js/main.js?v=20261108a"></script>
+<script src="js/config.js?v=20261213b"></script>
+<script src="js/tako.js?v=20261213b"></script>
+<script src="js/main.js?v=20261213b"></script>
 <script async src="//busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script>
 </body>
 </html>

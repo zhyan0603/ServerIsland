@@ -4,23 +4,42 @@ import SwiftUI
 struct DesktopPetView: View {
     static let size: CGFloat = 64
     @ObservedObject var engine: MonitorEngine
+    @ObservedObject var store: ConfigStore
+    var agentOverride: Bool? = nil
 
     var body: some View {
+        let isAgent = agentOverride ?? IslandLayout.prefersAgentMode(engine: engine, settings: store.settings)
         ZStack(alignment: .topTrailing) {
-            PetView(mood: engine.petMood, size: 44)
-                .frame(width: Self.size, height: Self.size)
-            if engine.hasProblem && engine.totalRunning == 0 {
-                let hasError = engine.snapshots.values.contains {
-                    if case .error = $0.health { return true }
-                    return false
+            if isAgent {
+                let sessions = AgentIslandPage.sessions(for: engine)
+                let waiting = sessions.filter { $0.state == .attention }.count
+                let working = sessions.filter { $0.state == .working }.count
+                let errors = sessions.filter { $0.state == .error }.count
+                PetView(mood: engine.agentPetMood, role: .agent, size: 44)
+                    .frame(width: Self.size, height: Self.size)
+                if waiting > 0 {
+                    badge(Theme.amber) { Text("\(waiting)") }
+                } else if working > 0 {
+                    badge(Theme.mint) { Text("\(working)") }
+                } else if errors > 0 {
+                    badge(Theme.coral) { Image(systemName: "exclamationmark") }
                 }
-                badge(hasError ? Theme.coral : Theme.amber) {
-                    Image(systemName: "exclamationmark")
+            } else {
+                PetView(mood: engine.petMood, size: 44)
+                    .frame(width: Self.size, height: Self.size)
+                if engine.hasProblem && engine.totalRunning == 0 {
+                    let hasError = engine.snapshots.values.contains {
+                        if case .error = $0.health { return true }
+                        return false
+                    }
+                    badge(hasError ? Theme.coral : Theme.amber) {
+                        Image(systemName: "exclamationmark")
+                    }
+                } else if engine.totalRunning > 0 {
+                    badge(Theme.mint) { Text("\(engine.totalRunning)") }
+                } else if engine.totalPending > 0 {
+                    badge(Theme.amber) { Text("\(engine.totalPending)") }
                 }
-            } else if engine.totalRunning > 0 {
-                badge(Theme.mint) { Text("\(engine.totalRunning)") }
-            } else if engine.totalPending > 0 {
-                badge(Theme.amber) { Text("\(engine.totalPending)") }
             }
         }
     }

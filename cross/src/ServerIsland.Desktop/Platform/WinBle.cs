@@ -158,9 +158,9 @@ public sealed class WinBle : IDisplayBle
         foreach (var l in lines) OnLine?.Invoke(l);
     }
 
-    public void Write(byte[] data, string? kind)
+    public bool Write(byte[] data, string? kind)
     {
-        if (!_ready) return;
+        if (!_ready) return false;
         var tooMany = false;
         lock (_lock)
         {
@@ -168,8 +168,9 @@ public sealed class WinBle : IDisplayBle
             tooMany = _pending.Count >= 64;
             if (!tooMany) _pending.Add((data, kind));
         }
-        if (tooMany) { Reconnect(); return; }
+        if (tooMany) { Reconnect(); return false; }
         _signal.Release();
+        return true;
     }
 
     /// 一条消息一条消息地发；消息按 MTU 切块，每块等写入回应再发下一块。

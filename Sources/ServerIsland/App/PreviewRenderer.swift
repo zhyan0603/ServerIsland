@@ -33,7 +33,8 @@ enum PreviewRenderer {
 
         /// bare：不画桌面，只留黑色的岛（透明背景），README 截图用，之后裁掉透明边。
         func shot(_ name: String, hovering: Bool, width: CGFloat = 820, height: CGFloat,
-                  bare: Bool = false, floating: Bool = false, agentMode: Bool = false) {
+                  bare: Bool = false, floating: Bool = false, agentMode: Bool = false,
+                  agentTab: AgentIslandPage.Tab = .usage) {
             let vm = IslandViewModel()
             vm.geometry = floating
                 ? NotchGeometry(notchWidth: 0, notchHeight: 32, hasNotch: false, screenFrame: geometry.screenFrame)
@@ -41,6 +42,7 @@ enum PreviewRenderer {
             vm.floating = floating
             vm.hovering = hovering
             vm.isAgentMode = agentMode
+            vm.agentTab = agentTab
             let view = ZStack {
                 if !(bare || bareAll) {
                     Desktop(notchWidth: floating ? 0 : geometry.notchWidth, notchHeight: geometry.notchHeight)
@@ -50,7 +52,7 @@ enum PreviewRenderer {
                     if !floating || hovering || engine.currentEvent != nil {
                         IslandRootView(vm: vm, engine: engine, store: store)
                     }
-                    if floating { DesktopPetView(engine: engine) }
+                    if floating { DesktopPetView(engine: engine, store: store, agentOverride: agentMode ? true : false) }
                     if floating && hovering { Spacer().frame(height: 24) }
                 }
             }
@@ -67,7 +69,7 @@ enum PreviewRenderer {
 
         // 宠物表情一览
         let pets = HStack(spacing: 28) {
-            ForEach([PetMood.idle, .working, .waiting, .happy, .sad, .worried], id: \.self) { m in
+            ForEach([PetMood.idle, .working, .waiting, .happy, .sad, .worried, .sprint, .wave, .training, .sparkle, .bubble, .sprout, .flower, .music, .coffee, .moon], id: \.self) { m in
                 VStack(spacing: 10) {
                     PetView(mood: m, size: 56, animated: false)
                     Text("\(String(describing: m))").font(.system(size: 12, design: .monospaced)).foregroundStyle(.white.opacity(0.6))
@@ -112,7 +114,7 @@ enum PreviewRenderer {
                 if !(bare || bareAll) { Desktop(notchWidth: g.notchWidth, notchHeight: g.notchHeight) }
                 VStack(spacing: 0) {
                     Color.clear.frame(height: g.notchHeight + IslandLayout.topGap)
-                    content.frame(height: height)
+                    content.frame(height: height, alignment: .top).clipped()
                     Color.clear.frame(height: IslandLayout.bottomPad)
                 }
                 .padding(.horizontal, IslandLayout.sidePad + 14)
@@ -172,13 +174,16 @@ enum PreviewRenderer {
                                            endedAt: now.addingTimeInterval(-900), dir: "/home/demo/Li3PS4/nep-train"))
 
         page("jobs", AllJobsPage(engine: engine, store: store, filter: .constant(JobsFilter()), onBack: {}, onOpen: { _, _ in }))
+        page("jobs-calendar-28", AllJobsPage(engine: engine, store: store, filter: .constant(JobsFilter(timeline: true, horizon: 28)), onBack: {}, onOpen: { _, _ in }))
+        page("jobs-timeline", AllJobsPage(engine: engine, store: store, filter: .constant(JobsFilter(timeline: true)), onBack: {}, onOpen: { _, _ in }))
         page("jobs-history", AllJobsPage(engine: engine, store: store, filter: .constant(JobsFilter()), onBack: {}, onOpen: { _, _ in }, initialShowHistory: true))
         page("jobs-starred", AllJobsPage(engine: engine, store: store, filter: .constant(JobsFilter(status: .running, starredOnly: true)),
                                          onBack: {}, onOpen: { _, _ in }))
         page("jobs-empty", AllJobsPage(engine: engine, store: store, filter: .constant(JobsFilter(query: "zzz", host: slurmHost.id)),
                                        onBack: {}, onOpen: { _, _ in }))
         shot("agents", hovering: true, height: 560, agentMode: true)
-        page("agents-sessions", AgentIslandPage(engine: engine, initialTab: .sessions), height: IslandLayout.agentHeight)
+        page("agents-perf", AgentIslandPage(engine: engine, initialShowPerf: true), height: IslandLayout.agentHeight)
+        shot("agents-sessions", hovering: true, height: 560, agentMode: true, agentTab: .sessions)
         shot("agents-collapsed", hovering: false, height: 120, agentMode: true)
         shot("agents-pet", hovering: true, height: 620, floating: true, agentMode: true)
         if let starredJob = engine.snapshots[slurmHost.id]?.jobs.first(where: { engine.isStarred(slurmHost.id, $0.id) }) {
@@ -224,7 +229,9 @@ enum PreviewRenderer {
         settingsShot("settings-host", .host(store.settings.hosts[0].id), dark: true)
         // 整页（自查用：页面下方的目录过滤、日志保留等）
         store.settings.quietHours = true
-        settingsShot("settings-general-full", .general, dark: true, height: 2000)
+        store.settings.alertStalled = true
+        settingsShot("settings-general-full", .general, dark: true, height: 2050)
+        store.settings.alertStalled = false
         store.settings.quietHours = false
         // 副屏页（打开"外接副屏"后才出现；没有连接时板子设置那组不显示）
         store.settings.usbDisplay = true
@@ -232,7 +239,9 @@ enum PreviewRenderer {
         settingsShot("settings-display", .display, dark: true, height: 2600)
         settingsShot("settings-campus", .display, dark: true, height: 1000, campusOnly: true)
         store.settings.usbDisplay = false
+        store.settings.agentDesktopAlerts = true
         settingsShot("settings-agents", .agents, dark: true, height: 830)
+        store.settings.agentDesktopAlerts = false
         store.settings.hosts[0].pathFilter = "~/projects/LiCoO2"
         settingsShot("settings-host-full", .host(store.settings.hosts[0].id), dark: true, height: 3600)
         store.settings.hosts[0].pathFilter = ""
@@ -316,10 +325,42 @@ enum PreviewRenderer {
             nebApp.nebBarrier = 0.709; nebApp.nebForce = 0.006768
             var nebJob = RemoteJob(id: "31077", name: "vasp_std", state: .running, source: .process)
             nebJob.app = nebApp; nebJob.message = nebApp.title + " · " + nebApp.summary
+            var nebDetail = JobDetail()
+            nebDetail.stdout.path = DemoData.home + "/AuCu/neb/vasp.out"
+            nebDetail.stdout.lines = [
+                "   28 F= -.38686214E+03 E0= -.38686214E+03  d E =-.121044E-02",
+                "   29 F= -.38685932E+03 E0= -.38685932E+03  d E =-.842100E-03",
+                "   30 F= -.38685825E+03 E0= -.38685825E+03  d E =-.314200E-03",
+                "CHAIN: Force on image 2 = 0.004724 eV/A (EDIFFG = -0.01)",
+            ]
             page("detail-neb", JobDetailPage(host: nepHost, job: nebJob, sampledAt: Date(), stillListed: true, engine: engine,
-                                             onBack: {}, openSettings: {}, preloaded: JobDetail(), preloadedCurves: nebCurves))
+                                             onBack: {}, openSettings: {}, preloaded: nebDetail, preloadedCurves: nebCurves))
             page("detail-vasp-cg", JobDetailPage(host: nepHost, job: relaxJob, sampledAt: Date(), stillListed: true, engine: engine,
                                                  onBack: {}, openSettings: {}, preloaded: JobDetail(), preloadedCurves: cgCurves))
+            var hyffApp = AppProgress(kind: .hyff, dir: DemoData.home + "/HyFF/mat-pro")
+            hyffApp.current = 60.3; hyffApp.batch = "1000/3284"; hyffApp.rate = 1 / 220.0; hyffApp.total = 100; hyffApp.updatedAt = Date()
+            hyffApp.losses = [.init(label: "Train", value: 0.9098), .init(label: "Val", value: 0.7369),
+                              .init(label: "MAE E", value: 1.9211), .init(label: "MAE F", value: 39.7242), .init(label: "MAE S", value: 0.0693)]
+            var hyffJob = RemoteJob(id: "8812400", name: "hyff_train", state: .running, source: .slurm)
+            hyffJob.app = hyffApp; hyffJob.progress = hyffApp.fraction; hyffJob.elapsed = 13_792; hyffJob.detail = "gpu07 · gpu-v100"
+            let hyffRows: [[Double]] = (1...60).map { k in
+                let x = Double(k), d = exp(-x / 12.0)
+                return [x, 0.85 + 45.0 * d, 0.68 + 37.0 * d, 1.8 + 175.0 * d, 38.0 + 850.0 * d, 0.065 + 3.35 * d]
+            }
+            var hyffDetail = JobDetail()
+            hyffDetail.fields = [(L("状态", "State"), "RUNNING"), (L("已运行", "Elapsed"), "3:49:52"), (L("分区", "Partition"), "gpu"), (L("节点", "Nodes"), "gpu01")]
+            hyffDetail.stdout.path = DemoData.home + "/HyFF/mat-pro/log"
+            hyffDetail.stdout.lines = [
+                "[Epoch  60/100] train_loss=0.9412 | E_MAE=1.921 (RMSE=3.828) meV/at | F_MAE=39.72 (RMSE=81.12) meV/A | S_MAE=0.433 meV/A^3 (0.069 GPa)",
+                "  ep  61/100 [  800/3284] loss=0.9525 (e=0.0029 f=0.0626 s=0.00013) lr=1.26e-04 g=119.74 | 64.0ms/st 92505at/s 6.98GB eta=2.6m",
+                "  ep  61/100 [ 1000/3284] loss=0.9098 (e=0.0026 f=0.0606 s=0.00011) lr=1.21e-04 g=107.87 | 64.7ms/st 91124at/s 6.98GB eta=2.5m",
+            ]
+            page("detail-hyff-expanded", JobDetailPage(host: nepHost, job: hyffJob, sampledAt: Date(), stillListed: true, engine: engine,
+                                              onBack: {}, openSettings: {}, preloaded: hyffDetail,
+                                              preloadedCurves: AppCurves.hyffCurves(rows: hyffRows), previewExpandedChart: 0))
+            page("detail-hyff", JobDetailPage(host: nepHost, job: hyffJob, sampledAt: Date(), stillListed: true, engine: engine,
+                                              onBack: {}, openSettings: {}, preloaded: hyffDetail,
+                                              preloadedCurves: AppCurves.hyffCurves(rows: hyffRows)))
         }
 
         store.settings.hosts[1].muted = true

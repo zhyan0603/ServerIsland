@@ -148,8 +148,14 @@ public sealed class AgentMonitor
     readonly Dictionary<string, string> _codexModels = [];
     readonly Dictionary<string, long> _codexTokens = [];
     readonly Dictionary<string, string> _codexTurns = [];
-    sealed record Question(HashSet<int> Unanswered, bool Asynchronous, string Message);
+    sealed record Question(HashSet<int> Unanswered, bool Asynchronous, string Message, List<string> Questions);
     readonly Dictionary<string, Dictionary<string, Question>> _codexQuestions = [];
+
+    static bool IsXmlTagBlock(string text)
+    {
+        var s = text.Trim();
+        return s.Length > 1 && s[0] == '<' && (char.IsLetter(s[1]) || s[1] is '/' or '!');
+    }
 
     /// 会话多久没动静就不再显示（已完成的）/ 不再认为在跑（工作中的，可能被强制退出了）。
     public static readonly TimeSpan DoneTTL = TimeSpan.FromHours(2);
@@ -277,7 +283,7 @@ public sealed class AgentMonitor
                 else if (kind is "elicitation_complete" or "elicitation_response")
                     s = s with { State = AgentState.Working, Message = "" };
                 else if (kind == "idle_prompt")
-                    s = s with { State = AgentState.Done };
+                    s = s with { State = AgentState.Done, Message = "" };
                 break;
             case ("claude", "Stop") or ("opencode", "session.idle") or ("antigravity", "Stop" or "Stopped")
                 or ("dsh" or "kimi" or "workbuddy", "Stop") or ("kimi" or "workbuddy", "Stopped"):
@@ -426,7 +432,20 @@ public sealed class AgentMonitor
                 }
                 break;
             case ("event_msg", "user_message"):
-                if (AgentEvents.Str(payload, "message") is { } m) s = s with { Title = FirstLine(m) };
+                if (AgentEvents.Str(payload, "message") is { } m)
+                {
+                    var trimmed = m.Trim();
+                    if (trimmed.Length > 0 && !IsXmlTagBlock(trimmed))
+                    {
+                        _codexQuestions.Remove(key);
+                        s = s with
+                        {
+                            State = _codexTurns.ContainsKey(key) ? AgentState.Working : AgentState.Done,
+                            Message = "",
+                            Title = FirstLine(trimmed),
+                        };
+                    }
+                }
                 break;
             case ("event_msg", "task_started"):
                 if (AgentEvents.Str(payload, "turn_id") is not { } turn) return;
@@ -436,7 +455,16 @@ public sealed class AgentMonitor
             case ("event_msg", "task_complete"):
                 if (AgentEvents.Str(payload, "turn_id") is not { } done || done != _codexTurns.GetValueOrDefault(key)) return;
                 _codexTurns.Remove(key);
-                s = s with { State = NoQuestions() ? AgentState.Done : AgentState.Attention };
+                if (questions != null)
+                {
+                    foreach (var qk in questions.Where(kv => !kv.Value.Asynchronous).Select(kv => kv.Key).ToList()) questions.Remove(qk);
+                    if (questions.Count == 0) _codexQuestions.Remove(key);
+                }
+                s = s with
+                {
+                    State = NoQuestions() ? AgentState.Done : AgentState.Attention,
+                    Message = NoQuestions() ? "" : (_codexQuestions.TryGetValue(key, out var rem) ? rem.Values.First().Message : ""),
+                };
                 break;
             case ("event_msg", "turn_aborted"):
                 if (AgentEvents.Str(payload, "turn_id") is not { } aborted || aborted != _codexTurns.GetValueOrDefault(key)) return;
@@ -463,9 +491,10 @@ public sealed class AgentMonitor
                 var first = qs[0] as JsonObject;
                 var message = AgentEvents.Prefix((first != null ? AgentEvents.Str(first, "title") ?? AgentEvents.Str(first, "question") : null)
                                                  ?? L("有问题等你回答", "Waiting for your answer"), 120);
+                var qTexts = qs.Select(item => item is JsonObject qo ? (AgentEvents.Str(qo, "title") ?? AgentEvents.Str(qo, "question") ?? "").Trim() : "").ToList();
                 if (!_codexQuestions.TryGetValue(key, out var map)) _codexQuestions[key] = map = [];
                 newQuestion = !map.ContainsKey(call);
-                map[call] = new Question([.. Enumerable.Range(0, qs.Count)], name.EndsWith("_async"), message);
+                map[call] = new Question([.. Enumerable.Range(0, qs.Count)], name.EndsWith("_async"), message, qTexts);
                 s = s with { State = AgentState.Attention, Message = message };
                 break;
             }
@@ -473,13 +502,18 @@ public sealed class AgentMonitor
             {
                 if (AgentEvents.Str(payload, "call_id") is not { } call || questions == null || !questions.TryGetValue(call, out var q) || q.Asynchronous) return;
                 questions.Remove(call);
-                s = s with { State = NoQuestions() ? (_codexTurns.ContainsKey(key) ? AgentState.Working : AgentState.Done) : AgentState.Attention, Message = "" };
+                s = s with
+                {
+                    State = NoQuestions() ? (_codexTurns.ContainsKey(key) ? AgentState.Working : AgentState.Done) : AgentState.Attention,
+                    Message = _codexQuestions.TryGetValue(key, out var rem2) && rem2.Count > 0 ? rem2.Values.First().Message : "",
+                };
                 break;
             }
             case ("response_item", "message") when AgentEvents.Str(payload, "role") == "user":
             {
-                var body = string.Join("\n", (payload["content"] as JsonArray ?? []).OfType<JsonObject>()
-                                                 .Select(c => AgentEvents.Str(c, "text")).Where(t => t != null));
+                var parts = (payload["content"] as JsonArray ?? []).OfType<JsonObject>()
+                    .Select(c => AgentEvents.Str(c, "text")).Where(t => t != null).Cast<string>().ToList();
+                var body = string.Join("\n", parts);
                 const string open = "<send_user_message_question_reply>", close = "</send_user_message_question_reply>";
                 var b = body.IndexOf(open, StringComparison.Ordinal);
                 var e = body.IndexOf(close, StringComparison.Ordinal);
@@ -488,22 +522,59 @@ public sealed class AgentMonitor
                     try
                     {
                         if (JsonNode.Parse(body[(b + open.Length)..e].Trim()) is JsonArray replies)
+                        {
+                            bool matchedAny = false;
                             foreach (var reply in replies.OfType<JsonObject>())
                             {
-                                if (AgentEvents.Str(reply, "questionItemId") is not { } raw || JsonNode.Parse(raw) is not JsonArray id || id.Count < 3) continue;
-                                if (id[1] is not JsonValue cv || !cv.TryGetValue<string>(out var call)) continue;
-                                if (id[2] is not JsonValue iv || !iv.TryGetValue<int>(out var index)) continue;
-                                if (questions == null || !questions.TryGetValue(call, out var q)) continue;
-                                q.Unanswered.Remove(index);
-                                if (q.Unanswered.Count == 0) questions.Remove(call);
+                                if (AgentEvents.Str(reply, "questionItemId") is { } raw && JsonNode.Parse(raw) is JsonArray id && id.Count >= 3
+                                    && id[1] is JsonValue cv && cv.TryGetValue<string>(out var call)
+                                    && id[2] is JsonValue iv && iv.TryGetValue<int>(out var index))
+                                {
+                                    matchedAny = true;
+                                    if (questions != null && questions.TryGetValue(call, out var q))
+                                    {
+                                        q.Unanswered.Remove(index);
+                                        if (q.Unanswered.Count == 0) questions.Remove(call);
+                                    }
+                                }
+                                else if (AgentEvents.Str(reply, "call_id") is { } callId)
+                                {
+                                    matchedAny = true;
+                                    if (questions != null && questions.TryGetValue(callId, out var q))
+                                    {
+                                        if (reply["index"] is JsonValue idxV && idxV.TryGetValue<int>(out var idx)) q.Unanswered.Remove(idx);
+                                        else q.Unanswered.Clear();
+                                        if (q.Unanswered.Count == 0) questions.Remove(callId);
+                                    }
+                                }
                             }
+                            if (!matchedAny && replies.Count > 0 && questions != null)
+                            {
+                                var qSet = replies.OfType<JsonObject>()
+                                    .Select(r => (AgentEvents.Str(r, "question") ?? "").Trim())
+                                    .Where(t => t.Length > 0).ToHashSet();
+                                if (qSet.Count > 0)
+                                {
+                                    foreach (var (cid, q) in questions.ToList())
+                                    {
+                                        foreach (var idx in q.Unanswered.ToList())
+                                            if (idx < q.Questions.Count && qSet.Contains(q.Questions[idx])) q.Unanswered.Remove(idx);
+                                        if (q.Unanswered.Count == 0) questions.Remove(cid);
+                                    }
+                                }
+                            }
+                        }
                     }
                     catch { }
                 }
-                else if (body.Trim().Length > 0)
+                else
                 {
-                    _codexQuestions.Remove(key);
-                    s = s with { Title = FirstLine(body) };
+                    var userParts = parts.Select(p => p.Trim()).Where(p => p.Length > 0 && !IsXmlTagBlock(p)).ToList();
+                    if (userParts.Count > 0)
+                    {
+                        _codexQuestions.Remove(key);
+                        s = s with { Title = FirstLine(string.Join("\n", userParts)) };
+                    }
                 }
                 s = s with
                 {

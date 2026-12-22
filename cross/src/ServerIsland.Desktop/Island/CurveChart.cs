@@ -16,18 +16,45 @@ public static class CurveChart
     public static readonly Color[] Colors = [Hue.Mint, Hue.Cyan, Hue.Amber, Hue.Violet];
 
     /// compact：两张图并排时省掉右上角的"离子步 N"，标题行放得下。
-    public static Control Build(AppCurve curve, bool compact = false)
+    public sealed class Selection
     {
+        public HashSet<int> Hidden = [];
+        public int Span;
+    }
+
+    public static Control Build(AppCurve source, bool compact, Selection selection, bool enlarged, Action toggleSize)
+    {
+        var holder = new Border();
+        var state = selection;
+        void Render() => holder.Child = Content(source, compact, state, enlarged, toggleSize, Render);
+        Render();
+        return holder;
+    }
+
+    static Control Content(AppCurve source, bool compact, Selection state, bool enlarged, Action toggleSize, Action redraw)
+    {
+        var last = source.SeriesList.SelectMany(s => s.Points).Select(p => p.X).DefaultIfEmpty().Max();
+        var curve = new AppCurve {
+            Title = source.Title, XLabel = source.XLabel, Threshold = source.Threshold, Note = source.Note,
+            Bars = source.Bars, BarsLabel = source.BarsLabel, LogY = source.LogY,
+            SeriesList = source.SeriesList.Select((s, i) => s with {
+                Points = state.Hidden.Contains(i) ? [] : state.Span == 0 ? s.Points : s.Points.Where(p => p.X > last - state.Span).ToList()
+            }).ToList()
+        };
         var legend = H(8, T(curve.Title, 10.5, FontWeight.SemiBold, Hue.Secondary));
         for (int i = 0; i < curve.SeriesList.Count; i++)
         {
-            var s = curve.SeriesList[i];
+            var s = source.SeriesList[i];
             Control swatch = s.Markers
                 ? new Ellipse { Width = 5, Height = 5, Fill = Colors[i % Colors.Length].B(), VerticalAlignment = VerticalAlignment.Center }
                 : new Border { Width = 9, Height = 2.5, CornerRadius = new CornerRadius(2), Background = Colors[i % Colors.Length].WithAlpha(s.Faint ? 0.5 : 1).B() };
             var item = H(4, swatch, T(s.Name, 9.5, color: Hue.Tertiary));
             if (!s.Markers && s.Points.Count > 0) item.Children.Add(T(AppProgress.Sci(s.Points[^1].Y), 9.5, color: Hue.Secondary));
-            legend.Children.Add(item);
+            int index = i;
+            legend.Children.Add(new Clickable(() => {
+                if (!state.Hidden.Remove(index) && state.Hidden.Count + 1 < source.SeriesList.Count) state.Hidden.Add(index);
+                redraw();
+            }) { Child = item, Opacity = state.Hidden.Contains(i) ? 0.35 : 1 });
         }
         if (curve.Bars.Count > 0)
         {
@@ -43,7 +70,16 @@ public static class CurveChart
         // 图例放不下时裁掉，绝不和右边的文字叠在一起
         var legendBox = new Border { Child = legend, ClipToBounds = true };
         var xText = !compact && curve.SeriesList.FirstOrDefault()?.Points is { Count: > 0 } pts ? curve.XLabel + " " + AppProgress.Compact(pts[^1].X) : "";
-        var top = Row(6, Fill(legendBox), T(xText, 9.5, color: Hue.Tertiary));
+        var controls = H(7);
+        if (!compact && curve.Bars.Count == 0 && last > 100)
+            foreach (var span in new[] { 100, 1000, 0 })
+                controls.Children.Add(new Clickable(() => { state.Span = span; redraw(); }) {
+                    Child = T(span == 0 ? L("全部", "All") : span.ToString(), 10, color: state.Span == span ? Hue.Cyan : Hue.Secondary)
+                });
+        else if (!compact) controls.Children.Add(T(xText, 9.5, color: Hue.Tertiary));
+        controls.Children.Add(new Clickable(toggleSize) { Child = T(enlarged ? "↙" : "↗", 12, color: Hue.Secondary) }
+            .Tip(enlarged ? L("收起曲线", "Collapse chart") : L("在详情内放大", "Expand in place")));
+        var top = Row(6, Fill(legendBox), controls);
 
         var plot = new Plot(curve);
         var axis = new Grid { Width = 46, RowDefinitions = new RowDefinitions("Auto,*,Auto") };
@@ -57,6 +93,12 @@ public static class CurveChart
         body.Children.Add(axis);
         Grid.SetColumn(plot, 2);
         body.Children.Add(plot);
+        var hit = new Border { Background = Brushes.Transparent };
+        Grid.SetColumn(hit, 2);
+        body.Children.Add(hit);
+        hit.DoubleTapped += (_, _) => toggleSize();
+        hit.PointerMoved += (_, e) => { plot.CursorX = e.GetPosition(hit).X; plot.InvalidateVisual(); };
+        hit.PointerExited += (_, _) => { plot.CursorX = null; plot.InvalidateVisual(); };
         // 收敛判据放在图的右上角（结构优化的力从左上往右下降，右上角通常是空的），图例那一行放不下。
         var label = curve.Note ?? (curve.Bars.Count > 0 ? null : curve.Threshold is { } th ? L($"按力收敛 < {AppProgress.Sci(th)} eV/Å", $"force criterion < {AppProgress.Sci(th)} eV/Å") : null);
         if (label != null)
@@ -90,6 +132,7 @@ public static class CurveChart
 
     sealed class Plot(AppCurve curve) : Control
     {
+        public double? CursorX;
         double Ty(double y) => curve.LogY ? Math.Log10(Math.Max(y, 1e-12)) : y;
 
         /// 所有曲线共用的范围（已经换算到对数坐标时是指数）。Top = 最小值，Bottom = 最大值。
@@ -194,6 +237,24 @@ public static class CurveChart
                     foreach (var (px, py) in pts)
                         ctx.DrawEllipse(Colors[i % Colors.Length].B(), null,
                             new Point((px - b.X) / b.Width * size.Width, size.Height - (Ty(py) - b.Y) / b.Height * size.Height), 2.5, 2.5);
+            }
+            if (CursorX is double cursor && size.Width > 0 && curve.SeriesList.Any(s => s.Points.Count > 0))
+            {
+                var target = b.X + b.Width * cursor / size.Width;
+                var nearest = curve.SeriesList.SelectMany(s => s.Points).MinBy(p => Math.Abs(p.X - target));
+                var x = (nearest.X - b.X) / b.Width * size.Width;
+                ctx.DrawLine(new Pen(Hue.Secondary.B(), 1), new Point(x, 0), new Point(x, size.Height));
+                var labels = new List<string> { curve.XLabel + " " + AppProgress.Compact(nearest.X) };
+                for (int i = 0; i < curve.SeriesList.Count; i++)
+                    foreach (var pt in curve.SeriesList[i].Points.Where(p => p.X == nearest.X).Take(1))
+                    {
+                        labels.Add($"{curve.SeriesList[i].Name} {pt.Y:G7}");
+                        ctx.DrawEllipse(Colors[i % Colors.Length].B(), null, new Point(x, size.Height * (1 - (Ty(pt.Y) - b.Y) / b.Height)), 2.5, 2.5);
+                    }
+                var text = new FormattedText(string.Join(" · ", labels), System.Globalization.CultureInfo.CurrentCulture,
+                    FlowDirection.LeftToRight, new Typeface(Hue.Mono), 10, Hue.Text.B()) { MaxTextWidth = size.Width };
+                ctx.DrawRectangle(Brushes.Black, null, new Rect(0, 0, text.Width, text.Height));
+                ctx.DrawText(text, new Point(0, 0));
             }
         }
     }

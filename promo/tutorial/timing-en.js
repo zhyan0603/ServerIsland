@@ -45,21 +45,21 @@ window.TIMING_EN = {
   },
   {
    "id": "new",
-   "title": "New in v0.3.0",
+   "title": "AgentIsland & Power Features",
    "from": 159.703,
-   "to": 179.485
+   "to": 197.371
   },
   {
    "id": "cross",
    "title": "Windows / Linux",
-   "from": 179.485,
-   "to": 190.599
+   "from": 197.371,
+   "to": 210.335
   },
   {
    "id": "outro",
    "title": "",
-   "from": 190.599,
-   "to": 200.678
+   "from": 210.335,
+   "to": 220.414
   }
  ],
  "lines": {
@@ -261,43 +261,57 @@ window.TIMING_EN = {
   },
   "v1": {
    "start": 160.503,
-   "dur": 6.186,
-   "end": 166.689,
-   "text": "New in this version: a terminal button on every card opens an ssh session in one click.",
+   "dur": 7.633,
+   "end": 168.136,
+   "text": "AgentIsland brings Claude Code, Codex and OpenCode sessions together, so you can see what's running and what needs your approval.",
    "chapter": "new"
   },
   "v2": {
-   "start": 167.039,
-   "dur": 5.262,
-   "end": 172.439,
-   "text": "Drag servers in the Settings sidebar, or right-click, to reorder them — the notch follows.",
+   "start": 168.486,
+   "dur": 7.463,
+   "end": 175.949,
+   "text": "The usage page shows tokens, cache hits, requests and cost, including correct estimates for models like Step5.",
    "chapter": "new"
   },
   "v3": {
-   "start": 172.789,
-   "dur": 6.196,
-   "end": 178.985,
-   "text": "When an update is out, one click downloads it, verifies it, replaces the app and reopens it.",
+   "start": 176.299,
+   "dur": 7.539,
+   "end": 183.838,
+   "text": "Server costs are estimated from partition prices. Star important jobs, and browse seven days of history across servers.",
+   "chapter": "new"
+  },
+  "v4": {
+   "start": 184.188,
+   "dur": 4.893,
+   "end": 189.988,
+   "text": "With WeCom push enabled, starred jobs and Agent alerts can reach your phone.",
+   "chapter": "new"
+  },
+  "v5": {
+   "start": 190.338,
+   "dur": 6.533,
+   "end": 196.871,
+   "text": "Mac, Windows and Linux all support the desktop octopus, with a floating panel always within reach.",
    "chapter": "new"
   },
   "w1": {
-   "start": 180.285,
+   "start": 198.171,
    "dur": 4.242,
-   "end": 184.685,
+   "end": 202.571,
    "text": "On Windows and Linux, a virtual island sits at the top of the screen;",
    "chapter": "cross"
   },
   "w2": {
-   "start": 185.035,
-   "dur": 5.064,
-   "end": 190.099,
-   "text": "or switch to a desktop octopus, with a tray icon to open the panel anytime.",
+   "start": 202.921,
+   "dur": 6.914,
+   "end": 209.835,
+   "text": "Mac also has the desktop octopus; on every platform, open the panel anytime from the tray or menu bar.",
    "chapter": "cross"
   },
   "o1": {
-   "start": 191.199,
+   "start": 210.935,
    "dur": 6.079,
-   "end": 197.278,
+   "end": 217.014,
    "text": "ServerIsland is free and open source, with nothing to install on your servers. Grab it on GitHub!",
    "chapter": "outro"
   }
@@ -509,45 +523,80 @@ window.TIMING_EN = {
    "dur": 0
   },
   {
-   "t": 161.403,
-   "type": "click",
-   "dur": 0
-  },
-  {
-   "t": 167.439,
-   "type": "click",
-   "dur": 0
-  },
-  {
-   "t": 169.639,
+   "t": 160.903,
    "type": "pop",
    "dur": 0
   },
   {
-   "t": 173.189,
+   "t": 162.503,
+   "type": "pop",
+   "dur": 0
+  },
+  {
+   "t": 164.503,
+   "type": "pop",
+   "dur": 0
+  },
+  {
+   "t": 168.786,
+   "type": "shimmer",
+   "dur": 0
+  },
+  {
+   "t": 170.486,
+   "type": "pop",
+   "dur": 0
+  },
+  {
+   "t": 176.599,
    "type": "click",
    "dur": 0
   },
   {
-   "t": 177.589,
+   "t": 178.699,
+   "type": "pop",
+   "dur": 0
+  },
+  {
+   "t": 180.499,
    "type": "shimmer",
    "dur": 0
   },
   {
-   "t": 180.285,
-   "type": "whoosh",
+   "t": 184.488,
+   "type": "ding",
    "dur": 0
   },
   {
-   "t": 185.435,
+   "t": 186.188,
+   "type": "pop",
+   "dur": 0
+  },
+  {
+   "t": 190.538,
    "type": "boing",
    "dur": 0
   },
   {
-   "t": 191.199,
+   "t": 191.338,
+   "type": "boing",
+   "dur": 0
+  },
+  {
+   "t": 198.171,
+   "type": "whoosh",
+   "dur": 0
+  },
+  {
+   "t": 203.321,
+   "type": "boing",
+   "dur": 0
+  },
+  {
+   "t": 210.935,
    "type": "shimmer",
    "dur": 0
   }
  ],
- "total": 200.678
+ "total": 220.414
 };

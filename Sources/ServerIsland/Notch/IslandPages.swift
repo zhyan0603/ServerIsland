@@ -131,6 +131,7 @@ struct JobDetailPage: View {
     var onOpenElement: (RemoteJob) -> Void = { _ in }
     /// 预览渲染用：直接给定曲线。
     var preloadedCurves: [AppCurve] = []
+    var previewExpandedChart: Int?
 
     enum CancelStage: Equatable {
         case idle
@@ -143,6 +144,7 @@ struct JobDetailPage: View {
     @State private var loading = false
     @State private var showStderr = false
     @State private var stage: CancelStage = .idle
+    @State private var expandedChart: Int?
     @State private var curves: [AppCurve] = []
 
     var body: some View {
@@ -180,19 +182,34 @@ struct JobDetailPage: View {
                 }
                 ArrayOverview(job: job, array: a, onOpen: onOpenElement)
             } else {
-                fields
-                if !curves.isEmpty {
-                    HStack(spacing: 8) { ForEach(Array(curves.enumerated()), id: \.offset) { CurveChart(curve: $0.element, compact: curves.count > 1) } }
-                        .frame(height: 104)
+                if IslandPreview.active {
+                    fields
+                } else {
+                    ScrollView { fields }
+                        .frame(maxHeight: curves.isEmpty ? 196 : 148)
                 }
-                logBox
+                let selected = expandedChart.flatMap { curves.indices.contains($0) ? $0 : nil }
+                if !curves.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(Array(curves.enumerated()), id: \.offset) { index, curve in
+                            if selected == nil || selected == index {
+                                CurveChart(curve: curve, compact: curves.count > 1 && selected == nil, enlarged: selected != nil) {
+                                    expandedChart = selected == nil ? index : nil
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: selected == nil ? 104 : nil)
+                    .frame(maxHeight: selected == nil ? 104 : .infinity)
+                }
+                if selected == nil { logBox }
             }
             dangerZone.frame(height: 30)
         }
         .onAppear {
             if let preloaded { detail = preloaded }
             if let previewStage { stage = previewStage }
-            if !preloadedCurves.isEmpty { curves = preloadedCurves }
+            if !preloadedCurves.isEmpty { curves = preloadedCurves; expandedChart = previewExpandedChart }
         }
         .task(id: job.id) {
             guard preloaded == nil, job.array == nil else { return }
@@ -200,7 +217,8 @@ struct JobDetailPage: View {
             var tick = 0
             while !Task.isCancelled {
                 await load()
-                if tick % 5 == 0, let app = job.app, !AppCurves.sources(for: app).isEmpty {
+                let live = engine.snapshots[host.id]?.jobs.first { $0.id == job.id } ?? job
+                if tick % 5 == 0, let app = live.app, !AppCurves.sources(for: app).isEmpty {
                     let c = await engine.fetchCurves(host: host, app: app)
                     if c != curves { curves = c }
                 }
@@ -233,23 +251,24 @@ struct JobDetailPage: View {
         }
         guard let a = job.app else { return [] }
         var f: [(String, String)] = [(L("软件", "Software"), a.title)]
-        if let c = a.current {
+        if a.isTraining { f.removeAll() }
+        if !a.isTraining, let c = a.current {
             var p = AppProgress.compact(c) + (a.total.map { " / " + AppProgress.compact($0) } ?? "") + " " + a.unit
             if let fr = a.fraction { p += "（\(Format.percent(fr))）" }
             if !a.hasTarget {
                 switch a.kind {
                 case .gpumd: p += L("，run.in 无 run 步数", ", no run steps in run.in")
-                case .nep, .gnep: p += L("，未设目标按默认值", ", default target")
+                case .nep, .gnep, .wpt: p += L("，未设目标按默认值", ", default target")
                 case .vasp: p += a.vaspMode == .relax ? L("（收敛前不知道总步数）", " (total unknown until converged)") : ""
-                case .torchnep, .mace: p += L("，没读到总 epoch", ", total epochs unknown")
+                case .torchnep, .mace, .hyff: p += L("，没读到总 epoch", ", total epochs unknown")
                 case .deepmd: p += L("，没读到总步数", ", total steps unknown")
                 case .lammps, .custom: break
                 }
             }
             f.append((L("进度", "Progress"), p))
         }
-        if let r = a.rate { f.append((L("速度", "Speed"), AppProgress.compact(r) + L(" \(a.unit)/秒", " \(a.unit)/s"))) }
-        if let e = a.eta { f.append((L("预计剩余", "ETA"), Format.duration(e))) }
+        if !a.isTraining, a.eta == nil, let r = a.rate { f.append((L("速度", "Speed"), AppProgress.compact(r) + L(" \(a.unit)/秒", " \(a.unit)/s"))) }
+
         if let u = a.updatedAt { f.append((L("输出更新", "Last output"), Format.relative(u))) }
         if let m = a.endMarker {
             f.append((L("结束标记", "End marker"), m ? L("已正常结束", "finished normally") : L("还没有出现", "not yet")))
@@ -258,7 +277,7 @@ struct JobDetailPage: View {
             f.append((L("近邻", "Neighbors"), L("径向 \(n.radialActual)/\(n.radialMax) · 角向 \(n.angularActual)/\(n.angularMax)",
                                                   "radial \(n.radialActual)/\(n.radialMax) · angular \(n.angularActual)/\(n.angularMax)")))
         }
-        if !a.losses.isEmpty {
+        if !a.losses.isEmpty && (!a.isTraining || a.losses.count > 4) {
             f.append(("Loss", a.losses.filter { !["L1", "L2"].contains($0.label) }
                 .map { "\($0.label) \(AppProgress.sci($0.value))" }.joined(separator: " · ")))
         }
@@ -283,9 +302,19 @@ struct JobDetailPage: View {
         for kv in detail?.fields ?? [] where !all.contains(where: { $0.0 == kv.0 }) { all.append(kv) }
         let long = Set([L("命令", "Command"), L("工作目录", "Directory"), L("资源", "Resources"), L("节点", "Nodes"), "Loss", L("费用", "Cost"),
                         L("近邻", "Neighbors"), L("进度", "Progress"), L("排队原因", "Pending reason")])
-        let short = all.filter { !long.contains($0.0) }.prefix(job.app == nil ? 8 : 10)
-        let wide = all.filter { long.contains($0.0) }
+        let brief = IslandPreview.active && job.app?.isTraining == true
+        let short = all.filter { !long.contains($0.0) }.prefix(brief ? 2 : (job.app == nil ? 8 : 10))
+        let wide = all.filter { !brief && long.contains($0.0) }
         return VStack(alignment: .leading, spacing: 5) {
+            if let app = job.app, app.isTraining {
+                trainingHeader(app)
+            } else if let app = job.app, let eta = app.eta, let speed = app.rate, let progress = app.fraction {
+                HStack {
+                    detailMetric(L("进度", "Progress"), Format.percent(progress), Theme.mint)
+                    detailMetric(L("速度", "Speed"), AppProgress.compact(speed) + " \(app.unit)/s", Theme.text)
+                    detailMetric(L("预计剩余", "ETA"), Format.duration(eta), job.overrunSamples >= 3 ? Theme.amber : Theme.text)
+                }.padding(.bottom, 4)
+            }
             if let err = detail?.error {
                 Label(err, systemImage: "exclamationmark.triangle.fill")
                     .font(Theme.rounded(11)).foregroundStyle(Theme.amber)
@@ -304,6 +333,47 @@ struct JobDetailPage: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+    }
+
+    private func trainingHeader(_ app: AppProgress) -> some View {
+        let metrics = app.losses.filter { !["L1", "L2"].contains($0.label) }.prefix(4)
+        return VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                Text(app.title).foregroundStyle(Theme.text)
+                Text(app.trainingPosition).foregroundStyle(Theme.cyan)
+                Spacer(minLength: 0)
+                if let fraction = app.fraction {
+                    Text((app.hasTarget ? "" : "≈ ") + Format.percent(fraction)).foregroundStyle(Theme.mint)
+                }
+            }.font(Theme.rounded(12, .semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
+            if let fraction = app.fraction {
+                SlimBar(fraction: fraction, fill: AnyShapeStyle(Theme.progress), height: 4)
+            }
+            if !metrics.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(Array(metrics.enumerated()), id: \.offset) { i, metric in
+                        detailMetric(metric.label, AppProgress.sci(metric.value), i == 0 ? Theme.mint : Theme.text)
+                    }
+                }
+            }
+            if let speed = app.speedLabel {
+                HStack {
+                    Text(L("速度 ", "Speed ") + speed)
+                    Spacer()
+                    if let eta = app.eta, app.hasTarget {
+                        Text(L("预计剩余 ", "ETA ") + Format.duration(eta))
+                            .foregroundStyle(job.overrunSamples >= 3 ? Theme.amber : Theme.secondary)
+                    }
+                }.font(Theme.rounded(10).monospacedDigit()).foregroundStyle(Theme.secondary)
+            }
+        }
+    }
+
+    private func detailMetric(_ label: String, _ value: String, _ tint: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(value).font(Theme.rounded(15, .semibold).monospacedDigit()).foregroundStyle(tint)
+            Text(label).font(Theme.rounded(10)).foregroundStyle(Theme.secondary)
+        }.frame(maxWidth: .infinity)
     }
 
     private func fieldRow(_ k: String, _ v: String) -> some View {
@@ -346,6 +416,7 @@ struct JobDetailPage: View {
                     }
                 }
             }
+            GeometryReader { geo in
             ScrollViewReader { proxy in
                 MaybeScroll {
                     VStack(alignment: .leading, spacing: 1) {
@@ -373,7 +444,9 @@ struct JobDetailPage: View {
                     if let n = currentLog?.lines.count, n > 0 { proxy.scrollTo(n - 1, anchor: .bottom) }
                 }
             }
-            .frame(maxHeight: .infinity)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
+            .clipped()
+            }
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.04)))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
         }
@@ -392,10 +465,11 @@ struct JobDetailPage: View {
     /// 报错行标红，便于一眼看到。
     static func tint(_ line: String) -> Color {
         let l = line.lowercased()
-        if l.contains("error") || l.contains("traceback") || l.contains("exception") || l.contains("out of memory") || l.contains("killed") {
+        if l.contains("error") || l.contains("traceback") || l.contains("exception") || l.contains("out of memory") || l.contains("killed") || l.contains("fatal") || l.contains("oom-kill") || l.contains("oom_kill") {
             return Theme.coral.opacity(0.9)
         }
         if l.contains("warn") { return Theme.amber.opacity(0.85) }
+        if l.contains("general timing and accounting") || l.contains("total wall time:") || l.contains("finished successfully") { return Theme.mint }
         return Theme.secondary
     }
 
@@ -570,7 +644,11 @@ struct HistoryPage: View {
     private func row(_ e: HistoryEntry) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             rowTop(e)
-            if let dir = e.dir {
+            if let result = e.result {
+                Text(result).font(Theme.rounded(10).monospacedDigit()).foregroundStyle(Theme.secondary)
+                    .lineLimit(2).help(result).textSelection(.enabled).padding(.leading, 29)
+            }
+            if let dir = e.dir, !dir.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "folder").font(.system(size: 8.5)).foregroundStyle(Theme.tertiary)
                     Text(dir).font(Theme.mono(9.5)).foregroundStyle(Theme.tertiary)
@@ -842,6 +920,11 @@ struct JobsFilter: Equatable {
     var host: UUID?
     var status: Status = .all
     var starredOnly = false
+    var focus = false
+    var timeline = false
+    var calendarView = true
+    var horizon = 7
+    var selectedDay: Date?
 
     func matches(_ j: RemoteJob, starred: Bool, hostName: String) -> Bool {
         if starredOnly && !starred { return false }
@@ -903,6 +986,7 @@ struct AllJobsPage: View {
     var onBack: () -> Void
     var onOpen: (HostConfig, RemoteJob) -> Void
     @State private var showHistory: Bool
+    @State private var compare: [String] = []
     @State private var historyOutcome: HistoryOutcome = .all
     @State private var expandedErrors: Set<String> = []
     @FocusState private var searching: Bool
@@ -951,7 +1035,22 @@ struct AllJobsPage: View {
             return jobs.isEmpty ? nil : Group(host: host, snap: snap, jobs: jobs)
         }
         let historyItems = matchedHistory(hosts: hosts.map(\.0))
-        let count = showHistory ? historyItems.count : groups.reduce(0) { $0 + $1.jobs.count }
+        let compact = filter.focus || filter.timeline
+        let focus = (compact ? engine.focusItems(timeline: filter.timeline) : []).filter { item in
+            (filter.host == nil || item.host.id == filter.host) && (filter.query.isEmpty ||
+                [item.host.displayName, item.job?.name ?? "", item.job?.id ?? "", item.job?.workdir ?? "", item.text]
+                    .joined(separator: " ").localizedCaseInsensitiveContains(filter.query))
+        }
+        let today = Calendar.current.startOfDay(for: Date())
+        let days = (0..<filter.horizon).compactMap { Calendar.current.date(byAdding: .day, value: $0, to: today) }
+        let byDay = Dictionary(grouping: focus) { Calendar.current.startOfDay(for: $0.finish ?? today) }
+        let selected = filter.selectedDay.flatMap { days.contains($0) ? $0 : nil }
+        let visible = filter.timeline ? focus.filter { item in
+            guard let date = item.finish else { return false }
+            let day = Calendar.current.startOfDay(for: date)
+            return filter.horizon == 0 || (days.contains(day) && (selected == nil || day == selected))
+        } : focus
+        let count = compact ? visible.count : showHistory ? historyItems.count : groups.reduce(0) { $0 + $1.jobs.count }
         let starredCount = store.settings.starredJobs.filter { s in hosts.contains { $0.0.id == s.hostID } }.count
         let subtitle = showHistory
             ? L("\(hosts.count) 台服务器 · 近 7 天本机记录 \(historyItems.count) 条",
@@ -959,11 +1058,27 @@ struct AllJobsPage: View {
             : L("\(hosts.count) 台服务器 · 运行 \(engine.totalRunning) · 排队 \(engine.totalPending)",
                 "\(hosts.count) servers · \(engine.totalRunning) running · \(engine.totalPending) pending")
         VStack(alignment: .leading, spacing: 10) {
-            PageHeader(title: L("全部任务", "All Jobs"), subtitle: subtitle, onBack: onBack) { searchField }
+            PageHeader(title: L("全部任务", "All Jobs"), subtitle: filter.timeline ? L("预计完成时间 · 本地时间", "Estimated finish · Local time") : subtitle, onBack: onBack) { searchField }
             HStack(spacing: 6) {
                 modeToggle
                 Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1, height: 14).padding(.horizontal, 1)
-                if showHistory {
+                if filter.timeline {
+                    chip(filter.calendarView ? L("日历", "Calendar") : L("日程", "Agenda"), icon: filter.calendarView ? "calendar" : "list.bullet", selected: true, tint: Theme.cyan) {
+                        filter.calendarView.toggle()
+                        filter.selectedDay = nil
+                        if filter.calendarView && filter.horizon == 0 { filter.horizon = 7 }
+                    }.help(L("切换日历与日程", "Switch calendar / agenda"))
+                    ForEach([7, 14, 28, 0], id: \.self) { length in
+                        chip(length == 0 ? L("全部", "All") : L("\(length)天", "\(length)d"), selected: filter.horizon == length) {
+                            filter.horizon = length
+                            filter.selectedDay = nil
+                            if length == 0 { filter.calendarView = false }
+                        }
+                    }
+                } else if compact {
+                    Text(L("需要关注", "Needs attention"))
+                        .font(Theme.rounded(10.5, .medium)).foregroundStyle(Theme.secondary)
+                } else if showHistory {
                     ForEach(HistoryOutcome.allCases, id: \.self) { f in
                         chip(f.label, selected: historyOutcome == f, tint: f == .failed ? Theme.coral : Theme.text) {
                             historyOutcome = f
@@ -983,18 +1098,42 @@ struct AllJobsPage: View {
                 Text(L("\(count) 项", "\(count) items")).font(Theme.rounded(10.5).monospacedDigit()).foregroundStyle(Theme.tertiary)
                     .fixedSize()
             }
-            if showHistory {
+            if compact {
+                if filter.timeline && filter.calendarView {
+                    finishCalendar(days, byDay, selected)
+                }
+                MaybeScroll(showsIndicators: false) {
+                    VStack(spacing: 5) {
+                        if visible.isEmpty {
+                            Text(!filter.timeline ? L("暂无需要关注的项目", "Nothing needs attention") :
+                                focus.isEmpty ? L("暂无可靠的完成时间", "No reliable estimates") :
+                                L("所选日期没有预计完成的任务", "No jobs due on these dates"))
+                                .font(Theme.rounded(12)).foregroundStyle(Theme.secondary).padding(.top, 44)
+                        }
+                        ForEach(visible) { item in focusRow(item) }
+                        if filter.timeline && selected == nil && focus.count > visible.count {
+                            Button(L("还有 \(focus.count - visible.count) 项更晚结束 · 查看全部", "\(focus.count - visible.count) later · Show all")) {
+                                filter.calendarView = false
+                                filter.horizon = 0
+                                filter.selectedDay = nil
+                            }.buttonStyle(.plain).font(Theme.rounded(11)).foregroundStyle(Theme.cyan)
+                        }
+                    }
+                }
+            } else if showHistory {
                 if !historyItems.isEmpty {
                     historySummaryBar(historyItems)
                 }
                 MaybeScroll(showsIndicators: false) {
                     VStack(spacing: 4) {
                         if historyItems.isEmpty { emptyHistory }
+                        let selected = historyItems.filter { compare.contains($0.id) }
+                        if selected.count == 2 { comparison(selected) }
                         ForEach(historyItems) { historyRow($0) }
                     }
                     .padding(.horizontal, 6)
                 }
-                .frame(maxHeight: .infinity)
+                .frame(maxHeight: .infinity, alignment: .top)
                 .clipped()
             } else {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -1005,7 +1144,7 @@ struct AllJobsPage: View {
                                 groupHeader(g)
                                 ForEach(g.jobs) { job in
                                     let starred = engine.isStarred(g.host.id, job.id)
-                                    JobRowButton(job: job, kind: g.host.kind, now: ctx.date, sampledAt: g.host.paused ? nil : g.snap.lastUpdate,
+                                    JobRowButton(job: job, kind: g.host.kind, now: ctx.date, sampledAt: g.host.paused || g.snap.health.isProblem ? nil : g.snap.lastUpdate,
                                                  starred: starred, onStar: { engine.toggleStar(hostID: g.host.id, job: job) }) {
                                         onOpen(g.host, job)
                                     }
@@ -1023,10 +1162,90 @@ struct AllJobsPage: View {
         }
     }
 
+    private func selectMode(history: Bool = false, timeline: Bool = false) {
+        showHistory = history
+        filter.focus = false
+        filter.timeline = timeline
+    }
+
+    private func finishCalendar(_ days: [Date], _ groups: [Date: [MonitorEngine.FocusItem]], _ selected: Date?) -> some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                ForEach(days.prefix(7), id: \.self) { day in
+                    Text(day == days.first ? L("今天", "Today") : day.formatted(.dateTime.weekday(.abbreviated).locale(Locale(identifier: L("zh_CN", "en_US")))))
+                        .foregroundStyle(day == days.first ? Theme.mint : Theme.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+            }.font(Theme.rounded(10, .medium))
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 4) {
+                ForEach(days, id: \.self) { day in
+                    let count = groups[day]?.count ?? 0
+                    let active = selected == day
+                    Button {
+                        filter.selectedDay = active ? nil : day
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(String(format: "%02d/%02d", Calendar.current.component(.month, from: day), Calendar.current.component(.day, from: day)))
+                                .foregroundStyle(count > 0 ? Theme.text : Theme.tertiary)
+                            if count > 0 {
+                                Text("\(count)").foregroundStyle(Theme.mint).padding(.horizontal, 4)
+                                    .background(Theme.mint.opacity(0.15), in: Capsule())
+                            }
+                        }.font(Theme.rounded(10.5, .semibold).monospacedDigit())
+                            .frame(maxWidth: .infinity).frame(height: days.count == 7 ? 38 : 25)
+                            .background(active ? Theme.mint.opacity(0.22) : Theme.card, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? Theme.mint : Color.clear))
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func focusRow(_ item: MonitorEngine.FocusItem) -> some View {
+        Button {
+            if let job = item.job { onOpen(item.host, job) }
+            else { filter.host = item.host.id; selectMode() }
+        } label: {
+            HStack(spacing: 9) {
+                if let date = item.finish {
+                    let parts = Calendar.current.dateComponents([.month, .day, .hour, .minute], from: date)
+                    Text(String(format: "%02d/%02d %02d:%02d", parts.month ?? 0, parts.day ?? 0, parts.hour ?? 0, parts.minute ?? 0)).foregroundStyle(Theme.mint)
+                }
+                Text(item.job?.name ?? L("磁盘", "Disk")).foregroundStyle(Theme.text).lineLimit(1)
+                Text(item.host.displayName).foregroundStyle(Theme.secondary)
+                Spacer()
+                if let finish = item.finish {
+                    Text(L("还需 ", "In ") + Format.shortDuration(max(0, finish.timeIntervalSinceNow))).foregroundStyle(Theme.secondary)
+                } else { Text(item.text).foregroundStyle(Theme.amber) }
+                Image(systemName: "chevron.right").foregroundStyle(Theme.tertiary)
+            }.font(Theme.rounded(11, .medium).monospacedDigit()).padding(10)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+        }.buttonStyle(.plain)
+    }
+
+    private func comparison(_ items: [HistoryItem]) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            ForEach(items) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.entry.name).foregroundStyle(Theme.mint).lineLimit(1)
+                    Text(item.host.displayName + " · " + (item.entry.elapsed.map(Format.duration) ?? "—"))
+                    if engine.billingActive(item.host), let cost = engine.costs.cost(host: item.host.id, id: item.entry.id) {
+                        Text(Billing.money(cost, currency: store.settings.currency))
+                    }
+                    if let speed = item.entry.speed { Text(L("末次速度 ", "Last speed ") + speed) }
+                    if let gpus = item.entry.gpus { Text("GPU × \(gpus)") }
+                    Text(item.entry.result ?? item.entry.stateLabel).fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.font(Theme.rounded(11).monospacedDigit()).foregroundStyle(Theme.secondary)
+            .padding(10).background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+    }
+
     private var modeToggle: some View {
         HStack(spacing: 2) {
-            modePill(L("进行中", "Active"), selected: !showHistory) { showHistory = false }
-            modePill(L("历史", "History"), selected: showHistory) { showHistory = true }
+            modePill(L("进行中", "Active"), selected: !showHistory && !filter.focus && !filter.timeline) { selectMode() }
+            modePill(L("历史", "History"), selected: showHistory && !filter.focus && !filter.timeline) { selectMode(history: true) }
+            modePill(L("时间线", "ETA"), selected: filter.timeline) { selectMode(timeline: true) }
         }
         .padding(2)
         .background(Color.white.opacity(0.05), in: Capsule())
@@ -1127,6 +1346,13 @@ struct AllJobsPage: View {
                     .frame(width: 20, height: 20).background(Circle().fill(c.opacity(0.15)))
                 Text(e.name).font(Theme.rounded(12, .medium)).foregroundStyle(Theme.text).lineLimit(1)
                 Text(e.id).font(Theme.mono(9.5)).foregroundStyle(Theme.tertiary)
+                Button {
+                    if compare.contains(item.id) { compare.removeAll { $0 == item.id } }
+                    else { compare = Array((compare + [item.id]).suffix(2)) }
+                } label: {
+                    Image(systemName: compare.contains(item.id) ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(compare.contains(item.id) ? Theme.mint : Theme.tertiary)
+                }.buttonStyle(.plain).help(L("选择两条记录对比", "Select two runs to compare"))
                 Text(host.displayName)
                     .font(Theme.rounded(9.5, .semibold))
                     .foregroundStyle(Theme.cyan)
@@ -1146,7 +1372,11 @@ struct AllJobsPage: View {
                     .frame(width: 56, alignment: .trailing)
                     .help(e.endedAt.formatted(date: .abbreviated, time: .shortened))
             }
-            if let dir = e.dir {
+            if let result = e.result {
+                Text(result).font(Theme.rounded(10).monospacedDigit()).foregroundStyle(Theme.secondary)
+                    .lineLimit(2).help(result).textSelection(.enabled).padding(.leading, 29)
+            }
+            if let dir = e.dir, !dir.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "folder").font(.system(size: 8.5)).foregroundStyle(Theme.tertiary)
                     Text(dir).font(Theme.mono(9.5)).foregroundStyle(Theme.tertiary)
@@ -1319,12 +1549,58 @@ struct PartitionsPage: View {
     @State private var at = Date()
     @State private var error: String?
     @State private var loading = false
+    @State private var sortByCPU = false
+    @State private var freeOnly = false
+
+    private var hasGPU: Bool { (stats ?? []).contains { $0.gpuTotal > 0 } }
+
+    private var displayedStats: [PartitionStat] {
+        guard let stats else { return [] }
+        let filtered = freeOnly ? stats.filter { $0.available && ($0.gpuIdle > 0 || $0.cpuIdle > 0) } : stats
+        return filtered.sorted { a, b in
+            if sortByCPU {
+                if a.cpuIdle != b.cpuIdle { return a.cpuIdle > b.cpuIdle }
+                if a.gpuIdle != b.gpuIdle { return a.gpuIdle > b.gpuIdle }
+            } else {
+                if a.gpuIdle != b.gpuIdle { return a.gpuIdle > b.gpuIdle }
+                if a.cpuIdle != b.cpuIdle { return a.cpuIdle > b.cpuIdle }
+            }
+            return a.name < b.name
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             PageHeader(title: L("分区空闲资源", "Free Partition Resources"), subtitle: host.displayName + " · " + subtitle, onBack: onBack) {
-                IslandIconButton(systemName: "arrow.clockwise", help: L("重新查询（sinfo）", "Query again (sinfo)"), spinning: loading) {
-                    Task { await load(force: true) }
+                HStack(spacing: 6) {
+                    if stats != nil {
+                        if hasGPU {
+                            HStack(spacing: 2) {
+                                sortPill(gpuLabel, selected: !sortByCPU) { sortByCPU = false }
+                                sortPill("CPU", selected: sortByCPU) { sortByCPU = true }
+                            }
+                            .padding(2)
+                            .background(Color.white.opacity(0.05), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
+                            .help(L("切换排序依据：按空闲 \(gpuLabel) 或空闲 CPU", "Sort by idle \(gpuLabel)s or idle CPUs"))
+                        }
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.14)) { freeOnly.toggle() }
+                        } label: {
+                            Text(L("仅看有空闲", "Free Only"))
+                                .font(Theme.rounded(10, freeOnly ? .semibold : .medium))
+                                .foregroundStyle(freeOnly ? Theme.mint : Theme.secondary)
+                                .padding(.horizontal, 8).padding(.vertical, 3.5)
+                                .background(freeOnly ? Theme.mint.opacity(0.18) : Color.white.opacity(0.05), in: Capsule())
+                                .overlay(Capsule().strokeBorder(freeOnly ? Theme.mint.opacity(0.45) : Theme.hairline, lineWidth: 0.75))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("只显示当前可用且有空闲资源的分区", "Show only available partitions with idle resources"))
+                    }
+                    IslandIconButton(systemName: "arrow.clockwise", help: L("重新查询（sinfo）", "Query again (sinfo)"), spinning: loading) {
+                        Task { await load(force: true) }
+                    }
                 }
             }
             if let stats {
@@ -1341,8 +1617,30 @@ struct PartitionsPage: View {
                     if let error {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
                             .font(Theme.rounded(11)).foregroundStyle(Theme.amber).padding(.top, 30)
-                    } else if let stats {
-                        ForEach(stats) { row($0) }
+                    } else if stats != nil {
+                        let shown = displayedStats
+                        if shown.isEmpty {
+                            VStack(spacing: 8) {
+                                Text(freeOnly ? L("当前没有空闲分区", "No partitions with free resources") : L("没有分区数据", "No partitions"))
+                                    .font(Theme.rounded(11.5)).foregroundStyle(Theme.secondary)
+                                if freeOnly {
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.14)) { freeOnly = false }
+                                    } label: {
+                                        Text(L("显示全部分区", "Show All Partitions"))
+                                            .font(Theme.rounded(10.5, .semibold))
+                                            .foregroundStyle(Theme.cyan)
+                                            .padding(.horizontal, 10).padding(.vertical, 3.5)
+                                            .background(Theme.cyan.opacity(0.15), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 36)
+                        } else {
+                            ForEach(shown) { row($0) }
+                        }
                     } else {
                         ProgressView().controlSize(.small).padding(.top, 40)
                     }
@@ -1354,9 +1652,25 @@ struct PartitionsPage: View {
         .task { if preloaded == nil { await load(force: false) } }
     }
 
+    private func sortPill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.14)) { action() }
+        } label: {
+            Text(title)
+                .font(Theme.rounded(10, selected ? .semibold : .medium))
+                .foregroundStyle(selected ? Theme.text : Theme.secondary)
+                .padding(.horizontal, 7).padding(.vertical, 2.5)
+                .background(selected ? Color.white.opacity(0.11) : Color.clear, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var subtitle: String {
         if loading && stats == nil { return L("查询中…", "Querying…") }
-        return stats == nil ? L("按需查询，不参与轮询", "On demand, not polled") : L("查询于 \(Format.relative(at)) · 按空闲 \(gpuLabel) 排序", "queried \(Format.relative(at)) · sorted by idle \(gpuLabel)s")
+        let sortKey = (sortByCPU || !hasGPU) ? "CPU" : gpuLabel
+        return stats == nil ? L("按需查询，不参与轮询", "On demand, not polled")
+            : L("查询于 \(Format.relative(at)) · 按空闲 \(sortKey) 排序", "queried \(Format.relative(at)) · sorted by idle \(sortKey)")
     }
 
     /// 整个集群的加速卡名字（GPU / DCU / GPU/DCU）。

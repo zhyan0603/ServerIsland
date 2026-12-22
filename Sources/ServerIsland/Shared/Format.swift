@@ -40,6 +40,12 @@ enum Format {
     }
 
     static func tokens(_ count: Int64) -> String {
+        if count >= 999_950_000 {
+            let b = Double(count) / 1_000_000_000
+            if b >= 100 { return String(format: "%.0fB", b) }
+            let s = String(format: "%.1f", b)
+            return (s.hasSuffix(".0") ? String(s.dropLast(2)) : s) + "B"
+        }
         if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
         if count >= 1_000 { return String(format: "%.0fk", Double(count) / 1_000) }
         return "\(count)"

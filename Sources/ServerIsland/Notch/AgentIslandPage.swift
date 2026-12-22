@@ -6,20 +6,36 @@ struct AgentIslandPage: View {
     enum Tab { case usage, sessions }
 
     @ObservedObject var engine: MonitorEngine
+    var externalTab: Binding<Tab>? = nil
     @State private var localSnapshot: [String: Any]?
     @State private var loading = true
-    @State private var tab: Tab
+    @State private var localTab: Tab
     @State private var selectedSource: UsageSource = .all
     @State private var modelPrices: [String: AIUsage.ModelPrice] = [:]
     @State private var expandedPlans: Set<String> = []
     @State private var showAllModels = false
     @State private var breakdown: Breakdown = .byTool
+    @State private var modelView: ModelViewMode
+    @State private var range: UsageRange = .today
+    @State private var selectedDay: Int?
+    @State private var chartMode: ChartMode = .days7
+    @State private var selectedTool: String?
+    @State private var selectedModel: String?
     @State private var sessionStatus: SessionFilter = .all
     @State private var sessionSource: UsageSource = .all
+    @State private var sessionTool: String?
 
-    init(engine: MonitorEngine, initialTab: Tab = .usage) {
+    init(engine: MonitorEngine, initialTab: Tab = .usage, initialShowPerf: Bool = false, externalTab: Binding<Tab>? = nil) {
         self.engine = engine
-        _tab = State(initialValue: initialTab)
+        self.externalTab = externalTab
+        _localTab = State(initialValue: initialTab)
+        _modelView = State(initialValue: initialShowPerf ? .perf : .usage)
+    }
+
+    private var tab: Tab { externalTab?.wrappedValue ?? localTab }
+    private func setTab(_ next: Tab) {
+        if let externalTab { externalTab.wrappedValue = next }
+        else { localTab = next }
     }
 
     private enum UsageSource: Hashable {
@@ -29,12 +45,25 @@ struct AgentIslandPage: View {
     }
 
     private enum Breakdown { case byTool, bySource }
+    private enum ModelViewMode { case usage, perf }
+    private enum UsageRange: CaseIterable {
+        case today, week, month
+        var label: String {
+            switch self {
+            case .today: return L("今日", "Today")
+            case .week: return L("7 天", "7d")
+            case .month: return L("30 天", "30d")
+            }
+        }
+    }
+    private enum ChartMode { case days7, hours24 }
     private enum SessionFilter: CaseIterable {
-        case all, attention, working
+        case all, attention, error, working
         var label: String {
             switch self {
             case .all: return L("全部", "All")
             case .attention: return L("待确认", "Needs You")
+            case .error: return L("出错", "Error")
             case .working: return L("工作中", "Working")
             }
         }
@@ -47,6 +76,7 @@ struct AgentIslandPage: View {
     var body: some View {
         let sessions = Self.sessions(for: engine)
         let waitingSessions = sessions.filter { $0.state == .attention }
+        let errorSessions = sessions.filter { $0.state == .error }
         let workingSessions = sessions.filter { $0.state == .working }
         let remotes = engine.remoteAgentHosts
         let localData: [String: Any]? = engine.demo || IslandPreview.active ? DemoData.agentUsage : localSnapshot
@@ -63,19 +93,31 @@ struct AgentIslandPage: View {
             return sessionSource
         }()
         let data = activeUsageData(source: activeSource, local: localData, remotes: remotes)
+        let canMonth = !isRemote(activeSource) && data?["month"] != nil
+            && (data?["monthScope"] as? String) != "7d"
+        let effectiveRange: UsageRange = (range == .month && !canMonth) ? .week : range
+        let availableSessionTools = Array(Set(sessions.map { AIUsage.canonicalTool($0.tool) }))
+            .filter { !$0.isEmpty }
+            .sorted { DisplayLink.toolName($0) < DisplayLink.toolName($1) }
+        let activeSessionTool = sessionTool.flatMap { availableSessionTools.contains($0) ? $0 : nil }
 
         VStack(alignment: .leading, spacing: 0) {
             header(data: data, remotes: remotes, activeSource: activeSource,
                    activeSessionSource: activeSessionSource, sessions: sessions,
-                   waitingCount: waitingSessions.count, workingCount: workingSessions.count)
+                   waitingCount: waitingSessions.count, errorCount: errorSessions.count,
+                   workingCount: workingSessions.count, canMonth: canMonth,
+                   effectiveRange: effectiveRange, sessionTools: availableSessionTools,
+                   activeSessionTool: activeSessionTool)
                 .frame(height: 40)
             Rectangle().fill(Theme.hairline).frame(height: 1)
 
             if tab == .sessions {
-                sessionsBody(sessions, remotes: remotes, activeSessionSource: activeSessionSource)
+                sessionsBody(sessions, remotes: remotes, activeSessionSource: activeSessionSource,
+                             activeSessionTool: activeSessionTool)
             } else {
                 if let data {
-                    usageBody(data, local: localData, remotes: remotes, activeSource: activeSource)
+                    usageBody(data, local: localData, remotes: remotes, activeSource: activeSource,
+                              effectiveRange: effectiveRange)
                 } else {
                     emptyUsageView(hasRemotes: !remotes.isEmpty)
                 }
@@ -83,16 +125,23 @@ struct AgentIslandPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
-        .task {
+        .task(id: engine.agentRefreshNonce) {
             guard !engine.demo, !IslandPreview.active else { return }
+            let nonce = engine.agentRefreshNonce
+            var manual = nonce != 0
             while !Task.isCancelled {
+                let force = manual
+                manual = false
+                engine.localAgentUsageRefreshing = true
                 let (result, prices) = await Task.detached(priority: .utility) {
-                    (AIUsage.snapshot(dashboard: true), AIUsage.modelPrices())
+                    (AIUsage.sharedSnapshot(dashboard: true, force: force), AIUsage.modelPrices())
                 }.value
+                if engine.agentRefreshNonce == nonce { engine.localAgentUsageRefreshing = false }
                 guard !Task.isCancelled else { return }
                 localSnapshot = result
                 modelPrices = prices
                 loading = false
+                engine.updateCachedTodayAgentTokens(local: result, prices: prices, updatedAt: Date())
                 try? await Task.sleep(for: .seconds(180))
             }
         }
@@ -140,27 +189,37 @@ struct AgentIslandPage: View {
                         activeSource: UsageSource,
                         activeSessionSource: UsageSource,
                         sessions: [AgentSession],
-                        waitingCount: Int, workingCount: Int) -> some View {
+                        waitingCount: Int, errorCount: Int, workingCount: Int,
+                        canMonth: Bool, effectiveRange: UsageRange,
+                        sessionTools: [String], activeSessionTool: String?) -> some View {
         HStack(spacing: 8) {
             tabSwitcher(sessionCount: sessions.count, waiting: waitingCount)
 
             Spacer(minLength: 4)
 
             if tab == .usage {
+                if data != nil {
+                    rangeSwitcher(canMonth: canMonth, active: effectiveRange)
+                }
                 if !remotes.isEmpty {
-                    sourceSwitcher(remotes: remotes, active: activeSource) { next in
+                    sourceSwitcher(remotes: remotes, active: activeSource, sessions: sessions) { next in
                         selectedSource = next
                     }
                 }
             } else {
                 HStack(spacing: 4) {
                     ForEach(SessionFilter.allCases, id: \.self) { f in
-                        let badge = f == .attention ? waitingCount : (f == .working ? workingCount : 0)
-                        let tint: Color = f == .attention ? Theme.amber : (f == .working ? Theme.mint : Theme.cyan)
-                        sessionFilterPill(title: f.label, badge: badge, tint: tint, selected: sessionStatus == f) {
-                            sessionStatus = f
+                        if f != .error || errorCount > 0 || sessionStatus == .error {
+                            let badge = f == .attention ? waitingCount : (f == .error ? errorCount : (f == .working ? workingCount : 0))
+                            let tint: Color = f == .attention ? Theme.amber : (f == .error ? Theme.coral : (f == .working ? Theme.mint : Theme.cyan))
+                            sessionFilterPill(title: f.label, badge: badge, tint: tint, selected: sessionStatus == f) {
+                                sessionStatus = f
+                            }
                         }
                     }
+                }
+                if sessionTools.count > 1 || activeSessionTool != nil {
+                    sessionToolMenu(tools: sessionTools, active: activeSessionTool)
                 }
                 if !remotes.isEmpty {
                     sessionSourceMenu(remotes: remotes, active: activeSessionSource)
@@ -170,18 +229,44 @@ struct AgentIslandPage: View {
         .padding(.horizontal, 14)
     }
 
+    private func rangeSwitcher(canMonth: Bool, active: UsageRange) -> some View {
+        let items: [UsageRange] = canMonth ? [.today, .week, .month] : [.today, .week]
+        return HStack(spacing: 2) {
+            ForEach(items, id: \.self) { item in
+                let selected = active == item
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) { range = item; selectedDay = nil }
+                } label: {
+                    Text(item.label)
+                        .font(Theme.rounded(10.5, selected ? .semibold : .medium).monospacedDigit())
+                        .foregroundStyle(selected ? Theme.text : Theme.secondary)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(selected ? Color.white.opacity(0.11) : Color.clear, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(item == .month && !engine.remoteAgentHosts.isEmpty
+                      ? L("本机 30 天 + 远端近 7 天", "Local 30d + remote 7d")
+                      : item.label)
+            }
+        }
+        .padding(2)
+        .background(Color.white.opacity(0.05), in: Capsule())
+        .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
+    }
+
     private func tabSwitcher(sessionCount: Int, waiting: Int) -> some View {
         HStack(spacing: 2) {
             tabPill(title: L("用量", "Usage"), icon: "chart.bar.fill", iconColor: Theme.cyan,
                     badge: nil, badgeColor: Theme.clearFallback, selected: tab == .usage) {
-                tab = .usage
+                setTab(.usage)
             }
             tabPill(title: L("会话 \(sessionCount)", "Sessions · \(sessionCount)"),
                     icon: waiting > 0 ? "exclamationmark.bubble.fill" : "terminal",
                     iconColor: waiting > 0 ? Theme.amber : Theme.violet,
                     badge: waiting > 0 ? "\(waiting)" : nil, badgeColor: Theme.amber,
                     selected: tab == .sessions) {
-                tab = .sessions
+                setTab(.sessions)
             }
         }
         .padding(2.5)
@@ -201,6 +286,7 @@ struct AgentIslandPage: View {
                 Text(title)
                     .font(Theme.rounded(11, selected ? .semibold : .medium).monospacedDigit())
                     .foregroundStyle(selected ? Theme.text : Theme.secondary)
+                    .lineLimit(1)
                 if let badge {
                     Text(badge)
                         .font(Theme.rounded(9.5, .bold).monospacedDigit())
@@ -209,6 +295,7 @@ struct AgentIslandPage: View {
                         .background(badgeColor, in: Capsule())
                 }
             }
+            .fixedSize()
             .padding(.horizontal, 8.5).padding(.vertical, 3.5)
             .background(selected ? Color.white.opacity(0.11) : Color.clear, in: Capsule())
             .contentShape(Capsule())
@@ -216,14 +303,41 @@ struct AgentIslandPage: View {
         .buttonStyle(.plain)
     }
 
+    private func sourceStatusDot(for source: UsageSource,
+                                 sessions: [AgentSession],
+                                 remotes: [(id: UUID, name: String, data: RemoteAgentData)]) -> (color: Color, help: String)? {
+        let matched = sessions.filter { s in
+            switch source {
+            case .all: return true
+            case .local: return s.hostName.isEmpty
+            case .host(let id):
+                if let hid = s.hostID { return hid == id }
+                let hostName = remotes.first { $0.id == id }?.name
+                return hostName != nil && s.hostName == hostName
+            }
+        }
+        let attn = matched.filter { $0.state == .attention }.count
+        let err = matched.filter { $0.state == .error }.count
+        let work = matched.filter { $0.state == .working }.count
+        if attn > 0 { return (Theme.amber, L("\(attn) 个会话待确认", "\(attn) session(s) need attention")) }
+        if err > 0 { return (Theme.coral, L("\(err) 个会话出错", "\(err) session(s) failed")) }
+        if work > 0 { return (Theme.mint, L("\(work) 个会话工作中", "\(work) session(s) working")) }
+        return nil
+    }
+
     private func sourceSwitcher(remotes: [(id: UUID, name: String, data: RemoteAgentData)],
                                 active: UsageSource,
+                                sessions: [AgentSession],
                                 onSelect: @escaping (UsageSource) -> Void) -> some View {
         HStack(spacing: 4) {
-            sourcePill(title: L("全部", "All"), icon: nil, selected: active == .all) { onSelect(.all) }
-            sourcePill(title: L("本机", "Local"), icon: "laptopcomputer", selected: active == .local) { onSelect(.local) }
+            sourcePill(title: L("全部", "All"), icon: nil, dot: nil, selected: active == .all) { onSelect(.all) }
+            let localDot = sourceStatusDot(for: .local, sessions: sessions, remotes: remotes)
+            sourcePill(title: L("本机", "Local"), icon: "laptopcomputer", dot: localDot?.color,
+                       help: localDot?.help, selected: active == .local) { onSelect(.local) }
             ForEach(remotes.prefix(2), id: \.id) { host in
-                sourcePill(title: host.name, icon: "server.rack", selected: active == .host(host.id)) {
+                let hDot = sourceStatusDot(for: .host(host.id), sessions: sessions, remotes: remotes)
+                sourcePill(title: host.name, icon: "server.rack", dot: hDot?.color,
+                           help: hDot?.help, selected: active == .host(host.id)) {
                     onSelect(.host(host.id))
                 }
             }
@@ -234,9 +348,15 @@ struct AgentIslandPage: View {
                     }
                     return nil
                 }()
+                let extraDots = remotes.dropFirst(2).compactMap { sourceStatusDot(for: .host($0.id), sessions: sessions, remotes: remotes) }
+                let extraDotColor: Color? = extraDots.contains(where: { $0.color == Theme.amber }) ? Theme.amber
+                    : (extraDots.contains(where: { $0.color == Theme.coral }) ? Theme.coral : extraDots.first?.color)
                 let labelView = HStack(spacing: 3.5) {
                     Image(systemName: "server.rack").font(.system(size: 8.5, weight: .semibold))
                     Text(extraSelected ?? L("+\(remotes.count - 2) 台", "+\(remotes.count - 2)")).lineLimit(1)
+                    if let extraDotColor {
+                        Circle().fill(extraDotColor).frame(width: 4.5, height: 4.5)
+                    }
                     Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
                 }
                 .font(Theme.rounded(10.5, extraSelected != nil ? .semibold : .medium))
@@ -264,20 +384,60 @@ struct AgentIslandPage: View {
         }
     }
 
+    private func sessionToolMenu(tools: [String], active: String?) -> some View {
+        let raw = active.map { DisplayLink.toolName($0) } ?? L("全部工具", "All Tools")
+        let title = raw.count > 12 ? String(raw.prefix(11)) + "…" : raw
+        let labelView = HStack(spacing: 3.5) {
+            Image(systemName: "wrench.and.screwdriver").font(.system(size: 8, weight: .semibold))
+            Text(title).lineLimit(1)
+            Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
+        }
+        .fixedSize()
+        .font(Theme.rounded(10.5, active != nil ? .semibold : .medium))
+        .foregroundStyle(active != nil ? Theme.cyan : Theme.secondary)
+        .padding(.horizontal, 8).padding(.vertical, 3.5)
+        .background(active != nil ? Theme.cyan.opacity(0.18) : Color.white.opacity(0.045), in: Capsule())
+        .overlay(Capsule().strokeBorder(active != nil ? Theme.cyan.opacity(0.45) : Color.white.opacity(0.06), lineWidth: 0.75))
+
+        return Group {
+            if IslandPreview.active {
+                labelView
+            } else {
+                Menu {
+                    Button { sessionTool = nil } label: {
+                        Label(L("全部工具", "All Tools"), systemImage: active == nil ? "checkmark" : "")
+                    }
+                    Divider()
+                    ForEach(tools, id: \.self) { tool in
+                        Button { sessionTool = tool } label: {
+                            Label(DisplayLink.toolName(tool), systemImage: active == tool ? "checkmark" : "")
+                        }
+                    }
+                } label: { labelView }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            }
+        }
+    }
+
     private func sessionSourceMenu(remotes: [(id: UUID, name: String, data: RemoteAgentData)],
                                    active: UsageSource) -> some View {
-        let title: String = {
+        let rawTitle: String = {
             switch active {
             case .all: return L("全部来源", "All Sources")
             case .local: return L("本机", "Local")
             case .host(let id): return remotes.first { $0.id == id }?.name ?? L("全部来源", "All Sources")
             }
         }()
+        let title = rawTitle.count > 12 ? String(rawTitle.prefix(11)) + "…" : rawTitle
         let labelView = HStack(spacing: 3.5) {
             Image(systemName: active == .local ? "laptopcomputer" : "server.rack").font(.system(size: 8.5, weight: .semibold))
-            Text(title).lineLimit(1).frame(maxWidth: 90)
+            Text(title).lineLimit(1)
             Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
         }
+        .fixedSize()
         .font(Theme.rounded(10.5, active != .all ? .semibold : .medium))
         .foregroundStyle(active != .all ? Theme.cyan : Theme.secondary)
         .padding(.horizontal, 8).padding(.vertical, 3.5)
@@ -321,6 +481,7 @@ struct AgentIslandPage: View {
                         .foregroundStyle(selected ? Theme.text : tint)
                 }
             }
+            .fixedSize()
             .font(Theme.rounded(10.5, selected ? .semibold : .medium))
             .foregroundStyle(selected ? Theme.text : Theme.secondary)
             .padding(.horizontal, 8).padding(.vertical, 3.5)
@@ -330,7 +491,8 @@ struct AgentIslandPage: View {
         .buttonStyle(.plain)
     }
 
-    private func sourcePill(title: String, icon: String?, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func sourcePill(title: String, icon: String?, dot: Color? = nil, help: String? = nil,
+                            selected: Bool, action: @escaping () -> Void) -> some View {
         Button {
             withAnimation(.easeInOut(duration: 0.14)) { action() }
         } label: {
@@ -338,7 +500,10 @@ struct AgentIslandPage: View {
                 if let icon {
                     Image(systemName: icon).font(.system(size: 8.5, weight: .semibold))
                 }
-                Text(title).lineLimit(1)
+                Text(title).lineLimit(1).frame(maxWidth: 84)
+                if let dot {
+                    Circle().fill(dot).frame(width: 4.5, height: 4.5)
+                }
             }
             .font(Theme.rounded(10.5, selected ? .semibold : .medium))
             .foregroundStyle(selected ? Theme.text : Theme.secondary)
@@ -347,43 +512,105 @@ struct AgentIslandPage: View {
             .overlay(Capsule().strokeBorder(selected ? Theme.cyan.opacity(0.48) : Color.white.opacity(0.06), lineWidth: 0.75))
         }
         .buttonStyle(.plain)
+        .help(help ?? "")
     }
 
     // MARK: - 用量视图（双列铺满，支持溢出滚动）
 
+    private func filterPill(_ label: String, help: String, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.14)) { action() }
+        } label: {
+            HStack(spacing: 3) {
+                Text(label).lineLimit(1).truncationMode(.middle).frame(maxWidth: 84)
+                Image(systemName: "xmark").font(.system(size: 7, weight: .bold))
+            }
+            .font(Theme.rounded(9, .semibold))
+            .foregroundStyle(Theme.cyan)
+            .padding(.horizontal, 6).padding(.vertical, 1.5)
+            .background(Theme.cyan.opacity(0.15), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
     private func usageBody(_ data: [String: Any],
                            local: [String: Any]?,
                            remotes: [(id: UUID, name: String, data: RemoteAgentData)],
-                           activeSource: UsageSource) -> some View {
-        let view = resolvedUsage(from: data)
+                           activeSource: UsageSource,
+                           effectiveRange: UsageRange) -> some View {
+        let view = resolvedUsage(from: data, range: effectiveRange, toolFilter: selectedTool, modelFilter: selectedModel)
         let padV: CGFloat = 12
         let hasCostData = view.hasCost || view.cost > 0
+        let known = view.models.reduce(Int64(0)) { sum, row in
+            sum + ((row["covered"] as? Int64) ?? (row["cost"] != nil ? row["tokens"] as? Int64 ?? 0 : 0))
+        }
         let avgCall = view.calls > 0 ? Format.tokens(view.tokens / Int64(view.calls)) : "—"
+        let canHours = view.hours.count == 24
+        let showHours = chartMode == .hours24 && canHours
+        let rangeShort = effectiveRange.label
+        let rows = (data["daily"] as? [[String: Any]] ?? []).filter { row in
+            (view.activeTool == nil || view.activeTool == row["app"] as? String) &&
+            (view.activeModel == nil || view.activeModel == row["model"] as? String)
+        }
 
         return MaybeScroll(showsIndicators: false) {
             HStack(alignment: .top, spacing: 0) {
-                // 左列：Token 圆环（+ 昨日对比）+ 4 项指标卡 + 构成图例 + 近 7 天柱状图（+ 均值虚线）
+                // 左列：Token 圆环（+ 昨日对比 / 工具或模型筛选标签）+ 4 项指标卡 + 构成图例 + 近 7 天 / 今日 24h 柱状图
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .center, spacing: 10) {
                         VStack(spacing: 4) {
-                            tokenRing(view.mix, tokens: view.tokens, size: 88)
-                            if view.days.count == 7, view.days[5] > 0 {
+                            tokenRing(view.mix, tokens: view.tokens, range: effectiveRange, size: 88)
+                            if view.activeTool != nil || view.activeModel != nil {
+                                VStack(spacing: 2.5) {
+                                    if let activeTool = view.activeTool {
+                                        filterPill(DisplayLink.toolName(activeTool), help: L("点击显示全部工具", "Show all tools")) {
+                                            selectedTool = nil
+                                        }
+                                    }
+                                    if let activeModel = view.activeModel {
+                                        let mTitle = activeModel.isEmpty ? L("未知模型", "Unknown Model") : activeModel
+                                        filterPill(mTitle, help: L("点击显示全部模型", "Show all models")) {
+                                            selectedModel = nil
+                                        }
+                                    }
+                                }
+                            } else if effectiveRange == .today, view.days.count == 7, view.days[5] > 0 {
                                 dayDeltaLabel(today: view.days[6], yesterday: view.days[5])
                             }
                         }
                         VStack(spacing: 6) {
                             HStack(spacing: 6) {
-                                metric(L("请求", "Requests"), "\(view.calls)", icon: "arrow.up.arrow.down", tint: Theme.blue, valueColor: Theme.text)
+                                let reqTip = view.ttft > 0
+                                    ? (view.err > 0
+                                        ? L("失败 \(view.err) 次 · 首字平均 \(view.ttft) ms", "\(view.err) failed · avg TTFT \(view.ttft) ms")
+                                        : L("首字平均延迟 \(view.ttft) ms", "Avg TTFT \(view.ttft) ms"))
+                                    : (view.err > 0 ? L("失败 \(view.err) 次", "\(view.err) failed") : L("请求总数", "Total requests"))
+                                metric(L("请求", "Requests"), "\(view.calls)", icon: "arrow.up.arrow.down", tint: Theme.blue,
+                                       valueColor: Theme.text, badge: view.err > 0 ? "!\(view.err)" : nil, badgeColor: Theme.coral)
+                                    .help(reqTip)
                                 if hasCostData {
                                     let costText = (view.partialCost ? "~" : "") + String(format: "$%.2f", view.cost)
+                                    let costTip: String = {
+                                        if view.partialCost {
+                                            return L("部分模型缺少单价（表内记为 —），仅统计已匹配价格的调用",
+                                                     "Some models lack pricing (shown as —); total covers matched models only")
+                                        }
+                                        switch effectiveRange {
+                                        case .today: return L("今日预估花费", "Estimated cost today")
+                                        case .week: return L("近 7 天预估花费", "Estimated cost in 7 days")
+                                        case .month: return L("近 30 天预估花费", "Estimated cost in 30 days")
+                                        }
+                                    }()
                                     metric(L("预估费用", "Est. Cost"), costText,
                                            icon: "dollarsign.circle", tint: Theme.amber, valueColor: Theme.text)
-                                        .help(view.partialCost
-                                              ? L("部分模型缺少单价（表内记为 —），仅统计已匹配价格的调用",
-                                                  "Some models lack pricing (shown as —); total covers matched models only")
-                                              : L("今日预估花费", "Estimated cost today"))
-                                } else {
+                                        .help(costTip)
+                                } else if effectiveRange == .today {
                                     metric(L("近 7 天", "7d Total"), Format.tokens(view.weekTokens),
+                                           icon: "calendar", tint: Theme.amber, valueColor: Theme.text)
+                                } else {
+                                    let dCount: Int64 = effectiveRange == .month ? 30 : 7
+                                    metric(L("日均 Token", "Daily Avg"), Format.tokens(view.tokens / dCount),
                                            icon: "calendar", tint: Theme.amber, valueColor: Theme.text)
                                 }
                             }
@@ -391,36 +618,61 @@ struct AgentIslandPage: View {
                                 metric(L("缓存命中", "Cache Hit"), view.cacheText, icon: "bolt.fill", tint: Theme.mint, valueColor: Theme.mint)
                                     .help(L("缓存读取 Token 占全部输入 Token 的比例", "Cache-read tokens as a share of input tokens"))
                                 if view.speed > 0 {
+                                    let speedTip = view.ttft > 0
+                                        ? L("首字后生成速度（均值）· 首字延迟 \(view.ttft) ms",
+                                            "Generation speed after first token · avg TTFT \(view.ttft) ms")
+                                        : L("有计时的流式请求中，输出 Token 除以首字后的总生成时间",
+                                            "Output tokens divided by generation time after the first token, for timed streaming requests")
                                     metric(L("输出速度", "Speed"), "\(view.speed) tok/s",
                                            icon: "gauge.with.needle", tint: Theme.cyan, valueColor: Theme.cyan)
-                                        .help(L("有计时的流式请求中，输出 Token 除以首字后的总生成时间",
-                                                "Output tokens divided by generation time after the first token, for timed streaming requests"))
+                                        .help(speedTip)
                                 } else {
                                     metric(L("单次均值", "Avg / Call"), avgCall,
                                            icon: "divide.circle", tint: Theme.cyan,
                                            valueColor: view.calls > 0 ? Theme.cyan : Theme.tertiary)
-                                        .help(L("今日每次调用平均消耗 Token", "Average tokens per call today"))
+                                        .help(L("每次调用平均消耗 Token", "Average tokens per call"))
                                 }
                             }
                         }
                     }
                     tokenLegend(view.mix)
                     Rectangle().fill(Theme.hairline).frame(height: 1)
-                    if view.days.count == 7 {
+                    if showHours || view.days.count == 7 {
                         let dailyAvg = view.weekTokens / 7
+                        let peakHour = showHours ? view.hours.enumerated().max(by: { $0.element < $1.element }) : nil
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(L("近 7 天趋势", "7-Day Trend"))
+                            Text(showHours ? L("今日 24 小时", "Today Hourly") : L("近 7 天趋势", "7-Day Trend"))
                                 .font(Theme.rounded(11.5, .semibold)).foregroundStyle(Theme.text)
-                            if dailyAvg > 0 {
+                            if showHours, let peak = peakHour, peak.element > 0 {
+                                Text(L("峰值 \(peak.offset)时", "peak \(peak.offset)h"))
+                                    .font(Theme.rounded(10, .medium).monospacedDigit())
+                                    .foregroundStyle(Theme.tertiary)
+                            } else if !showHours && dailyAvg > 0 {
                                 Text(L("日均 \(Format.tokens(dailyAvg))", "avg \(Format.tokens(dailyAvg))"))
                                     .font(Theme.rounded(10, .medium).monospacedDigit())
                                     .foregroundStyle(Theme.tertiary)
                             }
                             Spacer()
-                            Text(Format.tokens(view.weekTokens))
+                            if canHours && view.days.count == 7 {
+                                chartToggle
+                            }
+                            Text(Format.tokens(showHours ? view.hours.reduce(0, +) : view.weekTokens))
                                 .font(Theme.rounded(11.5, .semibold).monospacedDigit()).foregroundStyle(Theme.cyan)
                         }
-                        chart(view.days, barHeight: 52)
+                        if showHours {
+                            chart24h(view.hours, barHeight: 68)
+                        } else {
+                            chart(view.days, rows: rows, barHeight: 68)
+                        }
+                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 4) {
+                    if effectiveRange == .month && activeSource == .all && !remotes.isEmpty {
+                        Text(L("本机 30 天 · 远端 7 天", "Local 30d · remote 7d")).font(Theme.rounded(10)).foregroundStyle(Theme.secondary)
+                    }
+                    if view.partialCost && hasCostData && view.tokens > 0 {
+                        Text(L("计价覆盖 ", "Priced ") + Format.percent(min(1, Double(known) / Double(view.tokens))) + " Token")
+                            .font(Theme.rounded(10)).foregroundStyle(Theme.amber)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -429,18 +681,23 @@ struct AgentIslandPage: View {
 
                 Rectangle().fill(Theme.hairline).frame(width: 1)
 
-                // 右列：今日按模型 + 今日按工具 / 按来源
+                // 右列：按模型 + 按工具 / 按来源
                 VStack(alignment: .leading, spacing: 10) {
-                    modelSection(view.models, total: view.tokens)
+                    if let day = selectedDay, !showHours, !rows.isEmpty {
+                        dayBreakdown(day, rows: rows.filter { $0["day"] as? Int == day })
+                    } else {
+                    modelSection(view.models, total: view.modelTotal, rangeLabel: rangeShort, activeTool: view.activeTool)
                     if !view.tools.isEmpty || (!remotes.isEmpty && activeSource == .all) {
                         Rectangle().fill(Theme.hairline).frame(height: 1)
-                        let sources = sourceTotals(local: local, remotes: remotes)
+                        let sources = sourceTotals(local: local, remotes: remotes, range: effectiveRange)
                         let showSources = breakdown == .bySource && !remotes.isEmpty && activeSource == .all
                         if showSources {
-                            sourcesSection(sources, total: view.tokens, hasSwitch: true)
+                            sourcesSection(sources, total: view.overallTotal, rangeLabel: rangeShort, hasSwitch: true)
                         } else {
-                            toolsSection(view.tools, total: view.tokens, canSwitchSource: !remotes.isEmpty && activeSource == .all)
+                            toolsSection(view.tools, total: view.overallTotal, rangeLabel: rangeShort,
+                                         canSwitchSource: !remotes.isEmpty && activeSource == .all)
                         }
+                    }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -451,84 +708,266 @@ struct AgentIslandPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    private var chartToggle: some View {
+        HStack(spacing: 4) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) { chartMode = .days7 }
+            } label: {
+                Text(L("7 天", "7d"))
+                    .font(Theme.rounded(9.5, chartMode == .days7 ? .semibold : .medium))
+                    .foregroundStyle(chartMode == .days7 ? Theme.cyan : Theme.tertiary)
+            }.buttonStyle(.plain)
+            Text("·").font(Theme.rounded(9.5)).foregroundStyle(Theme.tertiary)
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) { chartMode = .hours24 }
+            } label: {
+                Text(L("24h", "24h"))
+                    .font(Theme.rounded(9.5, chartMode == .hours24 ? .semibold : .medium))
+                    .foregroundStyle(chartMode == .hours24 ? Theme.cyan : Theme.tertiary)
+            }.buttonStyle(.plain)
+        }
+        .padding(.trailing, 4)
+    }
+
+    private var modelViewSwitch: some View {
+        HStack(spacing: 4) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) { modelView = .usage }
+            } label: {
+                Text(L("用量", "Usage"))
+                    .font(Theme.rounded(9.5, modelView == .usage ? .semibold : .medium))
+                    .foregroundStyle(modelView == .usage ? Theme.cyan : Theme.tertiary)
+            }.buttonStyle(.plain)
+            Text("·").font(Theme.rounded(9.5)).foregroundStyle(Theme.tertiary)
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) { modelView = .perf }
+            } label: {
+                Text(L("性能", "Perf"))
+                    .font(Theme.rounded(9.5, modelView == .perf ? .semibold : .medium))
+                    .foregroundStyle(modelView == .perf ? Theme.cyan : Theme.tertiary)
+            }.buttonStyle(.plain)
+        }
+        .fixedSize()
+    }
+
     private struct ResolvedUsage {
         var tokens: Int64
+        var modelTotal: Int64
+        var overallTotal: Int64
         var calls: Int
+        var err: Int
         var cost: Double
         var hasCost: Bool
         var partialCost: Bool
         var cacheText: String
         var speed: Int
+        var ttft: Int
         var mix: [Int64]
         var models: [[String: Any]]
         var days: [Int64]
+        var hours: [Int64]
         var weekTokens: Int64
         var weekCost: Double
-        var tools: [(String, Int64)]
+        var tools: [(app: String, tokens: Int64, window: [String: Any]?)]
+        var activeTool: String?
+        var activeModel: String?
     }
 
-    private func activeTools(from data: [String: Any]?) -> [(String, Int64)] {
-        (data?["tools"] as? [[String: Any]] ?? []).compactMap { row -> (String, Int64)? in
-            guard let app = row["app"] as? String, let stats = row["today"] as? [String: Any],
-                  let count = stats["tokens"] as? Int64, count > 0 else { return nil }
-            return (app, count)
+    private func activeTools(from data: [String: Any]?, range: UsageRange) -> [(app: String, tokens: Int64, window: [String: Any]?)] {
+        let key = range == .month ? "month" : (range == .week ? "week" : "today")
+        return (data?["tools"] as? [[String: Any]] ?? []).compactMap { row -> (String, Int64, [String: Any]?)? in
+            guard let app = row["app"] as? String else { return nil }
+            let period = row[key] as? [String: Any]
+            let count = period?["tokens"] as? Int64 ?? 0
+            let win = row["window"] as? [String: Any]
+            guard count > 0 || win != nil else { return nil }
+            return (app, count, win)
         }.sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }
     }
 
     private func sourceTotals(local: [String: Any]?,
-                              remotes: [(id: UUID, name: String, data: RemoteAgentData)]) -> [(source: UsageSource, label: String, tokens: Int64, color: Color)] {
+                              remotes: [(id: UUID, name: String, data: RemoteAgentData)],
+                              range: UsageRange) -> [(source: UsageSource, label: String, tokens: Int64, color: Color)] {
         var out: [(UsageSource, String, Int64, Color)] = []
-        let localTok = (local?["today"] as? [String: Any])?["tokens"] as? Int64 ?? 0
+        let localKey = range == .month ? "month" : (range == .week ? "week" : "today")
+        let remKey = range == .today ? "today" : "week"
+        let localTok = (local?[localKey] as? [String: Any])?["tokens"] as? Int64 ?? 0
         if local != nil {
             out.append((.local, L("本机", "Local"), localTok, Theme.blue))
         }
         let palette = [Theme.cyan, Theme.mint, Theme.violet, Theme.amber]
         for (idx, host) in remotes.enumerated() {
-            let snap = AIUsage.remoteSnapshot(from: host.data.buckets)
-            let tok = (snap["today"] as? [String: Any])?["tokens"] as? Int64 ?? 0
+            let snap = AIUsage.remoteSnapshot(from: host.data.buckets, prices: modelPrices)
+            let tok = (snap[remKey] as? [String: Any])?["tokens"] as? Int64 ?? 0
             out.append((.host(host.id), host.name, tok, palette[idx % palette.count]))
         }
         return out.sorted { $0.2 == $1.2 ? $0.1 < $1.1 : $0.2 > $1.2 }
     }
 
-    private func resolvedUsage(from data: [String: Any]) -> ResolvedUsage {
-        let toolsList = activeTools(from: data)
-        let today = data["today"] as? [String: Any] ?? [:]
-        let week = data["week"] as? [String: Any] ?? [:]
+    private func cachePercentText(cacheVal: Int, mix: [Int64]) -> String {
+        if mix.count == 4 {
+            let cacheable = mix[0] + mix[2] + mix[3]
+            if cacheable > 0 {
+                if cacheVal >= 0 { return String(format: "%.1f%%", Double(cacheVal) / 10) }
+                return String(format: "%.1f%%", Double(mix[2]) * 100 / Double(cacheable))
+            }
+        } else if cacheVal >= 0 {
+            return String(format: "%.1f%%", Double(cacheVal) / 10)
+        }
+        return "—"
+    }
+
+    private func resolvedUsage(from data: [String: Any], range: UsageRange,
+                               toolFilter: String?, modelFilter: String?) -> ResolvedUsage {
+        let toolsList = activeTools(from: data, range: range)
+        let overallWeek = data["week"] as? [String: Any] ?? [:]
         let details = data["dashboard"] as? [String: Any] ?? [:]
-        let parts = details["mix"] as? [Int64] ?? []
-        let cache = parts.count == 4 && (parts[0] > 0 || parts[2] > 0 || parts[3] > 0)
-            ? String(format: "%.1f%%", Double(today["cache"] as? Int ?? 0) / 10) : "—"
-        let costVal = today["cost"] as? Double ?? 0
-        let hasCost = (data["hasCost"] as? Bool ?? false) || costVal > 0
+        let key = range == .month ? "month" : (range == .week ? "week" : "today")
+        let gp = data[key] as? [String: Any] ?? (data["today"] as? [String: Any] ?? [:])
+        let overallTotal = gp["tokens"] as? Int64 ?? 0
+
+        let matchedRow = toolFilter.flatMap { t in
+            (data["tools"] as? [[String: Any]] ?? []).first { ($0["app"] as? String) == t }
+        }
+        let baseTokens: Int64
+        let baseCalls: Int
+        let baseErr: Int
+        let baseCost: Double
+        let baseHasCost: Bool
+        let basePartial: Bool
+        let baseCache: String
+        let baseSpeed: Int
+        let baseTTFT: Int
+        let baseMix: [Int64]
+        let baseModels: [[String: Any]]
+        let baseDays: [Int64]
+        let baseHours: [Int64]
+        let baseWeekTokens: Int64
+        let baseWeekCost: Double
+        let baseWeekModels: [[String: Any]]
+        let activeTool = matchedRow?["app"] as? String
+
+        if let row = matchedRow {
+            let p = row[key] as? [String: Any] ?? [:]
+            let w = row["week"] as? [String: Any] ?? [:]
+            let parts = p["mix"] as? [Int64] ?? []
+            baseTokens = p["tokens"] as? Int64 ?? 0
+            baseCalls = p["calls"] as? Int ?? 0
+            baseErr = p["err"] as? Int ?? 0
+            baseCost = p["cost"] as? Double ?? 0
+            baseHasCost = (row["hasCost"] as? Bool ?? false) || baseCost > 0
+            basePartial = (data["partialCost"] as? Bool ?? false) && !(row["hasCost"] as? Bool ?? true)
+            baseCache = cachePercentText(cacheVal: p["cache"] as? Int ?? -1, mix: parts)
+            baseSpeed = p["tps"] as? Int ?? 0
+            baseTTFT = p["ttft"] as? Int ?? 0
+            baseMix = parts
+            baseModels = range == .today ? (row["models"] as? [[String: Any]] ?? []) : (p["models"] as? [[String: Any]] ?? [])
+            baseDays = row["days"] as? [Int64] ?? (data["days"] as? [Int64] ?? [])
+            baseHours = row["hours"] as? [Int64] ?? []
+            baseWeekTokens = w["tokens"] as? Int64 ?? 0
+            baseWeekCost = w["cost"] as? Double ?? 0
+            baseWeekModels = w["models"] as? [[String: Any]] ?? []
+        } else {
+            let parts: [Int64] = {
+                if range == .today { return details["mix"] as? [Int64] ?? [] }
+                if let m = gp["mix"] as? [Int64], m.count == 4 { return m }
+                if range == .month {
+                    return [gp["in"] as? Int64 ?? 0, gp["out"] as? Int64 ?? 0, gp["cr"] as? Int64 ?? 0, gp["cw"] as? Int64 ?? 0]
+                }
+                return []
+            }()
+            baseTokens = overallTotal
+            baseCalls = gp["calls"] as? Int ?? 0
+            baseErr = gp["err"] as? Int ?? 0
+            baseCost = gp["cost"] as? Double ?? 0
+            baseHasCost = (data["hasCost"] as? Bool ?? false) || baseCost > 0
+            basePartial = data["partialCost"] as? Bool ?? false
+            baseCache = cachePercentText(cacheVal: gp["cache"] as? Int ?? -1, mix: parts)
+            baseSpeed = range == .today ? (details["tps"] as? Int ?? 0) : (gp["tps"] as? Int ?? 0)
+            baseTTFT = gp["ttft"] as? Int ?? 0
+            baseMix = parts
+            baseModels = range == .today ? (details["models"] as? [[String: Any]] ?? []) : (gp["models"] as? [[String: Any]] ?? [])
+            baseDays = data["days"] as? [Int64] ?? []
+            baseHours = data["hours"] as? [Int64] ?? []
+            baseWeekTokens = overallWeek["tokens"] as? Int64 ?? 0
+            baseWeekCost = overallWeek["cost"] as? Double ?? 0
+            baseWeekModels = overallWeek["models"] as? [[String: Any]] ?? []
+        }
+
+        if let modelFilter,
+           let me = baseModels.first(where: { ($0["model"] as? String ?? "") == modelFilter }) {
+            let mMix = me["mix"] as? [Int64] ?? []
+            let mDays = me["days"] as? [Int64] ?? baseDays
+            let mHours = me["hours"] as? [Int64] ?? baseHours
+            let weekEntry = baseWeekModels.first { ($0["model"] as? String ?? "") == modelFilter }
+            let mWeekTok = (weekEntry?["tokens"] as? Int64)
+                ?? ((me["days"] as? [Int64])?.reduce(0, +))
+                ?? (me["tokens"] as? Int64 ?? 0)
+            let mCost = me["cost"] as? Double ?? 0
+            return ResolvedUsage(
+                tokens: me["tokens"] as? Int64 ?? 0,
+                modelTotal: baseTokens,
+                overallTotal: overallTotal,
+                calls: me["calls"] as? Int ?? 0,
+                err: me["err"] as? Int ?? 0,
+                cost: mCost,
+                hasCost: me["cost"] != nil,
+                partialCost: false,
+                cacheText: cachePercentText(cacheVal: me["cache"] as? Int ?? -1, mix: mMix),
+                speed: me["tps"] as? Int ?? 0,
+                ttft: me["ttft"] as? Int ?? 0,
+                mix: mMix,
+                models: baseModels,
+                days: mDays,
+                hours: mHours,
+                weekTokens: mWeekTok,
+                weekCost: weekEntry?["cost"] as? Double ?? 0,
+                tools: toolsList,
+                activeTool: activeTool,
+                activeModel: modelFilter
+            )
+        }
+
+        let known = baseModels.reduce(Int64(0)) { sum, row in
+            sum + ((row["covered"] as? Int64) ?? (row["cost"] != nil ? row["tokens"] as? Int64 ?? 0 : 0))
+        }
         return ResolvedUsage(
-            tokens: today["tokens"] as? Int64 ?? 0,
-            calls: today["calls"] as? Int ?? 0,
-            cost: costVal,
-            hasCost: hasCost,
-            partialCost: data["partialCost"] as? Bool ?? false,
-            cacheText: cache,
-            speed: details["tps"] as? Int ?? 0,
-            mix: parts,
-            models: details["models"] as? [[String: Any]] ?? [],
-            days: data["days"] as? [Int64] ?? [],
-            weekTokens: week["tokens"] as? Int64 ?? 0,
-            weekCost: week["cost"] as? Double ?? 0,
-            tools: toolsList
+            tokens: baseTokens,
+            modelTotal: baseTokens,
+            overallTotal: overallTotal,
+            calls: baseCalls,
+            err: baseErr,
+            cost: baseCost,
+            hasCost: baseModels.isEmpty ? baseHasCost && baseTokens == 0 : known > 0,
+            partialCost: baseModels.isEmpty ? basePartial : known < baseTokens,
+            cacheText: baseCache,
+            speed: baseSpeed,
+            ttft: baseTTFT,
+            mix: baseMix,
+            models: baseModels,
+            days: baseDays,
+            hours: baseHours,
+            weekTokens: baseWeekTokens,
+            weekCost: baseWeekCost,
+            tools: toolsList,
+            activeTool: activeTool,
+            activeModel: nil
         )
     }
 
     @ViewBuilder
-    private func modelSection(_ models: [[String: Any]], total: Int64) -> some View {
-        let limit = 3
-        let visible = showAllModels ? Array(models.prefix(7)) : Array(models.prefix(limit))
+    private func modelSection(_ models: [[String: Any]], total: Int64, rangeLabel: String, activeTool: String?) -> some View {
+        let limit = 5
+        let visible = showAllModels ? models : Array(models.prefix(limit))
         let hiddenCount = max(0, models.count - limit)
         let hasAnyCost = visible.contains { ($0["cost"] as? Double) != nil }
+        let hasTiming = models.contains { ($0["tps"] as? Int ?? 0) > 0 || ($0["ttft"] as? Int ?? 0) > 0 }
         VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(L("今日按模型", "By Model Today"))
-                    .font(Theme.rounded(11.5, .semibold)).foregroundStyle(Theme.text)
-                Spacer()
+            HStack(spacing: 6) {
+                Text("\(activeTool.map { "\(DisplayLink.toolName($0)) · " } ?? "")\(L("\(rangeLabel)按模型", "By Model · \(rangeLabel)"))")
+                    .font(Theme.rounded(11.5, .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                Spacer(minLength: 4)
+                modelViewSwitch
                 if hiddenCount > 0 {
                     Button {
                         withAnimation(.easeInOut(duration: 0.16)) { showAllModels.toggle() }
@@ -542,41 +981,113 @@ struct AgentIslandPage: View {
                         .foregroundStyle(Theme.cyan)
                     }
                     .buttonStyle(.plain)
+                    .fixedSize()
                 }
             }
             if models.isEmpty {
-                Text(L("今日暂无模型记录", "No model calls today"))
+                Text(L("暂无模型记录", "No model calls"))
                     .font(Theme.rounded(11)).foregroundStyle(Theme.secondary)
                     .padding(.vertical, 6)
             } else {
-                modelRow(L("模型", "Model"), tokens: "Token", share: L("占比", "Share"),
-                         calls: L("请求", "Calls"), costText: hasAnyCost ? L("费用", "Cost") : nil,
-                         showCostCol: hasAnyCost, ratio: nil)
-                    .foregroundStyle(Theme.tertiary)
+                if modelView == .perf {
+                    modelPerfRow(L("模型", "Model"),
+                                 col1: L("缓存", "Cache"),
+                                 col2: hasTiming ? L("速度", "Speed") : L("均耗", "Avg"),
+                                 col3: hasTiming ? L("首字", "TTFT") : L("请求", "Calls"),
+                                 isHeader: true,
+                                 col2Color: Theme.tertiary,
+                                 col3Color: Theme.tertiary,
+                                 selected: false)
+                } else {
+                    modelRow(L("模型", "Model"), tokens: "Token", share: L("占比", "Share"),
+                             calls: L("请求", "Calls"), costText: hasAnyCost ? L("费用", "Cost") : nil,
+                             showCostCol: hasAnyCost, ratio: nil, selected: false)
+                }
                 ForEach(visible.indices, id: \.self) { index in
                     let entry = visible[index]
-                    let name = entry["model"] as? String ?? ""
+                    let rawName = entry["model"] as? String ?? ""
+                    let displayName = rawName.isEmpty ? L("未知模型", "Unknown Model") : rawName
                     let count = entry["tokens"] as? Int64 ?? 0
-                    let c = entry["cost"] as? Double
-                    let ratio = Double(count) / Double(max(1, total))
-                    let costLabel: String? = {
-                        guard hasAnyCost else { return nil }
-                        guard let c else { return "—" }
-                        if c >= 0.01 { return String(format: "$%.2f", c) }
-                        if c > 0 { return "<$0.01" }
-                        return "$0.00"
-                    }()
-                    modelRow(name.isEmpty ? L("未知模型", "Unknown Model") : name,
-                             tokens: Format.tokens(count),
-                             share: ratio > 0 && ratio < 0.01 ? "<1%" : Format.percent(ratio),
-                             calls: "\(entry["calls"] as? Int ?? 0)",
-                             costText: costLabel,
-                             showCostCol: hasAnyCost,
-                             ratio: ratio)
-                        .foregroundStyle(Theme.text)
+                    let calls = entry["calls"] as? Int ?? 0
+                    let err = entry["err"] as? Int ?? 0
+                    let tps = entry["tps"] as? Int ?? 0
+                    let ttft = entry["ttft"] as? Int ?? 0
+                    let mix = entry["mix"] as? [Int64] ?? []
+                    let cacheStr = cachePercentText(cacheVal: entry["cache"] as? Int ?? -1, mix: mix)
+                    let isSelected = selectedModel == rawName
+                    let tip = modelRowTooltip(name: displayName, calls: calls, err: err, count: count,
+                                              mix: mix, cache: cacheStr, tps: tps, ttft: ttft, selected: isSelected)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.14)) {
+                            selectedModel = isSelected ? nil : rawName
+                        }
+                    } label: {
+                        Group {
+                            if modelView == .perf {
+                                let col2 = hasTiming
+                                    ? (tps > 0 ? "\(tps) t/s" : "—")
+                                    : (calls > 0 ? Format.tokens(count / Int64(calls)) : "—")
+                                let col3 = hasTiming
+                                    ? (ttft > 0 ? (ttft >= 1000 ? String(format: "%.1fs", Double(ttft) / 1000) : "\(ttft)ms") : "—")
+                                    : "\(calls)"
+                                let c2Color: Color = hasTiming ? (tps > 0 ? Theme.cyan : Theme.tertiary) : Theme.cyan
+                                let c3Color: Color = hasTiming ? (ttft > 0 ? Theme.secondary : Theme.tertiary) : (err > 0 ? Theme.coral : Theme.secondary)
+                                modelPerfRow(displayName, col1: cacheStr, col2: col2, col3: col3,
+                                             isHeader: false, col2Color: c2Color, col3Color: c3Color, selected: isSelected)
+                            } else {
+                                let c = entry["cost"] as? Double
+                                let ratio = Double(count) / Double(max(1, total))
+                                let costLabel: String? = {
+                                    guard hasAnyCost else { return nil }
+                                    guard let c else { return "—" }
+                                    if c >= 0.01 { return String(format: "$%.2f", c) }
+                                    if c > 0 { return "<$0.01" }
+                                    return "$0.00"
+                                }()
+                                modelRow(displayName,
+                                         tokens: Format.tokens(count),
+                                         share: ratio > 0 && ratio < 0.01 ? "<1%" : Format.percent(ratio),
+                                         calls: "\(calls)",
+                                         costText: costLabel,
+                                         showCostCol: hasAnyCost,
+                                         ratio: ratio,
+                                         selected: isSelected)
+                            }
+                        }
+                        .padding(.horizontal, 4).padding(.vertical, 1.5)
+                        .background(isSelected ? Theme.cyan.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isSelected ? Theme.cyan.opacity(0.35) : Color.clear, lineWidth: 0.75))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(tip)
                 }
             }
         }
+    }
+
+    private func modelRowTooltip(name: String, calls: Int, err: Int, count: Int64, mix: [Int64],
+                                 cache: String, tps: Int, ttft: Int, selected: Bool) -> String {
+        var lines: [String] = []
+        var head = name
+        if calls > 0 { head += " · \(calls) \(L("次调用", "calls"))" }
+        if err > 0 { head += " · \(L("失败 \(err) 次", "\(err) failed"))" }
+        lines.append(head)
+        if mix.count == 4, mix.reduce(0, +) > 0 {
+            var mp = [L("输入 \(Format.tokens(mix[0]))", "In \(Format.tokens(mix[0]))"),
+                      L("输出 \(Format.tokens(mix[1]))", "Out \(Format.tokens(mix[1]))"),
+                      L("缓存读 \(Format.tokens(mix[2]))", "Cache \(Format.tokens(mix[2]))")]
+            if mix[3] > 0 { mp.append(L("缓存写 \(Format.tokens(mix[3]))", "Write \(Format.tokens(mix[3]))")) }
+            lines.append(mp.joined(separator: " · "))
+        }
+        var perfParts: [String] = []
+        if cache != "—" { perfParts.append(L("缓存命中 \(cache)", "Cache \(cache)")) }
+        if tps > 0 { perfParts.append("\(tps) tok/s") }
+        if ttft > 0 { perfParts.append("TTFT \(ttft) ms") }
+        if calls > 0 { perfParts.append(L("均耗 \(Format.tokens(count / Int64(calls)))/次", "Avg \(Format.tokens(count / Int64(calls)))/call")) }
+        if !perfParts.isEmpty { lines.append(perfParts.joined(separator: " · ")) }
+        lines.append(selected ? L("点击取消模型筛选", "Click to clear model filter") : L("点击只看该模型", "Click to filter to this model"))
+        return lines.joined(separator: "\n")
     }
 
     private func toolColor(_ app: String) -> Color {
@@ -588,39 +1099,73 @@ struct AgentIslandPage: View {
         }
     }
 
-    private func toolsSection(_ tools: [(String, Int64)], total: Int64, canSwitchSource: Bool) -> some View {
+    private func toolsSection(_ tools: [(app: String, tokens: Int64, window: [String: Any]?)],
+                              total: Int64, rangeLabel: String, canSwitchSource: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(L("今日按工具", "By Tool Today"))
+                Text(L("\(rangeLabel)按工具", "By Tool · \(rangeLabel)"))
                     .font(Theme.rounded(11.5, .semibold)).foregroundStyle(Theme.text)
                 Spacer()
                 if canSwitchSource {
                     breakdownSwitch
                 }
             }
-            ForEach(tools.prefix(6), id: \.0) { app, count in
+            ForEach(tools.prefix(6), id: \.app) { item in
+                let app = item.app, count = item.tokens
                 let color = toolColor(app)
                 let ratio = Double(count) / Double(max(1, total))
-                HStack(spacing: 7) {
-                    Circle().fill(color).frame(width: 5.5, height: 5.5)
-                    Text(DisplayLink.toolName(app)).lineLimit(1).frame(width: 96, alignment: .leading)
-                        .foregroundStyle(Theme.text)
-                    meter(ratio, fill: AnyShapeStyle(color.opacity(0.85)))
-                    Text(Format.tokens(count)).monospacedDigit()
-                        .foregroundStyle(Theme.secondary)
-                        .frame(minWidth: 44, alignment: .trailing)
+                let isSelected = selectedTool == app
+                let winInfo: String? = {
+                    guard app == "claude", let w = item.window,
+                          let resetTs = (w["reset"] as? NSNumber)?.int64Value,
+                          let wTok = (w["tokens"] as? NSNumber)?.int64Value, wTok > 0 else { return nil }
+                    let left = max(0, Int(Date(timeIntervalSince1970: Double(resetTs)).timeIntervalSinceNow))
+                    guard left > 0 else { return nil }
+                    let h = left / 3600, m = (left % 3600) / 60
+                    let leftText = h > 0 ? "\(h)h\(m)m" : "\(m)m"
+                    return L("5h \(Format.tokens(wTok)) · \(leftText)后重置", "5h \(Format.tokens(wTok)) · \(leftText) left")
+                }()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        selectedTool = isSelected ? nil : app
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 7) {
+                            Circle().fill(color).frame(width: 5.5, height: 5.5)
+                            Text(DisplayLink.toolName(app)).lineLimit(1).frame(width: 96, alignment: .leading)
+                                .foregroundStyle(isSelected ? Theme.cyan : Theme.text)
+                            meter(ratio, fill: AnyShapeStyle(color.opacity(0.85)))
+                            Text(Format.tokens(count)).monospacedDigit()
+                                .foregroundStyle(isSelected ? Theme.text : Theme.secondary)
+                                .frame(minWidth: 44, alignment: .trailing)
+                        }
+                        if let winInfo {
+                            Text(winInfo)
+                                .font(Theme.rounded(9, .medium).monospacedDigit())
+                                .foregroundStyle(Theme.violet.opacity(0.9))
+                                .padding(.leading, 12.5)
+                        }
+                    }
+                    .font(Theme.rounded(10.5, isSelected ? .semibold : .medium))
+                    .padding(.horizontal, 4).padding(.vertical, 2)
+                    .background(isSelected ? Theme.cyan.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isSelected ? Theme.cyan.opacity(0.35) : Color.clear, lineWidth: 0.75))
+                    .contentShape(Rectangle())
                 }
-                .font(Theme.rounded(10.5, .medium))
-                .padding(.vertical, 1)
+                .buttonStyle(.plain)
+                .help(isSelected ? L("点击取消工具筛选", "Clear tool filter") : L("点击只看 \(DisplayLink.toolName(app))", "Filter to \(DisplayLink.toolName(app))"))
             }
         }
     }
 
     private func sourcesSection(_ sources: [(source: UsageSource, label: String, tokens: Int64, color: Color)],
-                                total: Int64, hasSwitch: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+                                total: Int64, rangeLabel: String, hasSwitch: Bool) -> some View {
+        let sessions = Self.sessions(for: engine)
+        let remotes = engine.remoteAgentHosts
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(L("今日按来源", "By Source Today"))
+                Text(L("\(rangeLabel)按来源", "By Source · \(rangeLabel)"))
                     .font(Theme.rounded(11.5, .semibold)).foregroundStyle(Theme.text)
                 Spacer()
                 if hasSwitch {
@@ -628,6 +1173,7 @@ struct AgentIslandPage: View {
                 }
             }
             ForEach(sources.prefix(4), id: \.label) { item in
+                let dot = sourceStatusDot(for: item.source, sessions: sessions, remotes: remotes)
                 Button {
                     withAnimation(.easeInOut(duration: 0.14)) {
                         selectedSource = item.source
@@ -635,8 +1181,14 @@ struct AgentIslandPage: View {
                 } label: {
                     HStack(spacing: 7) {
                         Circle().fill(item.color).frame(width: 5.5, height: 5.5)
-                        Text(item.label).lineLimit(1).frame(width: 96, alignment: .leading)
-                            .foregroundStyle(Theme.text)
+                        HStack(spacing: 4) {
+                            Text(item.label).lineLimit(1)
+                            if let dot {
+                                Circle().fill(dot.color).frame(width: 4.5, height: 4.5)
+                            }
+                        }
+                        .frame(width: 96, alignment: .leading)
+                        .foregroundStyle(Theme.text)
                         meter(Double(item.tokens) / Double(max(1, total)), fill: AnyShapeStyle(item.color.opacity(0.85)))
                         Text(Format.tokens(item.tokens)).monospacedDigit()
                             .foregroundStyle(Theme.secondary)
@@ -647,7 +1199,8 @@ struct AgentIslandPage: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(L("点击只看 \(item.label)", "Filter to \(item.label)"))
+                .help(dot.map { "\(L("点击只看 \(item.label)", "Filter to \(item.label)")) · \($0.help)" }
+                      ?? L("点击只看 \(item.label)", "Filter to \(item.label)"))
             }
         }
     }
@@ -670,14 +1223,21 @@ struct AgentIslandPage: View {
 
     // MARK: - 会话视图
 
+    @State private var showCompleted = false
+
     private func sessionsBody(_ sessions: [AgentSession],
                               remotes: [(id: UUID, name: String, data: RemoteAgentData)],
-                              activeSessionSource: UsageSource) -> some View {
+                              activeSessionSource: UsageSource,
+                              activeSessionTool: String?) -> some View {
         let filtered = sessions.filter { s in
             switch sessionStatus {
             case .all: break
             case .attention: if s.state != .attention { return false }
+            case .error: if s.state != .error { return false }
             case .working: if s.state != .working { return false }
+            }
+            if let activeSessionTool, AIUsage.canonicalTool(s.tool) != activeSessionTool {
+                return false
             }
             switch activeSessionSource {
             case .all: return true
@@ -688,6 +1248,8 @@ struct AgentIslandPage: View {
                 return hostName != nil && s.hostName == hostName
             }
         }
+        let completed = filtered.filter { $0.state == .done }.count
+        let fold = filtered.count > 4 && completed > 0
         return MaybeScroll(showsIndicators: true) {
             VStack(alignment: .leading, spacing: 0) {
                 if filtered.isEmpty {
@@ -695,10 +1257,11 @@ struct AgentIslandPage: View {
                         PetView(mood: .idle, role: .agent, size: 31)
                         Text(sessions.isEmpty ? L("暂无会话", "No sessions yet") : L("没有匹配的会话", "No matching sessions"))
                             .foregroundStyle(Theme.secondary)
-                        if !sessions.isEmpty && (sessionStatus != .all || activeSessionSource != .all) {
+                        if !sessions.isEmpty && (sessionStatus != .all || activeSessionSource != .all || activeSessionTool != nil) {
                             Button {
                                 sessionStatus = .all
                                 sessionSource = .all
+                                sessionTool = nil
                             } label: {
                                 Text(L("清除筛选", "Clear Filters"))
                                     .font(Theme.rounded(10.5, .semibold))
@@ -713,11 +1276,22 @@ struct AgentIslandPage: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 48)
                 } else {
-                    ForEach(filtered, id: \.sessionKey) { session in
+                    ForEach(filtered.filter { !fold || $0.state != .done }, id: \.sessionKey) { session in
                         sessionRow(session)
                         if session.sessionKey != filtered.last?.sessionKey {
                             Rectangle().fill(Theme.hairline).frame(height: 1)
                         }
+                    }
+                    if fold {
+                        Button {
+                            showCompleted.toggle()
+                        } label: {
+                            Label(L("已完成 \(completed)", "Completed \(completed)"), systemImage: showCompleted ? "chevron.up" : "chevron.down")
+                                .font(Theme.rounded(10.5, .medium)).foregroundStyle(Theme.secondary).padding(.vertical, 6)
+                        }.buttonStyle(.plain)
+                    }
+                    if fold && showCompleted {
+                        ForEach(filtered.filter { $0.state == .done }, id: \.sessionKey) { sessionRow($0) }
                     }
                 }
             }
@@ -793,7 +1367,11 @@ struct AgentIslandPage: View {
                     } else if !session.cwd.isEmpty {
                         CopyButton(value: session.cwd, help: L("复制工作目录", "Copy directory"))
                     }
-                    if canOpenTerminal {
+                    if canOpenTerminal && session.state == .attention {
+                        Button(L("打开终端 ↗", "Terminal ↗")) { openInTerminal(session) }
+                            .buttonStyle(.plain).font(Theme.rounded(10.5, .semibold)).foregroundStyle(Theme.amber)
+                            .help(L("打开工作目录，不自动执行恢复命令", "Open the directory without running a resume command"))
+                    } else if canOpenTerminal {
                         SmallIconButton(systemName: "terminal", help: session.hostName.isEmpty
                                         ? L("在终端中打开目录", "Open directory in Terminal")
                                         : L("在终端中 ssh 到目录", "Open in Terminal (ssh)")) {
@@ -896,9 +1474,16 @@ struct AgentIslandPage: View {
 
     private let tokenColors = [Theme.cyan, Theme.mint, Theme.violet, Theme.amber]
 
-    private func tokenRing(_ parts: [Int64], tokens: Int64, size: CGFloat) -> some View {
+    private func tokenRing(_ parts: [Int64], tokens: Int64, range: UsageRange, size: CGFloat) -> some View {
         let total = parts.reduce(0, +)
         let separated = parts.filter { $0 > 0 }.count > 1
+        let subLabel: String = {
+            switch range {
+            case .today: return L("今日 Token", "Today")
+            case .week: return L("近 7 天", "7 Days")
+            case .month: return L("近 30 天", "30 Days")
+            }
+        }()
         return ZStack {
             Circle().strokeBorder(Theme.track, lineWidth: 7)
             if total > 0 {
@@ -918,14 +1503,14 @@ struct AgentIslandPage: View {
                 Text(Format.tokens(tokens))
                     .font(Theme.rounded(19, .bold).monospacedDigit()).foregroundStyle(Theme.text)
                     .lineLimit(1).minimumScaleFactor(0.65)
-                Text(L("今日 Token", "Today"))
+                Text(subLabel)
                     .font(Theme.rounded(9, .medium)).foregroundStyle(Theme.secondary)
             }
             .padding(.horizontal, 10)
         }
         .frame(width: size, height: size)
         .accessibilityElement(children: .combine)
-        .help(L("今日共 \(tokens) Token", "\(tokens) tokens today"))
+        .help(L("\(subLabel)共 \(tokens) Token", "\(tokens) tokens (\(subLabel))"))
     }
 
     private func dayDeltaLabel(today: Int64, yesterday: Int64) -> some View {
@@ -963,7 +1548,8 @@ struct AgentIslandPage: View {
         }
     }
 
-    private func metric(_ label: String, _ value: String, icon: String, tint: Color, valueColor: Color) -> some View {
+    private func metric(_ label: String, _ value: String, icon: String, tint: Color, valueColor: Color,
+                        badge: String? = nil, badgeColor: Color = Theme.coral) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 3.5) {
                 Image(systemName: icon)
@@ -971,8 +1557,18 @@ struct AgentIslandPage: View {
                     .foregroundStyle(tint.opacity(0.85))
                 Text(label).font(Theme.rounded(9.5, .medium)).foregroundStyle(Theme.secondary).lineLimit(1)
             }
-            Text(value).font(Theme.rounded(13.5, .semibold).monospacedDigit()).foregroundStyle(valueColor)
-                .lineLimit(1).minimumScaleFactor(0.7)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(value).font(Theme.rounded(13.5, .semibold).monospacedDigit()).foregroundStyle(valueColor)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                if let badge {
+                    Spacer(minLength: 2)
+                    Text(badge)
+                        .font(Theme.rounded(9, .bold).monospacedDigit())
+                        .foregroundStyle(badgeColor)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8.5)
@@ -1017,36 +1613,97 @@ struct AgentIslandPage: View {
     }
 
     private func modelRow(_ name: String, tokens: String, share: String, calls: String,
-                          costText: String?, showCostCol: Bool, ratio: Double?) -> some View {
-        HStack(spacing: 4) {
-            Text(name).lineLimit(1).truncationMode(.middle).help(name)
+                          costText: String?, showCostCol: Bool, ratio: Double?, selected: Bool) -> some View {
+        let baseColor = ratio == nil ? Theme.tertiary : (selected ? Theme.cyan : Theme.text)
+        return HStack(spacing: 4) {
+            Text(name).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(baseColor)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text(tokens).lineLimit(1).monospacedDigit().frame(width: 46, alignment: .trailing)
+            Text(tokens).lineLimit(1).monospacedDigit()
+                .foregroundStyle(ratio == nil ? Theme.tertiary : (selected ? Theme.text : Theme.text))
+                .frame(width: 44, alignment: .trailing)
             Group {
                 if let ratio {
                     HStack(spacing: 4) {
                         meter(ratio, fill: AnyShapeStyle(Theme.progress))
                             .frame(width: 16)
-                        Text(share).lineLimit(1).monospacedDigit().frame(width: 38, alignment: .trailing)
+                        Text(share).lineLimit(1).monospacedDigit().foregroundStyle(baseColor).frame(width: 36, alignment: .trailing)
                     }
                 } else {
-                    Text(share).lineLimit(1).monospacedDigit()
+                    Text(share).lineLimit(1).monospacedDigit().foregroundStyle(Theme.tertiary)
                 }
             }
-            .frame(width: 58, height: 18, alignment: .trailing)
-            Text(calls).lineLimit(1).monospacedDigit().frame(width: 32, alignment: .trailing)
+            .frame(width: 56, height: 18, alignment: .trailing)
+            Text(calls).lineLimit(1).monospacedDigit().foregroundStyle(baseColor).frame(width: 30, alignment: .trailing)
             if showCostCol {
                 Text(costText ?? "")
                     .lineLimit(1)
                     .monospacedDigit()
                     .foregroundStyle(ratio == nil ? Theme.tertiary : (costText == "—" ? Theme.tertiary : Theme.amber))
-                    .frame(width: 40, alignment: .trailing)
+                    .frame(width: 38, alignment: .trailing)
             }
         }
-        .font(Theme.rounded(10.5, .medium))
+        .font(Theme.rounded(10.5, selected ? .semibold : .medium))
     }
 
-    private func chart(_ days: [Int64], barHeight: CGFloat) -> some View {
+    private func modelPerfRow(_ name: String, col1: String, col2: String, col3: String,
+                              isHeader: Bool, col2Color: Color, col3Color: Color, selected: Bool) -> some View {
+        let nameColor = isHeader ? Theme.tertiary : (selected ? Theme.cyan : Theme.text)
+        let cacheColor = isHeader ? Theme.tertiary : (col1 == "—" ? Theme.tertiary : Theme.mint)
+        return HStack(spacing: 4) {
+            Text(name).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(nameColor)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(col1).lineLimit(1).monospacedDigit().foregroundStyle(cacheColor).frame(width: 46, alignment: .trailing)
+            Text(col2).lineLimit(1).monospacedDigit().foregroundStyle(col2Color).frame(width: 54, alignment: .trailing)
+            Text(col3).lineLimit(1).monospacedDigit().foregroundStyle(col3Color).frame(width: 48, alignment: .trailing)
+        }
+        .font(Theme.rounded(10.5, selected ? .semibold : .medium))
+    }
+
+    private func daySummary(_ rows: [[String: Any]]) -> String {
+        guard !rows.isEmpty else { return "" }
+        let calls = rows.reduce(0) { $0 + ($1["calls"] as? Int ?? 0) }
+        let costs = rows.compactMap { $0["cost"] as? Double }
+        let cost = costs.isEmpty ? "—" : (costs.count < rows.count ? "~" : "") + String(format: "$%.2f", costs.reduce(0, +))
+        return L("\(calls) 次请求", "\(calls) calls") + " · " + cost
+    }
+
+    private func dayBreakdown(_ day: Int, rows: [[String: Any]]) -> some View {
+        let date = Calendar.current.date(byAdding: .day, value: day - 6, to: Date()) ?? Date()
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(date.formatted(.dateTime.month().day())).foregroundStyle(Theme.mint)
+                Text(daySummary(rows)).foregroundStyle(Theme.secondary)
+                Spacer()
+                Button(L("返回汇总", "Overview")) { selectedDay = nil }.buttonStyle(.plain).foregroundStyle(Theme.cyan)
+            }
+            dayRanks(rows, by: "model", title: L("模型", "Models"))
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+            dayRanks(rows, by: "app", title: L("工具", "Tools"))
+        }.font(Theme.rounded(11, .medium).monospacedDigit())
+    }
+
+    private func dayRanks(_ rows: [[String: Any]], by key: String, title: String) -> some View {
+        var totals: [String: Int64] = [:]
+        for row in rows {
+            let name = row[key] as? String ?? ""
+            totals[name, default: 0] += row["tokens"] as? Int64 ?? 0
+        }
+        let ranked = totals.keys.sorted { totals[$0, default: 0] > totals[$1, default: 0] }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(title).foregroundStyle(Theme.secondary)
+            ForEach(ranked, id: \.self) { name in
+                HStack {
+                    Text(name.isEmpty ? "—" : key == "app" ? DisplayLink.toolName(name) : name).lineLimit(1)
+                    Spacer()
+                    Text(Format.tokens(totals[name] ?? 0)).foregroundStyle(Theme.cyan)
+                }.foregroundStyle(Theme.text)
+            }
+        }
+    }
+
+    private func chart(_ days: [Int64], rows: [[String: Any]], barHeight: CGFloat) -> some View {
         let peak = max(1, days.max() ?? 0)
         let avg = days.reduce(0, +) / 7
         let calendar = Calendar.current
@@ -1075,9 +1732,12 @@ struct AgentIslandPage: View {
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .opacity(selectedDay == nil || selectedDay == i || rows.isEmpty ? 1 : 0.5)
+                .onTapGesture { if !rows.isEmpty { selectedDay = selectedDay == i ? nil : i } }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(date.formatted(date: .abbreviated, time: .omitted)) · \(Format.tokens(days[i])) Token")
-                .help("\(date.formatted(date: .abbreviated, time: .omitted)) · \(Format.tokens(days[i])) Token")
+                .help("\(date.formatted(date: .abbreviated, time: .omitted)) · \(Format.tokens(days[i])) Token " + daySummary(rows.filter { $0["day"] as? Int == i }))
             }
         }
         .overlay(alignment: .bottom) {
@@ -1095,6 +1755,43 @@ struct AgentIslandPage: View {
                 .padding(.bottom, avgOffset)
                 .allowsHitTesting(false)
             }
+        }
+    }
+
+    private func chart24h(_ hours: [Int64], barHeight: CGFloat) -> some View {
+        let peak = max(1, hours.max() ?? 0)
+        let currentHour = Calendar.current.component(.hour, from: Date())
+        let nowFill = LinearGradient(colors: [Theme.mint, Theme.cyan], startPoint: .top, endPoint: .bottom)
+        let pastFill = LinearGradient(colors: [Theme.cyan.opacity(0.55), Theme.cyan.opacity(0.25)], startPoint: .top, endPoint: .bottom)
+        return VStack(spacing: 4) {
+            HStack(spacing: 2) {
+                ForEach(0..<min(24, hours.count), id: \.self) { h in
+                    let fill: AnyShapeStyle = h == currentHour ? AnyShapeStyle(nowFill) : AnyShapeStyle(pastFill)
+                    ZStack(alignment: .bottom) {
+                        RoundedRectangle(cornerRadius: 2).fill(h <= currentHour ? Theme.track : Color.white.opacity(0.025))
+                        if hours[h] > 0 {
+                            RoundedRectangle(cornerRadius: 2).fill(fill)
+                                .frame(height: max(3, barHeight * Double(hours[h]) / Double(peak)))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: barHeight)
+                    .help(String(format: "%02d:00–%02d:59 · %@ Token", h, h, Format.tokens(hours[h])))
+                }
+            }
+            HStack {
+                Text("0:00")
+                Spacer()
+                Text("6:00")
+                Spacer()
+                Text("12:00")
+                Spacer()
+                Text("18:00")
+                Spacer()
+                Text("23:00")
+            }
+            .font(Theme.rounded(9, .medium).monospacedDigit())
+            .foregroundStyle(Theme.tertiary)
         }
     }
 

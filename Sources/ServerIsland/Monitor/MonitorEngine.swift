@@ -56,6 +56,14 @@ final class MonitorEngine: ObservableObject {
     var partitionCache: [UUID: (stats: [PartitionStat], at: Date)] = [:]
     /// 正在弹窗登录的主机。
     @Published var loggingIn: Set<UUID> = []
+    /// AgentIsland 刷新联动：触发本机 AI 用量重读并展示更新时间 / 刷新状态。
+    @Published var agentRefreshNonce = 0
+    @Published var localAgentUsageRefreshing = false
+    @Published var agentUsageLastUpdated: Date?
+    @Published var cachedTodayAgentTokens: Int64?
+    private var agentSummaryLoop: Task<Void, Never>?
+    private var cachedLocalAgentSnap: [String: Any]?
+    private var cachedModelPrices: [String: AIUsage.ModelPrice] = [:]
     /// 上次后台自动重新登录的时间（限频）。
     var lastAutoLogin: [UUID: Date] = [:]
     /// 运行中各机器的跳板机链（跳板机的连接设置变了，经它跳转的机器也要重连）。
@@ -89,6 +97,85 @@ final class MonitorEngine: ObservableObject {
             MainActor.assumeIsolated { self?.handleWake() }
         })
         sync()
+        startAgentSummaryLoop()
+    }
+
+    private func startAgentSummaryLoop() {
+        guard !demo, store.persist, !IslandPreview.active, agentSummaryLoop == nil else { return }
+        agentSummaryLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if !self.isAsleep {
+                    let (local, prices) = await Task.detached(priority: .utility) {
+                        (AIUsage.sharedSnapshot(dashboard: false), AIUsage.modelPrices())
+                    }.value
+                    if !Task.isCancelled {
+                        self.updateCachedTodayAgentTokens(local: local, prices: prices, updatedAt: Date())
+                    }
+                }
+                try? await Task.sleep(for: .seconds(180))
+            }
+        }
+    }
+
+    func updateCachedTodayAgentTokens(local: [String: Any]? = nil,
+                                      prices: [String: AIUsage.ModelPrice]? = nil,
+                                      updatedAt: Date? = nil,
+                                      useStoredLocal: Bool = false) {
+        let resolvedLocal = useStoredLocal ? cachedLocalAgentSnap : local
+        if !useStoredLocal { cachedLocalAgentSnap = local }
+        if let prices { cachedModelPrices = prices }
+        if let updatedAt, (agentUsageLastUpdated == nil || updatedAt > agentUsageLastUpdated!) {
+            agentUsageLastUpdated = updatedAt
+        }
+        let remSnaps = remoteAgentHosts.map { AIUsage.remoteSnapshot(from: $0.data.buckets, prices: cachedModelPrices) }
+        let merged = AIUsage.mergedSnapshot(local: resolvedLocal, remotes: remSnaps)
+        let today = merged?["today"] as? [String: Any]
+        cachedTodayAgentTokens = today?["tokens"] as? Int64 ?? 0
+        if !demo && !IslandPreview.active {
+            checkUsageAlerts(days: merged?["days"] as? [Int64] ?? [], cost: today?["cost"] as? Double ?? 0)
+        }
+    }
+
+    private var usageDay = Date.distantPast
+    private var usageNotices = Set<String>()
+    private var sessionSamples: [String: (Date, Int64)] = [:]
+
+    private func checkUsageAlerts(days: [Int64], cost: Double, now: Date = Date()) {
+        let settings = store.settings
+        if !Calendar.current.isDate(usageDay, inSameDayAs: now) {
+            usageNotices.removeAll()
+            usageDay = now
+        }
+        func notify(_ key: String, _ title: String, _ detail: String) {
+            guard usageNotices.insert(key).inserted else { return }
+            var event = IslandEvent(kind: .warning, title: title, subtitle: detail, hostName: "AgentIsland")
+            event.isAgent = true
+            emit(event)
+        }
+        if settings.agentUsageAlerts, days.count == 7, days.dropLast().filter({ $0 > 0 }).count >= 3,
+           Double(days[6]) >= days.reduce(0.0, { $0 + Double($1) }) * 2 / 7 {
+            notify("tokens", L("今日用量达到近 7 天日均的两倍", "Twice the 7-day average"), Format.tokens(days[6]) + " Token")
+        }
+        if settings.agentDailyBudget > 0 && cost >= Double(settings.agentDailyBudget) {
+            notify("cost", L("今日已知费用达到预算", "Daily cost budget reached"), String(format: "$%.2f", cost))
+        }
+        guard settings.agentSessionAlerts else { sessionSamples.removeAll(); return }
+        var next: [String: (Date, Int64)] = [:]
+        for session in allAgentSessions where session.state == .working {
+            let id = session.sessionKey
+            let detail = DisplayLink.toolName(session.tool) + " · " + DisplayLink.project(session.cwd)
+            if let (at, tokens) = sessionSamples[id], tokens > 0, now.timeIntervalSince(at) <= 300,
+               session.tokens - tokens >= 1_000_000 {
+                notify("burst" + id, L("会话 Token 快速增长", "Rapid session token growth"), detail)
+            }
+            if now.timeIntervalSince(session.changedAt) >= 1200 {
+                notify("quiet" + id, L("会话 20 分钟无可见更新", "No session updates for 20 min"), detail)
+            }
+            if let sample = sessionSamples[id], now.timeIntervalSince(sample.0) < 150 { next[id] = sample }
+            else { next[id] = (now, session.tokens) }
+        }
+        sessionSamples = next
     }
 
     private var syncWork: DispatchWorkItem?
@@ -123,8 +210,10 @@ final class MonitorEngine: ObservableObject {
     private func syncNow() {
         let hosts = store.settings.hosts.filter(\.enabled)
         let ids = Set(hosts.map(\.id))
-        for (id, task) in loops where !ids.contains(id) {
-            task.cancel()
+        for id in runningConfig.keys where !ids.contains(id) {
+            loops[id]?.cancel()
+            runningChain[id] = nil
+            appCache[id] = nil
             loops[id] = nil
             runningConfig[id] = nil
             snapshots[id] = nil
@@ -151,12 +240,12 @@ final class MonitorEngine: ObservableObject {
             let chainChanged = runningChain[host.id].map { connectionKey($0) != connectionKey(chain) } ?? false
             runningChain[host.id] = chain
             if a != b || chainChanged {
-                restart(host, pollNow: true)
+                restart(host, pollNow: !host.paused)
             } else if old.paused != host.paused {
                 // 暂停：停止循环；恢复：立刻刷新一次并继续。
                 restart(host, pollNow: !host.paused)
             } else if globalChanged {
-                restart(host, pollNow: turnedOn)
+                restart(host, pollNow: turnedOn && !host.paused)
             } else {
                 runningConfig[host.id] = host
             }
@@ -172,6 +261,15 @@ final class MonitorEngine: ObservableObject {
     /// 刷新全部（不包括已暂停的机器；暂停的机器只能在它自己的卡片上手动刷新）。
     func refreshAll() {
         for host in store.settings.hosts where host.enabled && !host.paused { restart(host, pollNow: true) }
+    }
+
+    /// AgentIsland 手动刷新：立刻重读本机 AI 用量与会话，并刷新开启了远端 AI Agent 的未暂停主机。
+    func refreshAgentIsland() {
+        agentRefreshNonce += 1
+        displayLink?.agents.pollNow()
+        for host in store.settings.hosts where host.enabled && !host.paused && host.readRemoteAgents {
+            restart(host, pollNow: true)
+        }
     }
 
     /// 手动刷新（暂停或"仅手动刷新"时也可以用）。
@@ -250,7 +348,7 @@ final class MonitorEngine: ObservableObject {
         let base = Double(store.interval(for: host))
         let n = failures[id] ?? 0
         guard n > 0 else { return base }
-        return min(base * pow(2, Double(n - 1)), 900)
+        return min(base * pow(2, Double(n - 1)), max(base, 900))
     }
 
     // MARK: - 轮询
@@ -313,6 +411,13 @@ final class MonitorEngine: ObservableObject {
         snap = build(host: host, parsed: parsed, previous: previous)
         let listed = Self.jobsListed(host: host, parsed: parsed)
         snap.jobs = Self.jobsAfterPoll(built: snap.jobs, previous: previous.jobs, listed: listed)
+        if listed {
+            let prior = Dictionary(previous.jobs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for index in snap.jobs.indices {
+                let jobID = snap.jobs[index].id
+                snap.jobs[index].trackRisk(previous: prior[jobID])
+            }
+        }
         snap.latency = latency
         snap.lastUpdate = Date()
         snap.health = .ok
@@ -321,8 +426,11 @@ final class MonitorEngine: ObservableObject {
                      + (snap.jobs.isEmpty ? "" : " · " + snap.jobs.prefix(8).map { "\($0.id)(\($0.name.prefix(24)),\(Int($0.elapsed ?? -1))s)" }.joined(separator: " ")))
         await detectEvents(host: host, old: previous, new: snap)
         checkRemoteAgents(host: host, old: previous, new: snap)
-        if host.readRemoteAgents, snap.remoteAgents?.sessions != previous.remoteAgents?.sessions {
-            displayLink?.sendAgents()
+        if host.readRemoteAgents {
+            updateCachedTodayAgentTokens(useStoredLocal: true)
+            if snap.remoteAgents?.sessions != previous.remoteAgents?.sessions {
+                displayLink?.sendAgents()
+            }
         }
         // 关注的任务结束后自动取消关注（在提醒发出之后；列表没读全时不动）
         if listed { pruneStarred(host.id, keep: Set(snap.jobs.map(\.id))) }
@@ -363,17 +471,19 @@ final class MonitorEngine: ObservableObject {
     /// 当前处于活跃状态且开启了远端 Agent 采集的服务器及其数据（按设置页顺序）。
     var remoteAgentHosts: [(id: UUID, name: String, data: RemoteAgentData)] {
         store.settings.hosts.compactMap { host in
-            guard host.enabled, let data = snapshots[host.id]?.remoteAgents,
+            guard host.enabled, host.readRemoteAgents, let data = snapshots[host.id]?.remoteAgents,
                   !data.buckets.isEmpty || !data.sessions.isEmpty else { return nil }
             return (host.id, host.displayName, data)
         }
     }
 
-    /// 远端服务器采集到的只读 AI Agent 会话（带主机名与主机 ID）。
+    /// 远端服务器采集到的只读 AI Agent 会话（带主机名与主机 ID）。读取时按当前墙钟衰减过期状态。
     var remoteAgentSessions: [AgentSession] {
-        remoteAgentHosts.flatMap { id, name, data in
-            data.sessions.map { s in
-                AgentSession(
+        let now = Date()
+        return remoteAgentHosts.flatMap { id, name, data in
+            data.sessions.compactMap { raw -> AgentSession? in
+                guard let s = Self.decayRemoteAgentSession(raw, now: now) else { return nil }
+                return AgentSession(
                     tool: s.tool, id: s.id, cwd: s.cwd, title: s.title,
                     state: AgentSession.State(rawValue: s.state) ?? .done,
                     message: "", changedAt: s.changedAt, hostName: name, hostID: id,
@@ -780,8 +890,22 @@ final class MonitorEngine: ObservableObject {
         // 第一次成功采样时不产生事件。
         guard old.lastUpdate != nil else { return }
         var batch: [IslandEvent] = []
-        defer { flush(batch, host: host) }
+        defer {
+            showCompleted(host.id, old: old.jobs, events: batch)
+            flush(batch, host: host)
+        }
         checkDisks(host: host, new: new, batch: &batch)
+        for job in new.jobs where job.overrunSamples == 3 {
+            guard let extra = job.overrun, let eta = job.eta,
+                  old.jobs.first(where: { $0.id == job.id })?.overrunSamples == 2 else { continue }
+            let detail = L("预计还需 ", "ETA ") + Format.shortDuration(eta)
+                + L(" · 时限剩余 ", " · time left ") + Format.shortDuration(eta - extra)
+                + L(" · 预计超出 ", " · over by ") + Format.shortDuration(extra)
+            var info = PushInfo(job: job)
+            info.appNote = detail
+            batch.append(.init(kind: .warning, title: job.name + L(" 可能超时", " may time out"),
+                               subtitle: detail, hostName: host.displayName, hostID: host.id, jobID: job.id, push: info))
+        }
         checkStalledJobs(host: host, new: new, batch: &batch)
         let newByID = Dictionary(new.jobs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
@@ -869,26 +993,32 @@ final class MonitorEngine: ObservableObject {
                     p.exitCode = f.exit.isEmpty ? nil : f.exit
                     if let e = f.elapsed { p.elapsed = e }
                 }
-                // 没有 sacct（集群未开启作业记录）但识别到了计算软件：用输出文件的最终状态判断成功与否。
-                if f == nil, let app = job.app {
-                    var final = app
+                // 已确认完成但末次采样未到终点时补读一次，目录已被其他任务复用时跳过。
+                var last = job.app
+                var verified = job.app?.finished == true
+                if let app = job.app, f == nil || (f?.state == .completed && !app.finished),
+                   !new.jobs.contains(where: { $0.app?.dir == app.dir || $0.workdir == app.dir }) {
                     let r = await SSHRunner.run(host: host, remoteCommand: host.commands.shell,
                                                 script: AppDetectors.finalStateScript(id: job.id, dir: app.dir), timeout: 15)
-                    if let fresh = AppDetectors.parse(r.stdout.components(separatedBy: "\n"))[job.id] { final = fresh }
+                    if let fresh = AppDetectors.parse(r.stdout.components(separatedBy: "\n"))[job.id],
+                       fresh.kind == app.kind, (fresh.current ?? 0) >= (app.current ?? 0) { last = fresh; verified = true }
+                }
+                if f == nil, let app = job.app, let final = last {
+                    let canJudge = verified && final.canJudge
                     let done = final.finished
                     let pos = final.current.map(AppProgress.compact) ?? "?"
                     let tot = final.total.map(AppProgress.compact) ?? "?"
                     let posText = final.total == nil ? "\(pos) \(final.unit)" : "\(pos)/\(tot) \(final.unit)"
-                    history.record(host.id, HistoryEntry(id: job.id, name: job.name, state: done ? "COMPLETED" : "FAILED",
+                    history.record(host.id, HistoryEntry(id: job.id, name: job.name, state: done ? "COMPLETED" : (canJudge ? "FAILED" : HistoryEntry.endedUnknown),
                                                          elapsed: job.elapsed, endedAt: Date(), exitCode: nil,
                                                          note: L("按 \(final.title) 输出判断：\(posText)", "from \(final.title) output: \(posText)"),
-                                                         dir: job.workdir ?? app.dir))
-                    if !done { attachFailureTail(host: host, jobID: job.id, dir: job.workdir ?? app.dir) }
-                    p.setApp(final)
+                                                         dir: job.workdir ?? app.dir, result: final.resultSummary, speed: job.app?.speedLabel, gpus: alloc?.gpus))
+                    if !done && canJudge { attachFailureTail(host: host, jobID: job.id, dir: job.workdir ?? app.dir) }
+                    p.app = final.resultSummary
                     if !done { p.appNote = Self.appStopNote(final) }
                     p.note = L("集群没有作业记录，按 \(final.title) 的输出判断", "no job accounting; judged from \(final.title) output")
-                    batch.append(.init(kind: done ? .finished : (final.canJudge ? .failed : .info),
-                                       title: "\(job.name) " + (done ? L("已完成", "finished") : (final.canJudge ? L("提前结束", "ended early") : L("已离开队列", "left the queue"))),
+                    batch.append(.init(kind: done ? .finished : (canJudge ? .failed : .info),
+                                       title: "\(job.name) " + (done ? L("已完成", "finished") : (canJudge ? L("提前结束", "ended early") : L("已离开队列", "left the queue"))),
                                        subtitle: "\(final.title) \(posText) · #\(job.id)",
                                        hostName: host.displayName, hostID: host.id, jobID: job.id, push: p))
                     continue
@@ -902,7 +1032,8 @@ final class MonitorEngine: ObservableObject {
                 }
                 history.record(host.id, HistoryEntry(id: job.id, name: job.name, state: outcome.state,
                                                      elapsed: f?.elapsed ?? job.elapsed, endedAt: Date(),
-                                                     exitCode: f?.exit, note: note, dir: job.workdir ?? job.app?.dir))
+                                                     exitCode: f?.exit, note: note, dir: job.workdir ?? job.app?.dir, result: last?.resultSummary, speed: job.app?.speedLabel, gpus: alloc?.gpus))
+                if let app = last { p.app = app.resultSummary }
                 let elapsed = f?.elapsed ?? job.elapsed
                 let time = elapsed.map { L("用时 ", "took ") + Format.duration($0) } ?? ""
                 if outcome.kind == .failed, let app = job.app { p.appNote = Self.appStopNote(app) }
@@ -926,22 +1057,29 @@ final class MonitorEngine: ObservableObject {
                                        hostName: host.displayName, hostID: host.id, jobID: job.id, push: p))
                 }
             case .process:
-                history.record(host.id, HistoryEntry(id: job.id, name: job.name, state: JobState.completed.rawValue,
-                                                     elapsed: job.elapsed, endedAt: Date(), exitCode: nil,
-                                                     note: job.watched ? L("监听的进程", "watched process") : nil,
-                                                     dir: job.workdir ?? job.app?.dir))
                 if job.watched { unwatch(hostID: host.id, pid: job.id) }
                 var finalApp = job.app
-                if let app = job.app {
+                var verified = job.app?.finished == true
+                if let app = job.app, !new.jobs.contains(where: { $0.app?.dir == app.dir || $0.workdir == app.dir }) {
                     // 最后一次采样可能还没到目标：再读一次输出文件的最终状态。
                     let r = await SSHRunner.run(host: host, remoteCommand: host.commands.shell,
                                                 script: AppDetectors.finalStateScript(id: job.id, dir: app.dir), timeout: 15)
-                    if let fresh = AppDetectors.parse(r.stdout.components(separatedBy: "\n"))[job.id] { finalApp = fresh }
+                    if let fresh = AppDetectors.parse(r.stdout.components(separatedBy: "\n"))[job.id],
+                       fresh.kind == app.kind, (fresh.current ?? 0) >= (app.current ?? 0) {
+                        finalApp = fresh
+                        verified = true
+                    }
                     DebugLog.log("[\(host.displayName)] \(app.title)结束时的最终状态：\(finalApp?.current.map { AppProgress.compact($0) } ?? "?")/\(finalApp?.total.map { AppProgress.compact($0) } ?? "?")")
                 }
                 var p = PushInfo(job: job)
-                if let app = finalApp { p.setApp(app) }
-                if let app = finalApp, app.canJudge, let c = app.current {
+                let known = verified && finalApp?.canJudge == true && finalApp?.current != nil
+                let resultState = known ? (finalApp?.finished == true ? "COMPLETED" : "FAILED") : HistoryEntry.endedUnknown
+                history.record(host.id, HistoryEntry(id: job.id, name: job.name, state: resultState,
+                                                     elapsed: job.elapsed, endedAt: Date(), exitCode: nil,
+                                                     note: job.watched ? L("监听的进程", "watched process") : nil,
+                                                     dir: job.workdir ?? job.app?.dir, result: finalApp?.resultSummary, speed: job.app?.speedLabel))
+                if let app = finalApp { p.app = app.resultSummary }
+                if known, let app = finalApp, let c = app.current {
                     // 计算软件：没到目标 / 没有正常结束标记就退出，基本是出错或被杀。
                     let done = app.finished
                     let folder = (app.dir as NSString).lastPathComponent
@@ -1149,13 +1287,16 @@ final class MonitorEngine: ObservableObject {
             DebugLog.log("提醒已静音：\(event.title)")
             return
         }
-        // 勿扰时段：系统通知照发（不出声，见 AppDelegate），不响铃、不弹窗。
+        // 勿扰时段：系统通知照发（不出声，见 AppDelegate），不响铃、不弹窗，也不转发给副屏。
         let quiet = store.settings.isQuiet()
+        if !quiet, displayLink?.send(event: event) == true {
+            DebugLog.log("提醒已由副屏处理：\(event.title) · \(event.subtitle)")
+            return
+        }
         DebugLog.log("提醒：\(event.title) · \(event.subtitle)（弹窗 \(store.settings.islandAlerts) 声音 \(store.settings.soundEnabled)"
                      + (quiet ? " · 勿扰时段" : "") + "）")
         onEvent?(event)
         if quiet { return }
-        displayLink?.send(event: event)
         if store.settings.soundEnabled, event.kind != .started {
             SoundPlayer.shared.play(event.kind == .failed ? .failure : (event.kind == .warning ? .warning : .success),
                                     volume: store.settings.soundVolume)
@@ -1166,7 +1307,13 @@ final class MonitorEngine: ObservableObject {
     }
 
     func emitAgentDesktopAlert(_ s: AgentSession) {
-        guard store.settings.agentDesktopAlerts else { return }
+        let cfg = store.settings
+        guard cfg.agentDesktopAlerts else { return }
+        switch s.state {
+        case .attention: guard cfg.agentAlertAttention else { return }
+        case .error: guard cfg.agentAlertError else { return }
+        default: guard cfg.agentAlertDone else { return }
+        }
         let name = DisplayLink.toolName(s.tool)
         let proj = DisplayLink.project(s.cwd)
         let title: String, detail: String, desktopKind: IslandEvent.Kind
@@ -1191,6 +1338,14 @@ final class MonitorEngine: ObservableObject {
         emit(event)
     }
 
+    func dispatchAgentAlert(_ session: AgentSession) {
+        if let id = session.hostID, store.host(id)?.muted == true { return }
+        if displayLink?.sendAgentHardwareAlert(session) != true {
+            emitAgentDesktopAlert(session)
+        }
+        phonePush.agent(session)
+    }
+
     /// 检测远端 Agent 会话的状态流转，触发与本地一致的桌面弹窗 / 副屏 / 企业微信提醒。
     private func checkRemoteAgents(host: HostConfig, old: HostSnapshot, new: HostSnapshot) {
         let prefix = host.id.uuidString + "|"
@@ -1211,9 +1366,7 @@ final class MonitorEngine: ObservableObject {
                 changedAt: rs.changedAt, hostName: host.displayName, hostID: host.id,
                 model: rs.model, tokens: rs.tokens
             )
-            emitAgentDesktopAlert(session)
-            displayLink?.sendAgentHardwareAlert(session)
-            phonePush.agent(session)
+            dispatchAgentAlert(session)
         }
         for k in prevRemoteAgentStates.keys where k.hasPrefix(prefix) && !activeKeys.contains(k) {
             prevRemoteAgentStates[k] = nil
@@ -1228,7 +1381,7 @@ final class MonitorEngine: ObservableObject {
             if !activeIDs.contains(jid) { stalledAlerted[k] = nil }
         }
         guard store.settings.alertStalled else { return }
-        let threshold = max(1800, Double(store.interval(for: host)) * 10)
+        let threshold = max(Double(max(10, store.settings.stalledMinutes)) * 60, Double(store.interval(for: host)) * 10)
         for job in new.jobs where job.state == .running {
             guard job.watched || isStarred(host.id, job.id),
                   let app = job.app, !app.finished, let updatedAt = app.updatedAt else { continue }
@@ -1342,10 +1495,76 @@ final class MonitorEngine: ObservableObject {
         store.settings.hosts.filter(\.enabled).map { ($0, snapshots[$0.id] ?? HostSnapshot()) }
     }
 
+    // 只给卡片保留一小段收尾动画，不写回采集快照或任务统计。
+    @Published private var completions: [UUID: [RemoteJob]] = [:]
+    private func showCompleted(_ id: UUID, old: [RemoteJob], events: [IslandEvent]) {
+        let done = Set(events.filter { $0.kind == .finished }.compactMap(\.jobID))
+        let jobs = old.filter { done.contains($0.id) && $0.array == nil && $0.progress != nil && ($0.source != .process || $0.app?.canJudge == true) }
+        guard !jobs.isEmpty else { return }
+        completions[id] = jobs
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(950))
+            if self?.completions[id] == jobs { self?.completions[id] = nil }
+        }
+    }
+
+    var cardHosts: [(HostConfig, HostSnapshot)] {
+        guard !completions.isEmpty else { return orderedHosts }
+        return orderedHosts.map { host, snap in
+            var card = snap
+            for var j in completions[host.id] ?? [] where !card.jobs.contains(where: { $0.id == j.id }) {
+                j.state = .completed
+                j.eta = nil
+                j.message = L("已完成", "Completed")
+                card.jobs.insert(j, at: 0)
+            }
+            return (host, card)
+        }
+    }
+
+    struct FocusItem: Identifiable {
+        let host: HostConfig
+        let job: RemoteJob?
+        let text: String
+        let finish: Date?
+        var id: String { host.id.uuidString + "|" + (job?.id ?? text) }
+    }
+
+    func focusItems(timeline: Bool = false) -> [FocusItem] {
+        var items: [FocusItem] = []
+        for (host, snap) in orderedHosts where !host.paused && !snap.health.isProblem {
+            guard let sample = snap.lastUpdate else { continue }
+            if !timeline {
+                for disk in snap.disks where disk.fraction >= store.settings.diskWarnThreshold {
+                    items.append(.init(host: host, job: nil, text: disk.mount + L(" 已用 ", " used ") + Format.percent(disk.fraction), finish: nil))
+                }
+            }
+            for j in snap.jobs where j.state == .running {
+                let quiet = j.app?.updatedAt.map { sample.timeIntervalSince($0) } ?? 0
+                let stalled = j.app?.finished == false && quiet >= Double(max(store.settings.stalledMinutes * 60, store.interval(for: host) * 10))
+                if timeline {
+                    guard !stalled, let eta = j.eta, eta.isFinite, eta > 0, j.app?.hasTarget == true,
+                          sample.addingTimeInterval(eta) > Date() else { continue }
+                    items.append(.init(host: host, job: j, text: "", finish: sample.addingTimeInterval(eta)))
+                } else if stalled {
+                    items.append(.init(host: host, job: j, text: Format.shortDuration(quiet) + L(" 无新输出", " without output"), finish: nil))
+                } else if j.overrunSamples >= 3, let extra = j.overrun {
+                    items.append(.init(host: host, job: j, text: L("预计超出 ", "Over by ") + Format.shortDuration(extra), finish: nil))
+                }
+            }
+        }
+        return timeline ? items.sorted { ($0.finish ?? .distantFuture) < ($1.finish ?? .distantFuture) } : items
+    }
+
     var totalRunning: Int { snapshots.values.reduce(0) { $0 + $1.runningCount } }
     var totalPending: Int { snapshots.values.reduce(0) { $0 + $1.pendingCount } }
     var hasProblem: Bool { snapshots.values.contains { $0.health.isProblem } }
     var isRefreshing: Bool { snapshots.values.contains { $0.isRefreshing } }
+    var isRefreshingAgents: Bool {
+        localAgentUsageRefreshing || store.settings.hosts.contains {
+            $0.enabled && $0.readRemoteAgents && snapshots[$0.id]?.isRefreshing == true
+        }
+    }
 
     /// 收起状态右侧显示的"主任务"：有真实进度的优先，否则取最接近完成的运行中作业。
     var leadJob: RemoteJob? {

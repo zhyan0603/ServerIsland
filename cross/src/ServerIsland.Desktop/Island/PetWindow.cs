@@ -22,6 +22,7 @@ public sealed class PetWindow : Window
     readonly IslandWindow _island;
     readonly Grid _root = new();
     PetMood _mood = (PetMood)(-1);
+    PetRole _role = PetRole.Server;
     string _badgeKey = "";
     PixelPoint _pressPosition;
     bool _pressed;
@@ -121,27 +122,45 @@ public sealed class PetWindow : Window
     /// 根据整体状态更新心情和徽章（只有变化时才重建）。
     public void Refresh()
     {
-        var mood = _engine.PetMood;
-        int running = _engine.TotalRunning, pending = _engine.TotalPending;
-        bool problem = _engine.HasProblem, error = _engine.HasError;
-        var key = $"{running}|{pending}|{problem}|{error}";
-        if (mood == _mood && key == _badgeKey) return;
+        bool isAgent = IslandLayout.PrefersAgentMode(_engine, _store.Settings);
+        var role = isAgent ? PetRole.Agent : PetRole.Server;
+        var mood = isAgent ? _engine.AgentPetMood : _engine.PetMood;
+        string key;
+        Control? badge = null;
+        if (isAgent)
+        {
+            var sessions = _engine.AllAgentSessions;
+            int waiting = sessions.Count(s => s.State == AgentState.Attention);
+            int working = sessions.Count(s => s.State == AgentState.Working);
+            int errors = sessions.Count(s => s.State == AgentState.Error);
+            key = $"A|{waiting}|{working}|{errors}";
+            if (mood == _mood && role == _role && key == _badgeKey) return;
+            if (waiting > 0) badge = Badge(T($"{waiting}", 10, FontWeight.Bold, Colors.Black), Hue.Amber);
+            else if (working > 0) badge = Badge(T($"{working}", 10, FontWeight.Bold, Colors.Black), Hue.Mint);
+            else if (errors > 0) badge = Badge(new Icon("exclamation", 9, Brushes.Black, 3.6), Hue.Coral);
+        }
+        else
+        {
+            int running = _engine.TotalRunning, pending = _engine.TotalPending;
+            bool problem = _engine.HasProblem, error = _engine.HasError;
+            key = $"S|{running}|{pending}|{problem}|{error}";
+            if (mood == _mood && role == _role && key == _badgeKey) return;
+            if (problem && running == 0)
+                badge = Badge(new Icon("exclamation", 9, Brushes.Black, 3.6), error ? Hue.Coral : Hue.Amber);
+            else if (running > 0)
+                badge = Badge(T($"{running}", 10, FontWeight.Bold, Colors.Black), Hue.Mint);
+            else if (pending > 0)
+                badge = Badge(T($"{pending}", 10, FontWeight.Bold, Colors.Black), Hue.Amber);
+        }
         _mood = mood;
+        _role = role;
         _badgeKey = key;
 
         _root.Children.Clear();
-        _root.Children.Add(new PetView(mood, SpriteSize)
+        _root.Children.Add(new PetView(mood, SpriteSize, role: role)
         {
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
         });
-
-        Control? badge = null;
-        if (problem && running == 0)
-            badge = Badge(new Icon("exclamation", 9, Brushes.Black, 3.6), error ? Hue.Coral : Hue.Amber);
-        else if (running > 0)
-            badge = Badge(T($"{running}", 10, FontWeight.Bold, Colors.Black), Hue.Mint);
-        else if (pending > 0)
-            badge = Badge(T($"{pending}", 10, FontWeight.Bold, Colors.Black), Hue.Amber);
         if (badge != null) _root.Children.Add(badge);
     }
 

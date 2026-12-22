@@ -147,6 +147,11 @@ final class AgentMonitor: ObservableObject {
         observer = nil
     }
 
+    func pollNow() {
+        guard active else { return }
+        poll()
+    }
+
     private func poll() {
         guard active, !reading else { return }
         reading = true
@@ -200,8 +205,15 @@ final class AgentReader {
         var unanswered: Set<Int>
         let asynchronous: Bool
         let message: String
+        let questions: [String]
     }
     private var codexQuestions: [String: [String: Question]] = [:]
+
+    private static func isXMLTagBlock(_ text: String) -> Bool {
+        let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard s.hasPrefix("<"), let second = s.dropFirst().first else { return false }
+        return second.isLetter || second == "/" || second == "!"
+    }
 
     /// 会话多久没动静就不再显示（已完成的）/ 不再认为在跑（工作中的，可能被强制退出了）。
     static let doneTTL: TimeInterval = 2 * 3600
@@ -306,6 +318,7 @@ final class AgentReader {
                 s.message = ""
             } else if kind == "idle_prompt" {
                 s.state = .done
+                s.message = ""
             }
         case ("claude", "Stop"), ("opencode", "session.idle"), ("antigravity", "Stop"), ("antigravity", "Stopped"),
              ("dsh", "Stop"), ("kimi", "Stop"), ("workbuddy", "Stop"), ("kimi", "Stopped"), ("workbuddy", "Stopped"):
@@ -413,7 +426,13 @@ final class AgentReader {
                 }
             case ("event_msg", "user_message"):
                 if let m = payload["message"] as? String {
-                    s.title = String(m.split(whereSeparator: \.isNewline).first.map(String.init)?.prefix(60) ?? "")
+                    let trimmed = m.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty, !Self.isXMLTagBlock(trimmed) {
+                        codexQuestions[key] = nil
+                        s.state = codexTurns[key] == nil ? .done : .working
+                        s.message = ""
+                        s.title = String(trimmed.split(whereSeparator: \.isNewline).first.map(String.init)?.prefix(60) ?? "")
+                    }
                 }
             case ("event_msg", "task_started"):
                 guard let turn = payload["turn_id"] as? String else { continue }
@@ -422,7 +441,12 @@ final class AgentReader {
             case ("event_msg", "task_complete"):
                 guard let turn = payload["turn_id"] as? String, turn == codexTurns[key] else { continue }
                 codexTurns[key] = nil
+                if var qs = codexQuestions[key] {
+                    qs = qs.filter { $0.value.asynchronous }
+                    codexQuestions[key] = qs.isEmpty ? nil : qs
+                }
                 s.state = codexQuestions[key, default: [:]].isEmpty ? .done : .attention
+                if s.state != .attention { s.message = "" }
             case ("event_msg", "turn_aborted"):
                 guard let turn = payload["turn_id"] as? String, turn == codexTurns[key] else { continue }
                 codexTurns[key] = nil
@@ -441,32 +465,61 @@ final class AgentReader {
                       let args = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
                       let questions = args["questions"] as? [[String: Any]], !questions.isEmpty else { continue }
                 let message = String(((questions.first?["title"] ?? questions.first?["question"]) as? String ?? L("有问题等你回答", "Waiting for your answer")).prefix(120))
+                let qTexts = questions.map { (($0["title"] ?? $0["question"]) as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
                 newQuestion = codexQuestions[key]?[call] == nil
-                codexQuestions[key, default: [:]][call] = Question(unanswered: Set(questions.indices), asynchronous: name.hasSuffix("_async"), message: message)
+                codexQuestions[key, default: [:]][call] = Question(unanswered: Set(questions.indices), asynchronous: name.hasSuffix("_async"), message: message, questions: qTexts)
                 s.state = .attention
                 s.message = message
             case ("response_item", "function_call_output"):
                 guard let call = payload["call_id"] as? String, let question = codexQuestions[key]?[call], !question.asynchronous else { continue }
                 codexQuestions[key]?[call] = nil
                 s.state = codexQuestions[key, default: [:]].isEmpty ? (codexTurns[key] == nil ? .done : .working) : .attention
-                s.message = ""
+                s.message = codexQuestions[key]?.values.first?.message ?? ""
             case ("response_item", "message") where payload["role"] as? String == "user":
-                let body = (payload["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+                let parts = (payload["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
+                let body = parts.joined(separator: "\n")
                 if let begin = body.range(of: "<send_user_message_question_reply>"),
                    let end = body.range(of: "</send_user_message_question_reply>"), begin.upperBound <= end.lowerBound {
                     let json = String(body[begin.upperBound..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
                     if let data = json.data(using: .utf8), let replies = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+                        var matchedAny = false
                         for reply in replies {
-                            guard let raw = reply["questionItemId"] as? String, let data = raw.data(using: .utf8),
-                                  let id = (try? JSONSerialization.jsonObject(with: data)) as? [Any], id.count >= 3,
-                                  let call = id[1] as? String, let index = id[2] as? Int, var question = codexQuestions[key]?[call] else { continue }
-                            question.unanswered.remove(index)
-                            codexQuestions[key]?[call] = question.unanswered.isEmpty ? nil : question
+                            if let raw = reply["questionItemId"] as? String, let data = raw.data(using: .utf8),
+                               let id = (try? JSONSerialization.jsonObject(with: data)) as? [Any], id.count >= 3,
+                               let call = id[1] as? String, let index = id[2] as? Int {
+                                matchedAny = true
+                                if var question = codexQuestions[key]?[call] {
+                                    question.unanswered.remove(index)
+                                    codexQuestions[key]?[call] = question.unanswered.isEmpty ? nil : question
+                                }
+                            } else if let call = reply["call_id"] as? String {
+                                matchedAny = true
+                                if var question = codexQuestions[key]?[call] {
+                                    if let idx = reply["index"] as? Int { question.unanswered.remove(idx) }
+                                    else { question.unanswered.removeAll() }
+                                    codexQuestions[key]?[call] = question.unanswered.isEmpty ? nil : question
+                                }
+                            }
+                        }
+                        if !matchedAny, !replies.isEmpty, var map = codexQuestions[key] {
+                            let qSet = Set(replies.compactMap { ($0["question"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+                            if !qSet.isEmpty {
+                                for (call, var question) in map {
+                                    for i in question.unanswered where i < question.questions.count && qSet.contains(question.questions[i]) {
+                                        question.unanswered.remove(i)
+                                    }
+                                    map[call] = question.unanswered.isEmpty ? nil : question
+                                }
+                                codexQuestions[key] = map.isEmpty ? nil : map
+                            }
                         }
                     }
-                } else if !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    codexQuestions[key] = nil
-                    s.title = String(body.split(whereSeparator: \.isNewline).first.map(String.init)?.prefix(60) ?? "")
+                } else {
+                    let userParts = parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && !Self.isXMLTagBlock($0) }
+                    if !userParts.isEmpty {
+                        codexQuestions[key] = nil
+                        s.title = String(userParts.joined(separator: "\n").split(whereSeparator: \.isNewline).first.map(String.init)?.prefix(60) ?? "")
+                    }
                 }
                 s.state = codexQuestions[key, default: [:]].isEmpty ? (codexTurns[key] == nil ? .done : .working) : .attention
                 s.message = codexQuestions[key]?.values.first?.message ?? ""

@@ -113,54 +113,151 @@ public static class DemoData
         };
     }
 
-    public static JsonObject AgentUsage { get; } = (JsonObject)JsonNode.Parse("""
+    public static JsonObject AgentUsage => BuildDemoAgentUsage();
+
+    static JsonObject BuildDemoAgentUsage()
+    {
+        static JsonObject Mod(string name, long tokens, int calls, double cost, int cache, int ttft, int tps,
+                              long[] mix, long[] days, long[] hours, int err = 0)
         {
-          "hasCost": true,
-          "today": { "tokens": 8400000, "calls": 136, "cost": 4.72, "cache": 788 },
-          "week": { "tokens": 37600000 },
-          "days": [2300000, 5100000, 4400000, 7900000, 6000000, 3500000, 8400000],
-          "dashboard": {
-            "mix": [1500000, 400000, 6300000, 200000],
-            "tps": 94,
-            "models": [
-              { "model": "gpt-5.4", "tokens": 5300000, "calls": 77, "cost": 2.85 },
-              { "model": "claude-sonnet-4-6", "tokens": 2600000, "calls": 43, "cost": 1.62 },
-              { "model": "gemini-3-flash", "tokens": 420000, "calls": 13, "cost": 0.18 },
-              { "model": "o4-mini", "tokens": 80000, "calls": 3, "cost": 0.07 }
-            ]
-          },
-          "tools": [
+            var o = new JsonObject
             {
-              "app": "codex",
-              "today": { "calls": 77, "tokens": 5300000, "cost": 2.85, "cache": 812, "tps": 102, "mix": [850000, 250000, 4100000, 100000] },
-              "week": { "tokens": 22400000 },
-              "days": [1200000, 3100000, 2600000, 4500000, 3600000, 2100000, 5300000],
-              "models": [
-                { "model": "gpt-5.4", "tokens": 5220000, "calls": 74 },
-                { "model": "o4-mini", "tokens": 80000, "calls": 3 }
-              ]
-            },
-            {
-              "app": "claude",
-              "today": { "calls": 43, "tokens": 2600000, "cost": 1.62, "cache": 764, "tps": 84, "mix": [520000, 120000, 1860000, 100000] },
-              "week": { "tokens": 12100000 },
-              "days": [900000, 1600000, 1400000, 2800000, 1800000, 1000000, 2600000],
-              "models": [
-                { "model": "claude-sonnet-4-6", "tokens": 2600000, "calls": 43 }
-              ]
-            },
-            {
-              "app": "opencode",
-              "today": { "calls": 16, "tokens": 500000, "cost": 0.25, "cache": 680, "tps": 91, "mix": [130000, 30000, 340000, 0] },
-              "week": { "tokens": 3100000 },
-              "days": [200000, 400000, 400000, 600000, 600000, 400000, 500000],
-              "models": [
-                { "model": "gemini-3-flash", "tokens": 500000, "calls": 16 }
-              ]
-            }
-          ]
+                ["model"] = name, ["tokens"] = tokens, ["calls"] = calls, ["cost"] = cost,
+                ["cache"] = cache, ["ttft"] = ttft, ["tps"] = tps,
+                ["mix"] = new JsonArray(mix.Select(x => (JsonNode)x).ToArray()),
+                ["days"] = new JsonArray(days.Select(x => (JsonNode)x).ToArray()),
+                ["hours"] = new JsonArray(hours.Select(x => (JsonNode)x).ToArray()),
+            };
+            if (err > 0) o["err"] = err;
+            return o;
         }
-        """)!;
+        long[] hGPT = [0, 0, 0, 0, 0, 0, 0, 0, 120_000, 420_000, 780_000, 620_000, 260_000, 540_000, 880_000, 790_000, 510_000, 280_000, 100_000, 0, 0, 0, 0, 0];
+        long[] hClaude = [0, 0, 0, 0, 0, 0, 0, 0, 60_000, 180_000, 320_000, 260_000, 180_000, 220_000, 400_000, 360_000, 310_000, 230_000, 80_000, 0, 0, 0, 0, 0];
+        long[] hFlash = [0, 0, 0, 0, 0, 0, 0, 0, 0, 20_000, 50_000, 60_000, 40_000, 60_000, 100_000, 90_000, 70_000, 10_000, 0, 0, 0, 0, 0, 0];
+        long[] hMini = [0, 0, 0, 0, 0, 0, 0, 0, 0, 10_000, 20_000, 10_000, 0, 10_000, 20_000, 10_000, 0, 0, 0, 0, 0, 0, 0, 0];
+        long[] dGPT = [1_200_000, 3_050_000, 2_550_000, 4_400_000, 3_500_000, 2_000_000, 5_200_000];
+        long[] dClaude = [900_000, 1_600_000, 1_400_000, 2_800_000, 1_800_000, 1_000_000, 2_600_000];
+        long[] dFlash = [200_000, 400_000, 400_000, 600_000, 600_000, 400_000, 500_000];
+        long[] dMini = [0, 50_000, 50_000, 100_000, 100_000, 100_000, 100_000];
+        long resetAt = DateTimeOffset.UtcNow.AddSeconds(5400).ToUnixTimeSeconds();
+        return new JsonObject
+        {
+            ["hasCost"] = true,
+            ["today"] = new JsonObject { ["tokens"] = 8_400_000L, ["calls"] = 136, ["err"] = 2, ["cost"] = 4.72, ["cache"] = 788, ["ttft"] = 420 },
+            ["week"] = new JsonObject
+            {
+                ["tokens"] = 37_600_000L, ["calls"] = 592, ["err"] = 5, ["cost"] = 21.15, ["cache"] = 764, ["ttft"] = 450, ["tps"] = 89,
+                ["mix"] = new JsonArray(7_100_000L, 1_850_000L, 27_700_000L, 950_000L),
+                ["models"] = new JsonArray(
+                    Mod("gpt-5.4", 21_900_000, 309, 11.75, 804, 405, 98, [3_660_000, 1_060_000, 16_700_000, 480_000], dGPT, hGPT, err: 2),
+                    Mod("claude-sonnet-4-6", 12_100_000, 195, 7.65, 745, 510, 80, [2_500_000, 560_000, 8_640_000, 400_000], dClaude, hClaude, err: 2),
+                    Mod("gemini-3-flash", 3_100_000, 73, 1.40, 665, 370, 88, [800_000, 190_000, 2_060_000, 50_000], dFlash, hFlash, err: 1),
+                    Mod("o4-mini", 500_000, 15, 0.35, 638, 290, 132, [140_000, 40_000, 300_000, 20_000], dMini, hMini)),
+            },
+            ["month"] = new JsonObject
+            {
+                ["tokens"] = 142_000_000L, ["calls"] = 2180, ["err"] = 18, ["cost"] = 79.40, ["cache"] = 752, ["ttft"] = 465, ["tps"] = 86,
+                ["mix"] = new JsonArray(27_000_000L, 7_200_000L, 104_200_000L, 3_600_000L),
+                ["models"] = new JsonArray(
+                    Mod("gpt-5.4", 79_500_000, 1140, 42.90, 792, 425, 94, [13_600_000, 3_950_000, 60_250_000, 1_700_000], dGPT, hGPT, err: 7),
+                    Mod("claude-sonnet-4-6", 46_500_000, 730, 29.50, 732, 520, 78, [9_600_000, 2_200_000, 33_100_000, 1_600_000], dClaude, hClaude, err: 7),
+                    Mod("gemini-3-flash", 13_500_000, 260, 5.70, 650, 385, 85, [3_200_000, 900_000, 9_200_000, 200_000], dFlash, hFlash, err: 3),
+                    Mod("o4-mini", 2_500_000, 50, 1.30, 615, 300, 128, [600_000, 150_000, 1_650_000, 100_000], dMini, hMini, err: 1)),
+            },
+            ["hours"] = new JsonArray(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 180_000L, 620_000L, 1_150_000L, 940_000L, 480_000L, 820_000L, 1_380_000L, 1_240_000L, 890_000L, 520_000L, 180_000L, 0L, 0L, 0L, 0L, 0L),
+            ["days"] = new JsonArray(2_300_000L, 5_100_000L, 4_400_000L, 7_900_000L, 6_000_000L, 3_500_000L, 8_400_000L),
+            ["dashboard"] = new JsonObject
+            {
+                ["mix"] = new JsonArray(1_500_000L, 400_000L, 6_300_000L, 200_000L),
+                ["tps"] = 94,
+                ["models"] = new JsonArray(
+                    Mod("gpt-5.4", 5_220_000, 74, 2.78, 817, 392, 102, [825_000, 240_000, 4_060_000, 95_000], dGPT, hGPT, err: 1),
+                    Mod("claude-sonnet-4-6", 2_600_000, 43, 1.62, 764, 480, 84, [520_000, 120_000, 1_860_000, 100_000], dClaude, hClaude, err: 1),
+                    Mod("gemini-3-flash", 500_000, 16, 0.25, 680, 350, 91, [130_000, 30_000, 340_000, 0], dFlash, hFlash),
+                    Mod("o4-mini", 80_000, 3, 0.07, 571, 270, 138, [25_000, 10_000, 40_000, 5_000], dMini, hMini)),
+            },
+            ["tools"] = new JsonArray(
+                new JsonObject
+                {
+                    ["app"] = "codex",
+                    ["today"] = new JsonObject
+                    {
+                        ["calls"] = 77, ["err"] = 1, ["tokens"] = 5_300_000L, ["cost"] = 2.85, ["cache"] = 812, ["ttft"] = 390, ["tps"] = 102,
+                        ["mix"] = new JsonArray(850_000L, 250_000L, 4_100_000L, 100_000L),
+                    },
+                    ["week"] = new JsonObject
+                    {
+                        ["calls"] = 324, ["err"] = 2, ["tokens"] = 22_400_000L, ["cost"] = 12.10, ["cache"] = 798, ["ttft"] = 410, ["tps"] = 98,
+                        ["mix"] = new JsonArray(3_800_000L, 1_100_000L, 17_000_000L, 500_000L),
+                        ["models"] = new JsonArray(
+                            Mod("gpt-5.4", 21_900_000, 309, 11.75, 804, 405, 98, [3_660_000, 1_060_000, 16_700_000, 480_000], dGPT, hGPT, err: 2),
+                            Mod("o4-mini", 500_000, 15, 0.35, 638, 290, 132, [140_000, 40_000, 300_000, 20_000], dMini, hMini)),
+                    },
+                    ["month"] = new JsonObject
+                    {
+                        ["calls"] = 1190, ["err"] = 8, ["tokens"] = 82_000_000L, ["cost"] = 44.20, ["cache"] = 785, ["ttft"] = 430, ["tps"] = 94,
+                        ["mix"] = new JsonArray(14_200_000L, 4_100_000L, 61_900_000L, 1_800_000L),
+                        ["models"] = new JsonArray(
+                            Mod("gpt-5.4", 79_500_000, 1140, 42.90, 792, 425, 94, [13_600_000, 3_950_000, 60_250_000, 1_700_000], dGPT, hGPT, err: 7),
+                            Mod("o4-mini", 2_500_000, 50, 1.30, 615, 300, 128, [600_000, 150_000, 1_650_000, 100_000], dMini, hMini, err: 1)),
+                    },
+                    ["hours"] = new JsonArray(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 120_000L, 420_000L, 780_000L, 620_000L, 260_000L, 540_000L, 880_000L, 790_000L, 510_000L, 280_000L, 100_000L, 0L, 0L, 0L, 0L, 0L),
+                    ["days"] = new JsonArray(1_200_000L, 3_100_000L, 2_600_000L, 4_500_000L, 3_600_000L, 2_100_000L, 5_300_000L),
+                    ["models"] = new JsonArray(
+                        Mod("gpt-5.4", 5_220_000, 74, 2.78, 817, 392, 102, [825_000, 240_000, 4_060_000, 95_000], dGPT, hGPT, err: 1),
+                        Mod("o4-mini", 80_000, 3, 0.07, 571, 270, 138, [25_000, 10_000, 40_000, 5_000], dMini, hMini)),
+                },
+                new JsonObject
+                {
+                    ["app"] = "claude",
+                    ["today"] = new JsonObject
+                    {
+                        ["calls"] = 43, ["err"] = 1, ["tokens"] = 2_600_000L, ["cost"] = 1.62, ["cache"] = 764, ["ttft"] = 480, ["tps"] = 84,
+                        ["mix"] = new JsonArray(520_000L, 120_000L, 1_860_000L, 100_000L),
+                    },
+                    ["week"] = new JsonObject
+                    {
+                        ["calls"] = 195, ["err"] = 2, ["tokens"] = 12_100_000L, ["cost"] = 7.65, ["cache"] = 745, ["ttft"] = 510, ["tps"] = 80,
+                        ["mix"] = new JsonArray(2_500_000L, 560_000L, 8_640_000L, 400_000L),
+                        ["models"] = new JsonArray(Mod("claude-sonnet-4-6", 12_100_000, 195, 7.65, 745, 510, 80, [2_500_000, 560_000, 8_640_000, 400_000], dClaude, hClaude, err: 2)),
+                    },
+                    ["month"] = new JsonObject
+                    {
+                        ["calls"] = 730, ["err"] = 7, ["tokens"] = 46_500_000L, ["cost"] = 29.50, ["cache"] = 732, ["ttft"] = 520, ["tps"] = 78,
+                        ["mix"] = new JsonArray(9_600_000L, 2_200_000L, 33_100_000L, 1_600_000L),
+                        ["models"] = new JsonArray(Mod("claude-sonnet-4-6", 46_500_000, 730, 29.50, 732, 520, 78, [9_600_000, 2_200_000, 33_100_000, 1_600_000], dClaude, hClaude, err: 7)),
+                    },
+                    ["hours"] = new JsonArray(hClaude.Select(x => (JsonNode)x).ToArray()),
+                    ["days"] = new JsonArray(dClaude.Select(x => (JsonNode)x).ToArray()),
+                    ["models"] = new JsonArray(Mod("claude-sonnet-4-6", 2_600_000, 43, 1.62, 764, 480, 84, [520_000, 120_000, 1_860_000, 100_000], dClaude, hClaude, err: 1)),
+                    ["window"] = new JsonObject { ["tokens"] = 1_420_000L, ["reset"] = resetAt },
+                },
+                new JsonObject
+                {
+                    ["app"] = "opencode",
+                    ["today"] = new JsonObject
+                    {
+                        ["calls"] = 16, ["err"] = 0, ["tokens"] = 500_000L, ["cost"] = 0.25, ["cache"] = 680, ["ttft"] = 350, ["tps"] = 91,
+                        ["mix"] = new JsonArray(130_000L, 30_000L, 340_000L, 0L),
+                    },
+                    ["week"] = new JsonObject
+                    {
+                        ["calls"] = 73, ["err"] = 1, ["tokens"] = 3_100_000L, ["cost"] = 1.40, ["cache"] = 665, ["ttft"] = 370, ["tps"] = 88,
+                        ["mix"] = new JsonArray(800_000L, 190_000L, 2_060_000L, 50_000L),
+                        ["models"] = new JsonArray(Mod("gemini-3-flash", 3_100_000, 73, 1.40, 665, 370, 88, [800_000, 190_000, 2_060_000, 50_000], dFlash, hFlash, err: 1)),
+                    },
+                    ["month"] = new JsonObject
+                    {
+                        ["calls"] = 260, ["err"] = 3, ["tokens"] = 13_500_000L, ["cost"] = 5.70, ["cache"] = 650, ["ttft"] = 385, ["tps"] = 85,
+                        ["mix"] = new JsonArray(3_200_000L, 900_000L, 9_200_000L, 200_000L),
+                        ["models"] = new JsonArray(Mod("gemini-3-flash", 13_500_000, 260, 5.70, 650, 385, 85, [3_200_000, 900_000, 9_200_000, 200_000], dFlash, hFlash, err: 3)),
+                    },
+                    ["hours"] = new JsonArray(hFlash.Select(x => (JsonNode)x).ToArray()),
+                    ["days"] = new JsonArray(dFlash.Select(x => (JsonNode)x).ToArray()),
+                    ["models"] = new JsonArray(Mod("gemini-3-flash", 500_000, 16, 0.25, 680, 350, 91, [130_000, 30_000, 340_000, 0], dFlash, hFlash)),
+                }),
+        };
+    }
 
     public const string Home = "/home/demo/projects";
 

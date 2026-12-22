@@ -1,10 +1,10 @@
 // 逐帧渲染使用教程：无头 Chrome 调用 renderFrame(t) → 截图 → 管道送进 FFmpeg。
 // 先运行 audio.py（生成配音、timing.js 和 out/tutorial/audio.wav）。
 //
-//   node promo/tutorial/render.mjs                    # 完整视频 → promo/out/tutorial/ServerIsland-教程-v0.3.0.mp4
+//   node promo/tutorial/render.mjs                    # 完整视频 → promo/out/tutorial/ServerIsland-教程-v0.6.0.mp4
 //   node promo/tutorial/render.mjs --stills 3,12.5    # 只导出这些时刻（秒）的静帧 → promo/out/tutorial/still-*.png
 //   node promo/tutorial/render.mjs --from 20 --to 30  # 只渲染一段（调试用）
-//   node promo/tutorial/render.mjs --en               # 英文版（先跑 audio.py --en）→ ServerIsland-Tutorial-v0.3.0-en.mp4
+//   node promo/tutorial/render.mjs --en               # 英文版（先跑 audio.py --en）→ ServerIsland-Tutorial-v0.6.0-en.mp4
 //   node promo/tutorial/render.mjs --fps 30           # 默认 30fps（教程以界面为主，30fps 足够，渲染快一倍）
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -54,7 +54,7 @@ if (stills) {
 
 const from = Number(opt("--from", 0)), to = Number(opt("--to", DURATION));
 const partial = from > 0 || to < DURATION;
-const video = join(OUT, partial ? `part-${from}-${to}${EN ? "-en" : ""}.mp4` : EN ? "ServerIsland-Tutorial-v0.3.0-en.mp4" : "ServerIsland-教程-v0.3.0.mp4");
+const video = join(OUT, partial ? `part-${from}-${to}${EN ? "-en" : ""}.mp4` : EN ? "ServerIsland-Tutorial-v0.6.0-en.mp4" : "ServerIsland-教程-v0.6.0.mp4");
 const total = Math.round((to - from) * FPS);
 
 // 声音已经在 audio.py 里混好；这里只做响度标准化（讲解类视频用 -16 LUFS）

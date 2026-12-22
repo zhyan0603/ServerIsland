@@ -70,6 +70,7 @@ public sealed class App : Application
             _island.SetHovering(false);
             ShowSettings();
             if (page == "billing") _settings?.Select(SettingsPageKind.Billing);
+            else if (page == "agents") _settings?.Select(SettingsPageKind.Agents);
         };
         _tray = new TrayController(this, _engine, _store);
 
@@ -218,6 +219,7 @@ public sealed class App : Application
     }
 
     public void TogglePanel() => _island.TogglePinned();
+    public void OpenAgentIsland() => _island.OpenAgentMode();
 
     public PetWindow? PetWindow => _pet;
     public SettingsWindow? Settings => _settings;
@@ -293,6 +295,22 @@ public sealed class TrayController
             var dot = snap.Health.Kind switch { HealthKind.Ok => "🟢", HealthKind.NeedsLogin => "🟡", HealthKind.Error => "🔴", _ => "⚪" };
             menu.Items.Add(new NativeMenuItem($"{dot}  {host.DisplayName} — {status}") { IsEnabled = false });
         }
+        var sessions = _engine.AllAgentSessions;
+        int aWork = sessions.Count(s => s.State == AgentState.Working);
+        int aAttn = sessions.Count(s => s.State == AgentState.Attention);
+        int aErr = sessions.Count(s => s.State == AgentState.Error);
+        var aTok = _engine.CachedTodayAgentTokens;
+        if (sessions.Count > 0 || (aTok ?? 0) > 0)
+        {
+            var aDot = aAttn > 0 ? "🟡" : aErr > 0 ? "🔴" : aWork > 0 ? "🟢" : "⚪";
+            var aParts = new List<string>();
+            if (aWork > 0) aParts.Add(L($"运行 {aWork}", $"{aWork} running"));
+            if (aAttn > 0) aParts.Add(L($"待确认 {aAttn}", $"{aAttn} needs you"));
+            if (aErr > 0) aParts.Add(L($"出错 {aErr}", $"{aErr} error"));
+            if (aParts.Count == 0) aParts.Add(L("空闲", "idle"));
+            if (aTok is > 0) aParts.Add(L($"今日 {Format.Tokens(aTok.Value)}", $"{Format.Tokens(aTok.Value)} today"));
+            menu.Items.Add(new NativeMenuItem($"{aDot}  Agent — {string.Join(" · ", aParts)}") { IsEnabled = false });
+        }
         menu.Items.Add(new NativeMenuItemSeparator());
         if (UpdateChecker.State == UpdateChecker.StateKind.Available && UpdateChecker.Latest is { } r)
         {
@@ -300,6 +318,7 @@ public sealed class TrayController
             menu.Items.Add(new NativeMenuItemSeparator());
         }
         menu.Items.Add(Item(L("打开面板", "Open Panel"), _app.TogglePanel));
+        menu.Items.Add(Item(L("打开 AgentIsland", "Open AgentIsland"), _app.OpenAgentIsland));
         menu.Items.Add(Item(L("立即刷新", "Refresh Now"), _engine.RefreshAll));
         var mode = new NativeMenuItem(L("显示方式", "Display")) { Menu = new NativeMenu() };
         foreach (var dm in Enum.GetValues<DisplayMode>())
@@ -311,7 +330,7 @@ public sealed class TrayController
             mode.Menu.Items.Add(it);
         }
         menu.Items.Add(mode);
-        menu.Items.Add(Item(L("Agent 会话…", "Agent Sessions…"), _app.ShowAgentSettings));
+        menu.Items.Add(Item(L("Agent 设置…", "Agent Settings…"), _app.ShowAgentSettings));
         menu.Items.Add(Item(L("设置…", "Settings…"), _app.ShowSettings));
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(Item(L("退出 ServerIsland", "Quit ServerIsland"), _app.Quit));

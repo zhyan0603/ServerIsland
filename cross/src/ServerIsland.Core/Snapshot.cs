@@ -87,6 +87,17 @@ public sealed class RemoteJob
     public AppProgress? App;
     /// 预计剩余时间（由真实速度算出时才有）。
     public double? Eta;
+    public int OverrunSamples;
+    public double? Overrun => State == JobState.Running && Array == null && App is { HasTarget: true, Finished: false }
+        && Eta is double eta && double.IsFinite(eta) && Limit is double limit && Elapsed is double elapsed
+        && limit > elapsed && eta - (limit - elapsed) > Math.Max(60, eta * 0.1) ? eta - (limit - elapsed) : null;
+
+    public void TrackRisk(RemoteJob? previous)
+    {
+        OverrunSamples = Overrun == null ? 0 : previous?.Overrun != null &&
+            App?.Rate is double r && previous.App?.Rate is double old && old > 0 &&
+            Math.Abs(r / old - 1) <= 0.2 && App.Current > previous.App.Current ? previous.OverrunSamples + 1 : 1;
+    }
     /// 排队原因（原始值，不含括号）。
     public string? Reason;
     /// 工作目录（作业：调度系统记录的；进程：当前目录）。写进历史记录，之后可以直接打开。
@@ -364,6 +375,9 @@ public sealed class HistoryEntry
     public string? Dir { get; set; }
     /// 任务失败或超时后抓取的末尾错误输出（按需仅查一次，不轮询）。
     public string? ErrorTail { get; set; }
+    public string? Result { get; set; }
+    public string? Speed { get; set; }
+    public int? Gpus { get; set; }
 
     /// ServerIsland 没在运行时结束的任务，不知道结果（State 写这个值）。
     public const string EndedUnknown = "ENDED";

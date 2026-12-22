@@ -62,14 +62,16 @@ window.SCRIPT = {
       {"id": "r2", "text": "不想被某台机器打扰，就点铃铛静音，或者暂停它的自动刷新。", "min": 5.0, "en": "To silence a server, click its bell, or pause its auto refresh."},
       {"id": "r3", "text": "取消作业默认关闭；打开后也要按住一秒半、再确认一次才会执行。", "min": 6.2, "en": "Cancelling is off by default; even when it's on, you hold for a second and a half, then confirm."}
     ]},
-    {"id": "new", "title": "v0.3.0 新功能", "lead": 0.8, "tail": 0.5, "titleEn": "New in v0.3.0", "lines": [
-      {"id": "v1", "text": "新版本的卡片上多了终端按钮，一键 ssh 登录这台服务器。", "min": 5.2, "en": "New in this version: a terminal button on every card opens an ssh session in one click.", "ttsEn": "New in this version: a terminal button on every card opens an SSH session in one click."},
-      {"id": "v2", "text": "在设置侧栏里拖动或右键，就能给服务器排序，刘海里同步变化。", "min": 5.4, "en": "Drag servers in the Settings sidebar, or right-click, to reorder them — the notch follows."},
-      {"id": "v3", "text": "有新版本时点一下“更新”，自动下载、核对校验值、替换并重新打开。", "tts": "有新版本时点一下更新，自动下载、核对校验值、替换并重新打开。", "min": 6.0, "en": "When an update is out, one click downloads it, verifies it, replaces the app and reopens it."}
+    {"id": "new", "title": "AgentIsland 与进阶功能", "lead": 0.8, "tail": 0.5, "titleEn": "AgentIsland & Power Features", "lines": [
+      {"id": "v1", "text": "AgentIsland 把 Claude Code、Codex、OpenCode 的会话集中在一起，谁在跑、谁在等你确认，一眼看清。", "tts": "Agent Island 把 Claude Code、Codex、OpenCode 的会话集中在一起，谁在跑、谁在等你确认，一眼看清。", "min": 7.2, "en": "AgentIsland brings Claude Code, Codex and OpenCode sessions together, so you can see what's running and what needs your approval.", "ttsEn": "Agent Island brings Claude Code, Codex and OpenCode sessions together, so you can see what's running and what needs your approval."},
+      {"id": "v2", "text": "用量页显示 Token、缓存命中、请求和费用，Step5 等模型也能正确估算。", "tts": "用量页显示 Token、缓存命中、请求和费用，Step five 等模型也能正确估算。", "min": 6.2, "en": "The usage page shows tokens, cache hits, requests and cost, including correct estimates for models like Step5.", "ttsEn": "The usage page shows tokens, cache hits, requests and cost, including correct estimates for models like Step five."},
+      {"id": "v3", "text": "服务器费用按分区单价估算；星标重要任务，最近七天的历史还能跨服务器查看。", "min": 7.0, "en": "Server costs are estimated from partition prices. Star important jobs, and browse seven days of history across servers."},
+      {"id": "v4", "text": "开启企业微信推送后，关注任务和 Agent 提醒也能发到手机。", "min": 5.8, "en": "With WeCom push enabled, starred jobs and Agent alerts can reach your phone."},
+      {"id": "v5", "text": "Mac、Windows 和 Linux 都支持桌面小章鱼，悬浮面板随时查看。", "tts": "Mac、Windows 和 Linux 都支持桌面小章鱼，悬浮面板随时查看。", "min": 5.8, "en": "Mac, Windows and Linux all support the desktop octopus, with a floating panel always within reach."}
     ]},
     {"id": "cross", "title": "Windows / Linux", "lead": 0.8, "tail": 0.5, "titleEn": "Windows / Linux", "lines": [
       {"id": "w1", "text": "Windows 和 Linux 上，屏幕顶部有一个虚拟的灵动岛；", "min": 4.4, "en": "On Windows and Linux, a virtual island sits at the top of the screen;"},
-      {"id": "w2", "text": "也可以换成桌面小章鱼，托盘图标随时打开面板。", "min": 4.6, "en": "or switch to a desktop octopus, with a tray icon to open the panel anytime."}
+      {"id": "w2", "text": "Mac 也有桌面小章鱼；不管哪个平台，都能从托盘或菜单栏随时打开面板。", "min": 5.4, "en": "Mac also has the desktop octopus; on every platform, open the panel anytime from the tray or menu bar."}
     ]},
     {"id": "outro", "title": "", "lead": 0.6, "tail": 3.4, "titleEn": "", "lines": [
       {"id": "o1", "text": "ServerIsland 免费开源，服务器上什么都不用装。去 GitHub 下载试试吧！", "tts": "Server Island 免费开源，服务器上什么都不用装。去 GitHub 下载试试吧！", "min": 6.0, "en": "ServerIsland is free and open source, with nothing to install on your servers. Grab it on GitHub!"}
@@ -117,11 +119,18 @@ window.SCRIPT = {
     {"at": "r3", "off": 1.4, "type": "hold", "dur": 1.5},
     {"at": "r3", "off": 3.0, "type": "pop"},
     {"at": "r3", "off": 5.0, "type": "click"},
-    {"at": "v1", "off": 0.9, "type": "click"},
-    {"at": "v2", "off": 0.4, "type": "click"},
-    {"at": "v2", "off": 2.6, "type": "pop"},
-    {"at": "v3", "off": 0.4, "type": "click"},
-    {"at": "v3", "off": 4.8, "type": "shimmer"},
+    {"at": "v1", "off": 0.4, "type": "pop"},
+    {"at": "v1", "off": 2.0, "type": "pop"},
+    {"at": "v1", "off": 4.0, "type": "pop"},
+    {"at": "v2", "off": 0.3, "type": "shimmer"},
+    {"at": "v2", "off": 2.0, "type": "pop"},
+    {"at": "v3", "off": 0.3, "type": "click"},
+    {"at": "v3", "off": 2.4, "type": "pop"},
+    {"at": "v3", "off": 4.2, "type": "shimmer"},
+    {"at": "v4", "off": 0.3, "type": "ding"},
+    {"at": "v4", "off": 2.0, "type": "pop"},
+    {"at": "v5", "off": 0.2, "type": "boing"},
+    {"at": "v5", "off": 1.0, "type": "boing"},
     {"at": "w1", "off": 0.0, "type": "whoosh"},
     {"at": "w2", "off": 0.4, "type": "boing"},
     {"at": "o1", "off": 0.0, "type": "shimmer"}

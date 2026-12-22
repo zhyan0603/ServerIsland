@@ -150,9 +150,11 @@ public static class HostCardView
             col.Children.Add(Gap());
             var jobsCol = new StackPanel { Spacing = IslandLayout.JobGap };
             foreach (var job in MonitorEngine.StarredFirst(snap.Jobs, j => a.Starred.Contains(j.Id)).Take(IslandLayout.MaxJobs))
-                jobsCol.Children.Add(JobRowButton(job, host.Kind, host.Paused ? null : snap.LastUpdate, () => a.OpenJob(job), state,
+                if (job.State == JobState.Completed)
+                    jobsCol.Children.Add(JobRow(job, host.Kind, null, false, null).Hgt(IslandLayout.JobRow));
+                else jobsCol.Children.Add(JobRowButton(job, host.Kind, host.Paused || snap.Health.IsProblem ? null : snap.LastUpdate, () => a.OpenJob(job), state,
                         a.Starred.Contains(job.Id), () => a.ToggleStar(job))
-                    .Hgt(IslandLayout.JobRow).Op(host.Paused ? 0.45 : 1));
+                    .Hgt(IslandLayout.JobRow).Op(host.Paused || snap.Health.IsProblem ? 0.45 : 1));
             col.Children.Add(jobsCol);
         }
         if (p.More > 0)
@@ -296,6 +298,8 @@ public static class HostCardView
             new Icon(isLogin ? "key" : "wifiAlert", 12, (isLogin ? Hue.Amber : Hue.Coral).B(), 2.4),
             Fill(T(msg, 11.5, color: Hue.Secondary).Tip(msg)),
         };
+        if (snap.LastUpdate is DateTime sample)
+            items.Add(LiveT(() => L("上次成功 ", "Last OK ") + Format.Relative(sample), 10, color: Hue.Amber));
         if (isLogin)
         {
             if (a.LoggingIn)
@@ -390,7 +394,7 @@ public static class HostCardView
         else if (job.Source != JobSource.ProgressFile) line1.Children.Add(T(job.Source == JobSource.Slurm ? $"#{job.Id}" : $"pid {job.Id}", 9.5, color: Hue.Tertiary, mono: true));
         if (star != null) line1.Children.Add(star);
         else if (starred) line1.Children.Add(StarMark());
-        var right = LiveT(() => RightText(job, sampledAt), 10.5, FontWeight.Medium, job.HasRealProgress ? Hue.Mint : Hue.Secondary);
+        var right = LiveT(() => RightText(job, sampledAt), 10.5, FontWeight.Medium, Warning(job, sampledAt) != null ? Hue.Amber : job.HasRealProgress ? Hue.Mint : Hue.Secondary);
         var top = Row(6, Fill(line1), right);
 
         Control bottom;
@@ -410,11 +414,22 @@ public static class HostCardView
             var bar = new SlimBar
             {
                 Fraction = LiveFraction(job, sampledAt),
-                Fill = job.HasRealProgress ? Hue.Progress : Hue.TimeProgress,
-                BarHeight = 4,
+                Fill = Warning(job, sampledAt) != null ? Hue.Amber.B() : job.HasRealProgress ? Hue.Progress : Hue.TimeProgress,
+                BarHeight = job.HasRealProgress ? 4 : 2,
             };
-            LiveScope.Register(() => { var f = LiveFraction(job, sampledAt); if (f != bar.Fraction) { bar.Fraction = f; bar.InvalidateVisual(); } });
-            var detail = T(DetailText(job), 10, color: Hue.Tertiary);
+            if (job.State == JobState.Completed)
+            {
+                var start = DateTime.UtcNow;
+                var initial = bar.Fraction ?? 0;
+                Avalonia.Threading.DispatcherTimer.Run(() => {
+                    double t = Math.Clamp((DateTime.UtcNow - start).TotalSeconds / 0.5, 0, 1);
+                    bar.Fraction = initial + (1 - initial) * t;
+                    bar.InvalidateVisual();
+                    return t < 1;
+                }, TimeSpan.FromMilliseconds(32));
+            }
+            else LiveScope.Register(() => { var f = LiveFraction(job, sampledAt); if (f != bar.Fraction) { bar.Fraction = f; bar.InvalidateVisual(); } });
+            var detail = T(DetailText(job), 10, color: Hue.Secondary).Tip(DetailText(job));
             detail.TextAlignment = TextAlignment.Right;
             bottom = Row(10, Fill(bar), detail.W(210));
         }
@@ -458,8 +473,20 @@ public static class HostCardView
         return string.Join(" · ", new[] { r.Short, partition }.Where(s => !string.IsNullOrEmpty(s)));
     }
 
+    static string? Warning(RemoteJob job, DateTime? sampledAt)
+    {
+        if (job.State != JobState.Running || job.Array != null) return null;
+        if (job.OverrunSamples >= 3 && job.Overrun is double extra)
+            return L("预计超出 ", "Over by ") + Format.ShortDuration(extra);
+        if (job.Limit is double limit && limit > 0 && LiveElapsed(job, sampledAt) is double e && e >= limit * 0.9)
+            return L("时限剩余 ", "Limit left ") + Format.ShortDuration(Math.Max(0, limit - e));
+        return null;
+    }
+
     static string RightText(RemoteJob job, DateTime? sampledAt)
     {
+        if (job.State == JobState.Completed) return "100%";
+        if (Warning(job, sampledAt) is string warning) return warning;
         if (job.Array is { } a) return L($"完成 {a.Done + a.Failed}/{Math.Max(a.Total, 1)}", $"{a.Done + a.Failed}/{Math.Max(a.Total, 1)} done");
         if (job.State == JobState.Pending) return job.Limit is { } l ? L("上限 ", "limit ") + Format.Duration(l) : job.State.Label();
         var live = LiveElapsed(job, sampledAt);
@@ -471,7 +498,7 @@ public static class HostCardView
             else if (live is { } e && p > 0.01 && p < 1) s += L(" · 约剩 ", " · ~") + Format.ShortDuration(e * (1 - p) / p);
             return s;
         }
-        if (live is { } el) return job.Limit is { } lim ? Format.Duration(el) + " / " + Format.Duration(lim) : Format.Duration(el);
+        if (live is { } el) return job.Limit is double lim && lim > 0 ? Format.Duration(el) + L(" · 时限已用 ", " · limit used ") + Format.Percent(Math.Min(1, el / lim)) : Format.Duration(el);
         return job.State.Label();
     }
 

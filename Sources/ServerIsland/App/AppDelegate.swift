@@ -155,13 +155,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let item = NSMenuItem(title: "\(dot)  \(host.displayName) — \(status)", action: nil, keyEquivalent: "")
             menu.addItem(item)
         }
+        let sessions = AgentIslandPage.sessions(for: engine)
+        let working = sessions.filter { $0.state == .working }.count
+        let waiting = sessions.filter { $0.state == .attention }.count
+        let errors = sessions.filter { $0.state == .error }.count
+        let cachedTok = engine.cachedTodayAgentTokens
+        if !sessions.isEmpty || (cachedTok ?? 0) > 0 {
+            let dot = waiting > 0 ? "🟡" : (errors > 0 ? "🔴" : (working > 0 ? "🟢" : "⚪️"))
+            var parts: [String] = []
+            if working > 0 { parts.append(L("运行 \(working)", "\(working) running")) }
+            if waiting > 0 { parts.append(L("待确认 \(waiting)", "\(waiting) needs you")) }
+            if errors > 0 { parts.append(L("出错 \(errors)", "\(errors) error")) }
+            if parts.isEmpty { parts.append(L("空闲", "idle")) }
+            if let tok = cachedTok, tok > 0 {
+                parts.append(L("今日 \(Format.tokens(tok))", "\(Format.tokens(tok)) today"))
+            }
+            menu.addItem(NSMenuItem(title: "\(dot)  Agent — \(parts.joined(separator: " · "))", action: nil, keyEquivalent: ""))
+        }
         menu.addItem(.separator())
         if case .available(let r) = UpdateChecker.shared.state {
             menu.addItem(item(L("更新到 v\(r.version)…", "Update to v\(r.version)…"), #selector(downloadUpdate), ""))
             menu.addItem(.separator())
         }
         menu.addItem(item(L("立即刷新", "Refresh Now"), #selector(refresh), "r"))
-        menu.addItem(item(L("Agent 会话…", "Agent Sessions…"), #selector(openAgents), ""))
+        menu.addItem(item(L("打开 AgentIsland", "Open AgentIsland"), #selector(openAgentIsland), ""))
+        menu.addItem(item(L("Agent 设置…", "Agent Settings…"), #selector(openAgents), ""))
         menu.addItem(item(L("设置…", "Settings…"), #selector(openSettings), ","))
         menu.addItem(.separator())
         menu.addItem(item(L("退出 ServerIsland", "Quit ServerIsland"), #selector(quit), "q"))
@@ -195,6 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func openSettings() { settings.show() }
+    @objc private func openAgentIsland() { island.openAgentMode() }
     @objc private func openAgents() { SettingsView.open(.agents) { settings.show() } }
     @objc private func quit() { NSApp.terminate(nil) }
 

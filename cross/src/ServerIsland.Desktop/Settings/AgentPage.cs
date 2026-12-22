@@ -14,6 +14,28 @@ public sealed class AgentPage(SettingsWindow window, SettingsKit k, ConfigStore 
     public Control Build()
     {
         UpdateSessions();
+        CheckBox Check(string title, bool value, Action<bool> set)
+        {
+            var cb = new CheckBox { IsChecked = value, Content = k.Text(title), MinWidth = 0 };
+            cb.IsCheckedChanged += (_, _) => { set(cb.IsChecked == true); store.Touch(); };
+            return cb;
+        }
+        var alertKinds = k.Row(L("提醒这些事件", "Alert When"),
+            L("分别开关需要你确认、回答完了和出错三类桌面提醒。",
+              "Choose which agent events trigger desktop pop-ups, notifications, and sounds."),
+            new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 14,
+                Children =
+                {
+                    Check(L("需要你确认", "Needs you"), store.Settings.AgentAlertAttention, v => store.Settings.AgentAlertAttention = v),
+                    Check(L("回答完了", "Done"), store.Settings.AgentAlertDone, v => store.Settings.AgentAlertDone = v),
+                    Check(L("出错", "Error"), store.Settings.AgentAlertError, v => store.Settings.AgentAlertError = v),
+                },
+            });
+        alertKinds.IsVisible = store.Settings.AgentDesktopAlerts;
+        var budget = new NumericUpDown { Minimum = 0, Maximum = 10000, Increment = 1, FormatString = "0", Width = 116, Value = store.Settings.AgentDailyBudget };
+        budget.ValueChanged += (_, _) => { if (budget.Value is decimal v) { store.Settings.AgentDailyBudget = (int)v; store.Touch(); } };
         return new StackPanel
         {
             Spacing = 18,
@@ -24,7 +46,16 @@ public sealed class AgentPage(SettingsWindow window, SettingsKit k, ConfigStore 
                     k.ToggleRow(L("本机提醒", "Desktop Alerts"),
                         L("需要确认、回答结束或出错时，按通用设置在电脑上显示弹窗、发系统通知或播放提示音。",
                           "Use your General settings for desktop alerts when a session needs your OK, finishes, or fails."),
-                        store.Settings.AgentDesktopAlerts, value => { store.Settings.AgentDesktopAlerts = value; store.Touch(); }),
+                        store.Settings.AgentDesktopAlerts, value => { store.Settings.AgentDesktopAlerts = value; alertKinds.IsVisible = value; store.Touch(); }),
+                    alertKinds,
+                    k.ToggleRow(L("今日 Token 达到近 7 天日均的两倍", "Daily tokens reach twice the 7-day average"),
+                        L("每天至多提醒一次", "At most once per day"), store.Settings.AgentUsageAlerts,
+                        v => { store.Settings.AgentUsageAlerts = v; store.Touch(); }),
+                    k.Row(L("每日费用提醒 · USD", "Daily cost alert · USD"), L("设为 0 关闭", "Set to 0 to disable"), budget),
+                    k.ToggleRow(L("会话异常提醒", "Session alerts"),
+                        L("工作中的会话 5 分钟内增加 100 万 Token，或连续 20 分钟没有可见更新时提醒。",
+                          "Alert when a working session adds 1M tokens in 5 minutes or has no visible updates for 20 minutes."),
+                        store.Settings.AgentSessionAlerts, v => { store.Settings.AgentSessionAlerts = v; store.Touch(); }),
                 ]),
                 _sessions,
                 Integrations(),

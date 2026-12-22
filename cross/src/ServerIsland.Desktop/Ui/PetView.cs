@@ -74,8 +74,11 @@ public static class PetSprite
                 grid[7][9] = 'B';
                 grid[7][11] = 'E';
                 break;
-            case PetMood.Sad:
             case PetMood.Worried:
+                int top = tick % 2 == 0 ? 0 : 1;
+                foreach (var dy in new[] { 0, 1, 2, 4 }) grid[top + dy][16] = 'Y';
+                break;
+            case PetMood.Sad:
                 grid[4][13] = 'R';
                 grid[5][14] = 'R';
                 break;
@@ -85,10 +88,10 @@ public static class PetSprite
 
     public static char[][] Frame(PetMood mood, int tick, PetRole role = PetRole.Server)
     {
-        if (role == PetRole.Agent) return AgentFrame(mood, tick);
+        if (role == PetRole.Agent && mood != PetMood.Music) return AgentFrame(mood, tick);
         var legs = mood switch
         {
-            PetMood.Working => tick % 2 == 0 ? LegsA : LegsB,
+            PetMood.Working or PetMood.Training or PetMood.Sprint => tick % 2 == 0 ? LegsA : LegsB,
             PetMood.Happy => tick % 2 == 0 ? LegsTucked : LegsA,
             _ => LegsA,
         };
@@ -100,6 +103,14 @@ public static class PetSprite
         bool blink = mood == PetMood.Idle && tick % 14 == 0;
         switch (mood)
         {
+            case PetMood.Sprint:
+                for (int col = 2; col <= 13; col++) Put(3, col, 'Y');
+                Put(2, 13, 'Y'); Put(1, 14, 'Y'); Put(tick % 2, 15, 'Y');
+                foreach (var c in new[] { 4, 11 }) {
+                    Put(5, c + (c < 8 ? -1 : 1), 'E'); Put(6, c, 'E'); Put(7, c, 'E');
+                }
+                Put(8, 7, 'M'); Put(8, 8, 'M');
+                break;
             case PetMood.Happy:
                 // ^ ^ 眯眼笑 + 张嘴
                 foreach (var c in new[] { 4, 11 }) { Put(6, c, 'E'); Put(7, c - 1, 'E'); Put(7, c + 1, 'E'); }
@@ -125,7 +136,136 @@ public static class PetSprite
                 Put(8, 7, 'M'); Put(8, 8, 'M');
                 break;
         }
-        return g;
+        return mood switch
+        {
+            PetMood.Training or PetMood.Wave or PetMood.Sparkle or PetMood.Bubble or PetMood.Sprout or
+                PetMood.Flower or PetMood.Music or PetMood.Coffee or PetMood.Moon => Decorate(g, mood, tick),
+            _ => g,
+        };
+    }
+
+    static char[][] Decorate(char[][] source, PetMood mood, int tick)
+    {
+        var grid = Enumerable.Range(0, 16).Select(_ => new string('.', 21).ToCharArray()).ToArray();
+        for (int r = 0; r < source.Length; r++) source[r].CopyTo(grid[r+2], 2);
+        void Put(int x, int y, string pixels)
+        {
+            for (int j = 0; j < pixels.Length; j++)
+                if (pixels[j] != ' ') grid[y+2][x+2+j] = pixels[j];
+        }
+        int t = tick % 2, k = tick % 8;
+        switch (mood)
+        {
+        case PetMood.Wave:
+            Put(10, 6, "BB");
+            Put(7, 9, "CC");
+            Put(13, 10, "BBB");
+            Put(13, 11, "...");
+            Put(13, 12, "...");
+            Put(13, 13, "...");
+            Put(15, 9, "BB");
+            Put(16, 8, "BB");
+            Put(16+t, 7, "BB");
+            Put(15+t*2, 6, "BB");
+            break;
+        case PetMood.Training:
+            Put(7, 8, "MMM");
+            Put(8, 9, "FC");
+            Put(8, 10, "CC");
+            break;
+        case PetMood.Sparkle:
+            Put(4, 6, "EB");
+            Put(10, 6, "BE");
+            Put(3, 7, "EBE");
+            Put(10, 7, "EBE");
+            Put(7, 9, "CC");
+            Put(0, 2, "Y");
+            Put(15, 0, "Y");
+            int x = k < 4 ? 0 : 15; int y = k < 4 ? 2 : 0;
+            Put(x-1, y, "YWY"); Put(x, y-1, "Y"); Put(x, y+1, "Y");
+            break;
+        case PetMood.Bubble:
+            Put(7, 8, "BB");
+            Put(9, 8, "MM");
+            Put(10, 9, "M");
+            if (k < 2) {
+                Put(11, 8, "RR"); Put(11, 9, "RL");
+            } else if (k < 6) {
+                int u = 10 + k / 2; int v = 7 - k / 2;
+                Put(u, v, " LLL"); Put(u, v+1, "LWUUR"); Put(u, v+2, "LUUUR");
+                Put(u, v+3, "LUUUR"); Put(u, v+4, " RRR");
+            } else {
+                Put(12, 4, "L"); Put(15, 3, "R"); Put(18, 5, "W"); Put(17, 9, "R");
+            }
+            break;
+        case PetMood.Sprout:
+            Put(7, 0, "SG");
+            Put(4+t, -1, "GGG  GGG");
+            Put(5+t, 0, "SGGGGGS");
+            Put(10+t, -2, "GGG");
+            Put(6, 8, "MBBM");
+            Put(7, 9, "MM");
+            break;
+        case PetMood.Flower:
+            Put(11, 0, " CC");
+            Put(10, 1, "FCCCCF");
+            Put(10, 2, "CCYYCC");
+            Put(11, 3, "FCCF");
+            Put(12, 4, "CC");
+            Put(4, 6, "EB");
+            Put(10, 6, "BE");
+            Put(3, 7, "EBE");
+            Put(10, 7, "EBE");
+            Put(7, 9, "CC");
+            break;
+        case PetMood.Music:
+            Put(5, -1, "PPPPPP");
+            Put(3, 0, "PP    PP");
+            Put(2, 1, "P          P");
+            Put(1, 2, "P            P");
+            Put(0, 3, "P              P");
+            Put(-1, 4, " AA");
+            Put(-1, 5, "APA");
+            Put(-1, 6, "APA");
+            Put(-1, 7, "APA");
+            Put(-1, 8, "APA");
+            Put(-1, 9, " AA");
+            Put(14, 4, " AA");
+            Put(14, 5, "APA");
+            Put(14, 6, "APA");
+            Put(14, 7, "APA");
+            Put(14, 8, "APA");
+            Put(14, 9, " AA");
+            Put(16, 0-t, " YY");
+            Put(16, 1-t, " Y");
+            Put(15, 2-t, "YY");
+            Put(15, 3-t, "YY");
+            if (k < 5) { Put(4, 6, "BB"); Put(10, 6, "BB"); }
+            break;
+        case PetMood.Coffee:
+            Put(10, 9, "WWWWWW");
+            Put(10, 10, "WKKKKWWW");
+            Put(10, 11, "WWWWWW W");
+            Put(10, 12, "LWWWWLLL");
+            Put(11, 13, "LLLL");
+            Put(9, 11, "BB");
+            Put(16, 7, "H");
+            Put(16+t, 6, "H");
+            Put(17-t, 5, "H");
+            break;
+        case PetMood.Moon:
+            Put(4, 6, "SS"); Put(10, 6, "SS");
+            Put(12, -2, " YY");
+            Put(12, -1, "YY");
+            Put(12, 0, "YY");
+            Put(12, 1, "YYY  Y");
+            Put(13, 2, "YYYY");
+            Put(-1, 2+t, "Y");
+            Put(2, -1, "W");
+            Put(7, 8, "MM");
+            break;
+        }
+        return grid;
     }
 
     static Color Rgb(double r, double g, double b) => Color.FromRgb((byte)Math.Round(r * 255), (byte)Math.Round(g * 255), (byte)Math.Round(b * 255));
@@ -139,6 +279,12 @@ public static class PetSprite
             'S' => sad ? Rgb(0.80, 0.33, 0.36) : Rgb(0.18, 0.68, 0.53),
             'H' => sad ? Rgb(1.00, 0.80, 0.80) : Rgb(0.74, 0.98, 0.87),
             'E' or 'M' => Rgb(0.04, 0.06, 0.12),
+            'G' => Rgb(0.69, 0.96, 0.41),
+            'F' => Rgb(1, 0.40, 0.52),
+            'A' => Rgb(0.59, 0.67, 1),
+            'P' => Rgb(0.78, 0.72, 1),
+            'K' => Rgb(0.60, 0.34, 0.22),
+            'Y' => Hue.Amber,
             'W' => Colors.White,
             'C' => Rgb(1.00, 0.56, 0.67),
             'R' => Rgb(0.49, 0.78, 1.00),
@@ -153,7 +299,7 @@ public static class PetSprite
     /// 动画帧率很低（2–3 fps），几乎不占资源。
     public static double Interval(PetMood mood) => mood switch
     {
-        PetMood.Working => 0.32,
+        PetMood.Working or PetMood.Sprint => 0.32,
         PetMood.Happy => 0.26,
         PetMood.Waiting => 0.9,
         _ => 0.45,
@@ -167,7 +313,29 @@ public sealed class PetView : Control
     public PetRole Role { get; }
     readonly double _size;
     readonly bool _animated;
-    int _tick = 1;
+    public DateTime WaveUntil { get; init; }
+    int _tick = 3;
+
+    PetMood Pose()
+    {
+        if (!_animated) return Mood;
+        if (Role == PetRole.Agent)
+            return Mood == PetMood.Working && _tick % 64 < 12 ? PetMood.Music : Mood;
+        var now = DateTime.Now;
+        if (now < WaveUntil && Mood is PetMood.Idle or PetMood.Working or PetMood.Training or PetMood.LongTraining or PetMood.Coffee or PetMood.Waiting)
+            return PetMood.Wave;
+        return Mood switch
+        {
+            PetMood.Idle when now.Hour >= 23 || now.Hour < 6 => _tick % 64 < 48 ? PetMood.Moon : PetMood.Idle,
+            PetMood.Idle => _tick % 48 < 8 ? PetMood.Bubble : PetMood.Idle,
+            PetMood.LongTraining when _tick % 96 >= 84 => PetMood.Coffee,
+            PetMood.Training or PetMood.LongTraining => _tick % 32 < 10 ? PetMood.Training : PetMood.Working,
+            PetMood.Coffee => _tick % 64 < 10 ? PetMood.Coffee : PetMood.Working,
+            PetMood.Sparkle or PetMood.Flower => _tick % 6 < 2 ? PetMood.Happy : Mood,
+            _ => Mood
+        };
+    }
+
     DispatcherTimer? _timer;
 
     public PetView(PetMood mood, double size = 20, bool animated = true, PetRole role = PetRole.Server)
@@ -208,10 +376,12 @@ public sealed class PetView : Control
         base.Render(ctx);
         double px = _size / (Role == PetRole.Agent ? PetSprite.AgentHeight : PetSprite.Height);
         double overlap = Role == PetRole.Agent ? 0.12 : 0.5;
-        var grid = PetSprite.Frame(Mood, _tick, Role);
-        double bob = Role == PetRole.Agent ? 0 : Mood switch
+        var pose = Pose();
+        var grid = PetSprite.Frame(pose, _tick, Role);
+        int pad = grid[0].Length == 21 && Role == PetRole.Server ? 2 : 0;
+        double bob = Role == PetRole.Agent ? 0 : pose switch
         {
-            PetMood.Working => _tick % 2 == 0 ? 0 : -px,
+            PetMood.Working or PetMood.Sprint => _tick % 2 == 0 ? 0 : -px,
             PetMood.Happy => _tick % 2 == 0 ? -px * 2 : 0,
             PetMood.Worried => _tick % 6 == 0 ? -px : 0,
             _ => 0,
@@ -227,8 +397,8 @@ public sealed class PetView : Control
         for (int r = 0; r < grid.Length; r++)
             for (int c = 0; c < grid[r].Length; c++)
                 if (PetSprite.ColorOf(grid[r][c], Mood) is { } color)
-                    ctx.DrawRectangle(color.B(), null, new Rect(c * px, r * px + bob + px * 2, px + overlap, px + overlap));
-        if (Mood == PetMood.Waiting)
+                    ctx.DrawRectangle(color.B(), null, new Rect((c - pad) * px, (r - pad) * px + bob + px * 2, px + overlap, px + overlap));
+        if (pose == PetMood.Waiting)
         {
             var z = new FormattedText(_tick % 2 == 0 ? "z" : "Z", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
                 new Typeface(Hue.Sans, FontStyle.Normal, FontWeight.Black), Math.Max(7, _size * 0.36), Hue.Amber.WithAlpha(0.9).B());

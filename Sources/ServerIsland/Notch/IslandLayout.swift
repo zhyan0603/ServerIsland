@@ -34,7 +34,7 @@ enum IslandLayout {
     static let maxJobs = 5
     static let emptyState: CGFloat = 104
     /// 二级页面（详情 / 历史 / 监听）的固定高度。
-    static let agentHeight: CGFloat = 410
+    static let agentHeight: CGFloat = 372
     static let pageHeight: CGFloat = 420
 
     struct CardParts: Equatable {
@@ -52,7 +52,12 @@ enum IslandLayout {
         var p = CardParts()
         p.paused = host.paused
         if host.paused && snap.lastUpdate == nil && !snap.isRefreshing { return p }
-        if snap.health.isProblem { p.problem = true; return p }
+        if snap.health.isProblem {
+            p.problem = true
+            p.jobRows = min(snap.jobs.count, maxJobs)
+            p.more = max(0, snap.jobs.count - maxJobs)
+            return p
+        }
         if snap.lastUpdate == nil { p.connecting = true; return p }
         let m = snap.metrics
         p.metrics = (host.showCPU && m.cpuPercent != nil) || (host.showMemory && m.memoryFraction != nil)
@@ -121,6 +126,21 @@ enum IslandLayout {
     @MainActor
     static func prefersAgentMode(engine: MonitorEngine) -> Bool {
         prefersAgentMode(running: engine.totalRunning, states: engine.allAgentSessions.map(\.state))
+    }
+
+    @MainActor
+    static func prefersAgentMode(engine: MonitorEngine, settings: AppSettings) -> Bool {
+        prefersAgentMode(mode: settings.islandStartMode, lastAgent: settings.lastAgentMode,
+                         running: engine.totalRunning, states: engine.allAgentSessions.map(\.state))
+    }
+
+    static func prefersAgentMode(mode: IslandStartMode, lastAgent: Bool, running: Int, states: [AgentSession.State]) -> Bool {
+        switch mode {
+        case .auto: return prefersAgentMode(running: running, states: states)
+        case .remember: return lastAgent
+        case .server: return false
+        case .agent: return true
+        }
     }
 
     @MainActor

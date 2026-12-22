@@ -43,6 +43,7 @@ enum ConfigTransfer {
             out.islandScreen = current.islandScreen
             out.displayMode = current.displayMode
             out.macPetPosition = current.macPetPosition
+            out.lastAgentMode = current.lastAgentMode
         case .addHosts:
             out = current
             out.hosts += newHosts(current: current, imported: imported)

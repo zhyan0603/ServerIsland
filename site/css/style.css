@@ -54,7 +54,7 @@ html[data-lang="en"] [lang="zh"] { display: none !important; }
 }
 .nav.scrolled { border-bottom-color: var(--line); background: rgba(7, 9, 15, 0.82); }
 .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; letter-spacing: .2px; }
-.nav-links { display: flex; gap: 22px; margin-left: 12px; font-size: 14.5px; color: var(--sec); white-space: nowrap; }
+.nav-links { display: flex; gap: 18px; margin-left: 12px; font-size: 14.5px; color: var(--sec); white-space: nowrap; }
 .nav-right > * { white-space: nowrap; }
 .nav-links a:hover { color: var(--text); }
 .nav-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
@@ -260,7 +260,7 @@ html[data-lang="en"] [lang="zh"] { display: none !important; }
 .shot figcaption { padding: 10px 14px; font-size: 13.5px; color: var(--sec); background: var(--bg-2); }
 
 /* 计算软件 */
-.app-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 40px; }
+.app-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 40px; }
 .app-card {
   padding: 18px 16px; border-radius: var(--radius); background: var(--card-2); border: 1px solid var(--line);
   transition: transform .25s, border-color .25s;
@@ -274,6 +274,7 @@ html[data-lang="en"] [lang="zh"] { display: none !important; }
 .shot-pair .shot { display: flex; flex-direction: column; }
 .shot-pair .shot img { height: 400px; object-fit: cover; object-position: top center; }
 .shot-pair .shot img.crop-bottom { object-position: bottom center; }
+.shot-pair.natural .shot img { height: auto; object-fit: contain; }
 
 /* Tako */
 .tako-section { text-align: center; }
@@ -373,12 +374,11 @@ pre.build { display: inline-block; text-align: left; margin: 6px auto 0; backgro
 }
 
 /* ---------------------------------------------------------------- 窄屏 */
-@media (max-width: 1000px) { .nav-links { display: none; } }
+@media (max-width: 1060px) { .nav-links { display: none; } }
 @media (max-width: 900px) {
   .feature, .feature.flip { grid-template-columns: 1fr; gap: 24px; margin-bottom: 72px; }
   .feature.flip .feature-text { order: 0; }
   .app-grid { grid-template-columns: repeat(2, 1fr); }
-  .app-card.custom { grid-column: span 2; }
   .shot-pair, .privacy-grid, .oss-grid { grid-template-columns: 1fr; }
   .shot-pair .shot img { height: auto; }
 }
@@ -456,7 +456,7 @@ pre.build { display: inline-block; text-align: left; margin: 6px auto 0; backgro
 .feat-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin: 14px 0; }
 .feat { padding: 18px; border-radius: 16px; background: var(--card-2); border: 1px solid var(--line); }
 .feat b { display: block; color: var(--text); margin-bottom: 4px; }
-.feat p { margin: 0; font-size: 14.5px; }
+.feat p { margin: 0; font-size: 14.5px; color: var(--sec); }
 .pill { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 999px; margin-left: 6px; vertical-align: 2px; }
 .pill.mac { color: #d0d4dc; background: rgba(255,255,255,.08); }
 .pill.win { color: var(--cyan); background: rgba(92,194,255,.12); }

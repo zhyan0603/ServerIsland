@@ -25,7 +25,7 @@
   <a href="https://github.com/zhyan0603/ServerIsland/graphs/contributors"><img src="https://img.shields.io/github/contributors/zhyan0603/ServerIsland?style=flat-square&color=brightgreen&label=Contributors" alt="Contributors"></a>
 </p>
 
-<p style="text-align: justify;"><strong>ServerIsland</strong> 把你的远程计算装进 MacBook 的刘海里；在 Windows 和 Linux 上，它待在屏幕顶部或你的桌面上。它通过 SSH 查看 Slurm、PBS 集群和普通 Linux 服务器，把作业、GPU 占用，以及 VASP、LAMMPS、GPUMD、NEP 的<em>实时进度</em>放进一个"灵动岛"式的面板，服务器上什么都不用装。它为每天和计算材料、计算化学、计算物理打交道的人而做，让你不用再每隔二十分钟敲一遍 <code>squeue</code> 和 <code>tail -f</code>。</p>
+<p style="text-align: justify;"><strong>ServerIsland</strong> 把你的远程计算装进 MacBook 的刘海里，也可以变成可拖动的桌面小章鱼（macOS、Windows、Linux 均支持）。它通过 SSH 查看 Slurm、PBS 集群和普通 Linux 服务器，把作业、GPU 占用，以及 VASP、LAMMPS、GPUMD、NEP 等软件的<em>实时进度</em>放进一个"灵动岛"式的面板，并内置一键切换的 <strong>AgentIsland</strong> 面板用于查看本机与远端 AI 编程助手的 Token 用量与实时会话——服务器上什么都不用装。它为每天和计算材料、计算化学、计算物理打交道的人而做，让你不用再每隔二十分钟敲一遍 <code>squeue</code> 和 <code>tail -f</code>。</p>
 
 <p align="center">
   <a href="https://zhyan0603.github.io/ServerIsland/"><img src="./docs/hero-zh.png" width="100%" alt="ServerIsland：收起的刘海、“NEP 训练完成”提醒，以及每台服务器一张卡片的展开面板"></a>
@@ -34,11 +34,12 @@
 
 ## 功能
 
-- **一眼看完所有服务器**：鼠标移到刘海上，每台服务器一张卡片：运行数、排队数、CPU、内存、GPU。空闲的机器自动合并成一行。
-- **真实进度，而不只是 "RUNNING"**：按工作目录里的文件识别 NEP、TorchNEP、MACE、DeePMD-kit、GPUMD、VASP、LAMMPS，显示进度、速度和剩余时间，还有 loss 曲线，VASP 结构优化的能量和最大力曲线。
-- **好好对待 Slurm 和 PBS**：数组作业合并成一条分段进度条；排队原因翻译成人话；按需查看 Slurm 各分区的空闲 CPU / GPU / DCU；保留 7 天的历史记录，带工作目录。PBS Pro、OpenPBS、Torque 也支持。
+- **一眼看完所有服务器**：鼠标移到刘海上，每台服务器一张卡片：运行数、排队数、CPU、内存、GPU。空闲的机器自动合并成一行；支持刘海 / 灵动岛与桌面小章鱼两种显示方式。
+- **内置 AgentIsland**：点一下顶部切换，在同一个刘海里查看本机（CC Switch / 本地日志）和远端服务器（只读 SSH）的 AI 编程助手 Token 用量、24 小时 / 7 天 / 30 天趋势、模型费用与性能，以及 Claude Code、Codex、OpenCode、Antigravity 等工具的实时会话和计划进度。
+- **真实进度，而不只是 "RUNNING"**：按工作目录里的文件识别 NEP、WPT、HyFF、TorchNEP、MACE、DeePMD-kit、GPUMD、VASP、LAMMPS，显示进度、速度和剩余时间，还有 loss 曲线，VASP 结构优化的能量 / 最大力曲线与 NEB 能垒图。
+- **好好对待 Slurm 和 PBS**：数组作业合并成一条分段进度条；排队原因翻译成人话；按需查看 Slurm 各分区的空闲 CPU / GPU / DCU（支持按 GPU / CPU 排序和仅看有空闲）；保留 7 天跨服务器历史记录，带工作目录和失败日志末尾预览。PBS Pro、OpenPBS、Torque 也支持。
 - **只看你关心的**：可以让一台服务器只显示某些目录（比如 `~/projects/LLZO`）下的作业和进程。
-- **听得见的提醒**：刘海弹窗，成功和失败是两种提示音。就算集群没开作业记录，也能分辨正常结束还是提前退出。可以给重要的任务点星、只提醒关注的任务，还有勿扰时段。
+- **听得见的提醒**：刘海弹窗，成功和失败是两种提示音，进度长时间不动（30 分钟 – 4 小时可调）也能发卡住提醒；就算集群没开作业记录，也能分辨正常结束还是提前退出。支持只提醒关注的任务、勿扰时段，以及可分项勾选的 Agent 桌面提醒（弹窗悬停直达会话页）。
 - **手机上也能收到**：粘贴企业微信群机器人的 Webhook，关注的任务（或全部任务）结束、失败时，会给企业微信 / 微信发一条详细的消息。消息由电脑发出，手机不连服务器。
 - **花了多少钱**：按分区填单价，按调度系统分配的资源估算每个作业、每天、每月的费用。
 - **你自己的程序也行**：写一条自定义规则（文件名 + 关键字或正则），在设置里就能对着服务器上的真实目录当场测试。
@@ -52,11 +53,13 @@
 | 软件 | 判断依据 | 你能看到 |
 |---|---|---|
 | **NEP / GNEP** | `loss.out` + `nep.in` / `gnep.in` | 代数、各项 loss、速度、剩余时间、loss 曲线 |
+| **WPT** | `nep.in` + `loss.out` | epoch、误差曲线 |
+| **HyFF** | `metrics.jsonl` + 训练日志 | epoch、batch 进度、损失曲线 |
 | **TorchNEP** | 表头是 `# epoch  loss …` 的 `loss.out` | epoch、各项误差、速度、剩余时间、误差曲线 |
 | **MACE** | `logs/*.log` | epoch / `max_num_epochs`、验证集误差和曲线 |
 | **DeePMD-kit** | `lcurve.out` + 日志 / `input.json` | 步数、能量 / 力误差、E / F / V 曲线（TensorFlow 和 PyTorch 后端） |
 | **GPUMD** | `run.in` + `neighbor.out` / `thermo.out` | 步数、速度、剩余时间 |
-| **VASP** | `INCAR` + `OSZICAR` | MD 显示百分比 · 结构优化显示离子步和能量曲线 · 单点显示电子步 |
+| **VASP** | `INCAR` + `OSZICAR` + `OUTCAR` | MD 显示百分比 · 结构优化显示离子步、能量与最大力曲线（EDIFFG） · NEB 显示能垒图 · 单点显示电子步 |
 | **LAMMPS** | `log.lammps` | 最后一段 `run` 的步数；以 `Total wall time` 判断正常结束 |
 | **其他程序** | 自定义规则 | 程序输出的任意"当前 / 目标"，比如 `epoch 37/100` |
 
@@ -64,7 +67,7 @@
 
 ## 桌面副屏
 
-想把任务进度放在桌上随时看？**ServerIsland 桌面副屏**是一块 2.16 寸 AMOLED 触摸小屏，已刷好固件，插上 USB 就能和电脑上的 ServerIsland 连起来：任务进度、服务器资源、AI 用量、Claude Code / Codex / OpenCode 的状态一眼看清，需要你出手时"叮咚"一声。Mac / Windows 支持 USB 和蓝牙，Linux 支持 USB；服务器上同样什么都不用装。
+想把任务进度放在桌上随时看？**ServerIsland 桌面副屏**是一块 2.16 寸 AMOLED 触摸小屏，已刷好固件，插上 USB 就能和电脑上的 ServerIsland 连起来：任务进度、服务器资源、费用、AI 用量、Claude Code / Codex / OpenCode / Antigravity 的状态一眼看清，需要你出手时"叮咚"一声。Mac / Windows 支持 USB 和蓝牙，Linux 支持 USB；服务器上同样什么都不用装。
 
 <table>
   <tr>
@@ -95,7 +98,7 @@
 - **Windows**：解压到任意位置，双击 `ServerIsland.exe`。如果出现"Windows 已保护你的电脑"，点 **更多信息 → 仍要运行**。
 - **Linux**：`tar xzf ServerIsland-*.tar.gz && ./ServerIsland`。GNOME 需要装 AppIndicator 扩展才能看到托盘图标。
 
-Windows 和 Linux 上没有刘海：ServerIsland 挂在屏幕顶部正中，也可以变成待在桌面上的小章鱼 Tako（*设置 → 通用 → 显示方式*），两种方式都有托盘图标。
+macOS、Windows 和 Linux 都支持在 *设置 → 通用 → 显示方式* 中切换“刘海 / 灵动岛”和可拖动的“桌面小章鱼 Tako”，外接显示器或无刘海屏幕同样顺手，且均有菜单栏 / 托盘图标。
 
 ## 使用
 
@@ -105,7 +108,7 @@ Windows 和 Linux 上没有刘海：ServerIsland 挂在屏幕顶部正中，也�
 
 想先看看效果？用几台假服务器启动演示模式：macOS 上 `open /Applications/ServerIsland.app --args --demo`，Windows 上 `ServerIsland.exe --demo`，Linux 上 `./ServerIsland --demo`。
 
-**[使用手册](https://zhyan0603.github.io/ServerIsland/manual.html)** 介绍了密码 / 动态口令登录、提醒、推送到手机、估算费用、桌面副屏、自定义进度规则和常见问题；**[功能详解](https://zhyan0603.github.io/ServerIsland/features.html)** 介绍了 ServerIsland 能做的每一件事。
+**[使用手册](https://zhyan0603.github.io/ServerIsland/manual.html)** 介绍了密码 / 动态口令登录、提醒、AgentIsland、推送到手机、估算费用、桌面副屏、自定义进度规则和常见问题；**[功能详解](https://zhyan0603.github.io/ServerIsland/features.html)** 介绍了 ServerIsland 能做的每一件事。
 
 <details>
 <summary><b>让自己的脚本上报进度</b></summary>
@@ -149,6 +152,10 @@ si-progress train done
   <tr>
     <td width="50%" align="center"><img src="./docs/screenshots/zh/expanded.png" alt="展开的面板，每台服务器一张卡片"><br><sub><b>一眼看完所有服务器</b>：每台一张卡片，空闲的合并成一行</sub></td>
     <td width="50%" align="center"><img src="./docs/screenshots/zh/alerts.png" alt="完成提醒和失败提醒"><br><sub><b>提醒</b>：完成和失败各有一种提示音</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="./docs/screenshots/zh/agents.png" alt="AgentIsland 用量总览：今日、7 天与按模型统计"><br><sub><b>AgentIsland 用量</b>：本机与远端 Token、模型费用、缓存命中与性能</sub></td>
+    <td width="50%" align="center"><img src="./docs/screenshots/zh/agents-sessions.png" alt="AgentIsland 实时会话与计划进度"><br><sub><b>AgentIsland 会话</b>：多工具实时状态、计划清单与一键复制恢复命令</sub></td>
   </tr>
   <tr>
     <td width="50%" align="center"><img src="./docs/screenshots/zh/detail-nep.png" alt="NEP 训练详情和实时 loss 曲线"><br><sub><b>NEP 训练</b>：进度、剩余时间、实时 loss 曲线和日志末尾</sub></td>

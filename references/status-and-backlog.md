@@ -110,6 +110,15 @@
    - **版本号升至 `0.6.0`**（Swift `Info.plist` / C# `Directory.Build.props` / 官网 `config.js` & `index.html` / `CHANGELOG.md`），跨平台版（`cross/`）全量同步。
    - **ESP32 副屏同步远端 Agent 用量与会话**（Swift / C# `DisplayLink` + 固件 `0.4.12`）：`sendAIUsage` 改为合并本机与全部远端（附带 CC Switch 单价推算、`month >= week` 补齐与纯远端 7 天回退），新增 `sources[]` 给副屏 `page_ai.cpp` 展示“按来源”分布页；`page_agents.cpp` 展示远端主机胶囊标签；远端采集到达或变化时立即刷新副屏（无需等 3 分钟/30 秒周期）。
 
+36. 2026-12-13（两个版本，v0.6.0 完善 + 官网 / README 同步）：
+   - **修复 CC Switch 模型价格匹配**：修复 `proxy_request_logs` 分项成本列为 0 而 `total_cost_usd > 0`（如 `opencode_session` 的 `step-5`）时直接跳过模型的问题，增加逐模型回退推算；支持 `usage_daily_rollups` 历史单价兜底、`model_pricing` 变更自动失效缓存、`display_name` 别名、多层 provider 前缀（`lastIndex(of: "/")`）、日期后缀（`YYYYMMDD`/`YYYYMM`/`YYMM`）、发布/推理档位后缀（`-preview` / `-xhigh` / `-tiered-high` / `(Medium)` 等）和字母数字连字符归一化（`Step5` ↔ `step-5-preview`），绝不误混 `mini`/`flash`/`pro` 等不同规格。
+   - **弹窗上下文跳转与 Agent Tako**：Agent 弹窗显示 Agent 版 Tako，悬停展开时直接进入 AgentIsland 的**会话**页（服务器弹窗展开进入 ServerIsland）；修复 `IslandController` / `IslandWindow` 悬停命中未传入 `agentMode` 的问题。
+   - **Agent 桌面提醒分项开关**：设置 → Agent 开启桌面提醒后，可分别勾选“需要你确认 / 回答完了 / 出错”（向后兼容，默认全开）。
+   - **卡住提醒阈值可调**：设置 → 通用 → 提醒 新增 `stalledMinutes` 档位选择（30 分钟 / 1 小时 / 2 小时 / 4 小时，默认 30 分钟）。
+   - **分区页排序与空闲筛选**：Slurm 分区页新增 `[GPU/DCU | CPU]` 排序切换与“仅看有空闲”筛选按钮。
+   - **官网与 README 同步更新**：更新 `site/{index,manual,features}.html`、`site/css/style.css`、`scripts/site_shots.sh`、`scripts/readme_compose.py`、`README.md`、`README.en.md`，补齐 AgentIsland、macOS 桌面小章鱼、7 款计算软件、VASP NEB/最大力、7 天跨服务器历史与失败预览、分区筛选与可调卡住提醒。
+   - 维护者明确暂不需要：Gemini CLI、无 CC Switch 时的本地价格兜底表、飞书等其他推送渠道、详情页日志筛选、右键复制工作目录。
+
 ## 跨平台版待办
 - 降低空闲 CPU（Mac 上试用版 3–4%），详见 `cross-platform.md` 的"已知问题"。
 - Linux 真机测试（用户自己测；USB 副屏和 Windows BLE 已在前期接入 `DisplayLink.cs` / `WinBle.cs`）。

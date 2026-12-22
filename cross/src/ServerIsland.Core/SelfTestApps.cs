@@ -59,10 +59,11 @@ public static class SelfTestApps
 
             """;
         var relax = Detect(Make("vasp-relax", new() { ["INCAR"] = "ibrion=2; nsw=200\nEDIFFG = -0.01 # force\n", ["OSZICAR"] = oszRelax,
-                                                      ["OUTCAR"] = "...\n General timing and accounting informations for this job:\n Total CPU time used (sec): 1.0\n" }));
+                                                      ["OUTCAR"] = " energy  without entropy= -440.2 energy(sigma->0) = -440.25\n FORCES: max atom, RMS 0.008 0.003\n reached required accuracy - stopping structural energy minimisation\n General timing and accounting informations for this job:\n Total CPU time used (sec): 1.0\n" }));
         check(relax?.Vasp == VaspMode.Relax && relax.Current == 3 && relax.Total == null && relax.Fraction == null
               && relax.EndMarker == true && relax.Finished, "VASP 结构优化：只显示离子步（小写、分号、注释）");
 
+        check(relax?.FinalEnergy == -440.25 && relax.FinalForce == 0.008 && relax.Converged, "VASP：读取末次能量、最大力和明确收敛标记");
         var scf = Detect(Make("vasp-scf", new() { ["INCAR"] = "ENCUT = 500\n", ["OSZICAR"] = "DAV:   1  0.1E+03\nDAV:  11  0.1E+03\nRMM:  12  0.1E+03\n" }));
         check(scf?.Vasp == VaspMode.Scf && scf.Current == 12 && scf.EndMarker == null, "VASP 单点：电子步");
 
@@ -188,7 +189,58 @@ public static class SelfTestApps
         var rc = rCache == null ? null : AppCurves.Curve(rSrc, rCache.Rows, rCache.Extra);
         check(rc != null && rc.SeriesList[0].Points.Select(p => p.Item1).SequenceEqual([100.0, 200, 300, 350]), "曲线：NEP 续跑按行累加代数（每段的 output_interval）");
         var rNep = Detect(restartDir);
-        check(rNep?.Kind == AppKind.Nep && rNep.Current == 50 && rNep.Total == 1000, "NEP：刚续跑、末尾是 # 表头时取最后一行数据");
+        check(rNep?.Kind == AppKind.Nep && rNep.Current == 50 && rNep.Total == 1000 && rNep.Unit == Lang.L("代", "gen"), "NEP：刚续跑、末尾是 # 表头时取最后一行数据");
+
+        // WPT：与 NEP 共用 nep.in + loss.out，但按 epoch 训练（默认 800），loss.out 带 `# columns epoch loss ... lr`
+        const string wptHeader = "# format_version 1\n# output_interval 10\n# columns epoch loss L1 L2 rmse_energy_train rmse_force_train rmse_virial_train rmse_energy_test rmse_force_test rmse_virial_test lr\n";
+        var wptDir = Make("wpt", new()
+        {
+            ["nep.in"] = "type 4 Li La Zr O\r\nepoch 600\r\ntotal_stage 2\r\nstage1 1\r\nstage2 301\r\n",
+            ["loss.out"] = wptHeader
+                + "1 0.28 0.55 0.69 0.26 0.53 0.35 0.25 0.52 0.34 0.01\n"
+                + "10 0.10 0.79 1.08 0.14 0.31 0.17 0.25 0.52 0.34 0.01\n"
+                + "130 0.05 1.27 1.78 0.06 0.22 0.07 0.07 0.23 0.08 0.01\n",
+            ["log"] = "Wisevolve Potential Trainer (WPT)\nStarted running WPT.\nEpoch 130\n",
+        });
+        var wpt = Detect(wptDir);
+        check(wpt?.Kind == AppKind.Wpt && wpt.Unit == "epoch" && wpt.Current == 130 && wpt.Total == 600 && wpt.HasTarget
+              && wpt.Losses.Select(l => l.Label).SequenceEqual(["Loss", "L1", "L2", "Energy", "Force", "Virial", "E-test", "F-test", "V-test", "lr"])
+              && wpt.EndMarker == null, "WPT：nep.in epoch + loss.out 表头与 lr 列");
+        File.WriteAllText(wptDir + "/log", "Wisevolve Potential Trainer (WPT)\nStarted running WPT.\nFinished running WPT.\n");
+        var wptDone = Detect(wptDir);
+        check(wptDone?.EndMarker == true && wptDone.Finished, "WPT：Finished running WPT. 提前收敛结束标记");
+        File.SetLastWriteTimeUtc(wptDir + "/log", DateTime.UtcNow.AddMinutes(-2));
+        File.WriteAllText(wptDir + "/wpt2.log", "Wisevolve Potential Trainer (WPT)\nStarted running WPT.\nEpoch 10\n");
+        check(Detect(wptDir)?.EndMarker == null, "WPT：新运行日志未结束时不被旧日志的完成标记误判");
+        var wptDef = Detect(Make("wpt-default", new()
+        {
+            ["nep.in"] = "type 2 O H\noptimizer adamw 0.01 0.003\n",
+            ["loss.out"] = wptHeader + "20 0.08 0.2 0.3 0.01 0.09 0.02 0 0 0 0.01\n",
+        }));
+        check(wptDef?.Kind == AppKind.Wpt && wptDef.Current == 20 && wptDef.Total == 800 && !wptDef.HasTarget
+              && wptDef.Losses.Select(l => l.Label).SequenceEqual(["Loss", "L1", "L2", "Energy", "Force", "Virial", "lr"]),
+              "WPT：nep.in 未写 epoch 时默认 800（hasTarget=false），无测试集隐藏 -test 列");
+        const string qnepHeader = "# format_version 1\n# output_interval 10\n# columns epoch loss L1 L2 rmse_energy_train rmse_force_train rmse_virial_train rmse_charge_train rmse_bec_train rmse_energy_test rmse_force_test rmse_virial_test rmse_charge_test rmse_bec_test lr\n";
+        var wptQ = Detect(Make("wpt-qnep", new()
+        {
+            ["nep.in"] = "type 2 O H\nmodel qnep1\nepoch 400\n",
+            ["loss.out"] = qnepHeader + "50 0.05 0.1 0.2 0.01 0.08 0.02 0.03 0.04 0.02 0.09 0.03 0.04 0.05 0.005\n",
+        }));
+        check(wptQ?.Kind == AppKind.Wpt && wptQ.Total == 400 && wptQ.Losses.Any(l => l.Label == "Charge" && l.V == 0.03)
+              && wptQ.Losses.Any(l => l.Label == "Z-test" && l.V == 0.05) && wptQ.Losses[^1].Label == "lr",
+              "WPT qNEP：15 列带 Charge / BEC / lr 解析");
+        var wptNoHdr = Detect(Make("wpt-nohdr", new()
+        {
+            ["nep.in"] = "type 2 O H\nepoch 200\n",
+            ["loss.out"] = "50 0.08 0.2 0.3 0.01 0.09 0.02 0 0 0 0.01\n",
+        }));
+        check(wptNoHdr?.Kind == AppKind.Wpt && wptNoHdr.Current == 50 && wptNoHdr.Total == 200 && wptNoHdr.HasTarget,
+              "WPT：无 # columns 表头但 nep.in 写 epoch 时仍识别为 WPT");
+        var wptSrc = new AppCurves.Source(wptDir + "/loss.out", AppCurves.CurveKind.Loss, AppKind.Wpt);
+        var wptCache = AppCurves.Merge(Bash(AppCurves.Script(wptSrc, 0, "")), new CurveCache());
+        var wptC = wptCache == null ? null : AppCurves.Curve(wptSrc, wptCache.Rows, wptCache.Extra);
+        check(wptC?.XLabel == "epoch" && wptC.SeriesList.Select(s => s.Name).SequenceEqual(["Loss", Lang.L("能量", "Energy"), Lang.L("力", "Force"), Lang.L("维里", "Virial")])
+              && wptC.SeriesList[0].Points.Select(p => p.Item1).SequenceEqual([1.0, 10, 130]), "曲线：WPT 横轴按实际 epoch 绘制");
 
         // TorchNEP：loss.out 在输出目录（默认 output/）里，带表头；总 epoch 取自 output.log
         const string tnHeader = "# epoch  loss  rmse_e(eV/atom)  rmse_f(eV/A)  rmse_v(eV/atom)  rmse_stress(GPa)\n";
@@ -218,7 +270,7 @@ public static class SelfTestApps
         const string dpHeader = "# step      mae_e_val   mae_e_trn     mae_f_val   mae_f_trn     mae_v_val   mae_v_trn      rmse_val    rmse_trn   lr\n# If there is no available reference data, rmse_*_{val,trn} will print nan\n";
         var dpDir = Make("deepmd", new()
         {
-            ["input.json"] = """{"training": {"num_epochs": 100, "disp_file": "lcurve.out"}}""",
+            ["input.json"] = """{"model":{"descriptor":{"type":"dpa3"}}, "training": {"num_epochs": 100, "disp_file": "lcurve.out"}}""",
             ["lcurve.out"] = dpHeader + "      1      2.79e-01    3.64e-01      3.00e+00    4.86e+00      2.82e-01    4.39e-01      7.93e+00    1.03e+01    6.0e-05\n"
                 + "    500      1.20e-01    1.30e-01      9.00e-01    9.50e-01      1.00e-01    1.10e-01      4.00e+00    4.20e+00    1.0e-04\n"
                 + dpHeader + "  20000      1.26e-02    1.83e-02      1.90e-01    1.73e-01      2.52e-02    2.02e-02      2.00e+00    1.92e+00    2.9e-04\n",
@@ -226,7 +278,7 @@ public static class SelfTestApps
             ["log"] = "[2026-11-06 20:04:32,900] DEEPMD INFO    Computed num_steps=3016700 from num_epoch=100.0 and total_numb_batch=30167.\n[2026-11-06 20:04:32,933] DEEPMD INFO    Start to train 3016700 steps.\n[2026-11-06 20:05:00,000] DEEPMD INFO    Batch   20000: total wall time = 64.75 s\n",
         });
         var dp = Detect(dpDir);
-        check(dp?.Kind == AppKind.DeepMd && dp.Current == 20000 && dp.Total == 3016700 && dp.HasTarget && dp.DataFile == "lcurve.out"
+        check(dp?.Kind == AppKind.DeepMd && dp.DpaVersion == 3 && dp.Current == 20000 && dp.Total == 3016700 && dp.HasTarget && dp.DataFile == "lcurve.out"
               && dp.Losses.Take(3).Select(l => l.Label).SequenceEqual(["MAE E val", "MAE F val", "MAE V val"]) && dp.Losses[^1].Label == "lr"
               && dp.Losses[0].V == 0.0126 && dp.EndMarker == null,
               "DeePMD：lcurve.out（续跑时重复的表头）+ 日志里的总步数");
@@ -280,6 +332,67 @@ public static class SelfTestApps
         var mc = mCache == null ? null : AppCurves.Curve(mSrc, mCache.Rows, mCache.Extra);
         check(mCache?.Rows.Count == 3 && mc != null && mc.SeriesList.Select(x => x.Name).SequenceEqual(["Loss", "RMSE E", "RMSE F"])
               && mc.SeriesList[^1].Points.Select(p => p.Item1).SequenceEqual([0.0, 5, 10]), "曲线：MACE 验证集误差（跳过 Initial）");
+
+        // HyFF：第 1 轮读日志里的每步 loss；写满 2 条 metrics.jsonl 后切到按 epoch 的 Loss + 验证 MAE 双曲线
+        var hyffCfg = "{\n  \"config\": {\n    \"epochs\": 100,\n    \"ewald_cache_mib\": 2048,\n    \"muon_lr_ratio\": 1.0\n  }\n}\n";
+        var hyffLog1 = """
+            Host: demo-gpu | Start: 2026-12-16 06:11:36
+            === HyFF Unified Trainer (scratch (mat-pro-turbo)) ===
+              ep   1/100 [  200/1000] loss=40.0000 (e=0.3000 f=2.0000 s=0.01500) lr=6.00e-06 g=12.00 | 64.0ms/st
+              ep   1/100 [  400/1000] loss=30.0000 (e=0.2000 f=1.5000 s=0.01000) lr=1.20e-05 g=15.00 | 64.0ms/st
+
+            """;
+        var hyffDir = Make("hyff", new() { ["train_config.json"] = hyffCfg, ["log"] = hyffLog1 });
+        var hyff1 = Detect(hyffDir);
+        check(hyff1?.Kind == AppKind.Hyff && hyff1.Batch == "400/1000" && hyff1.Current == 0.4 && hyff1.Total == 100 && hyff1.DataFile == "log"
+              && hyff1.Losses.FirstOrDefault()?.Label == "Loss" && hyff1.Losses.FirstOrDefault()?.V == 30.0 && hyff1.EndMarker == null,
+              "HyFF：第 1 轮尚未生成 metrics.jsonl 时从日志识别");
+        var hyffSrc = new AppCurves.Source(hyffDir + "/metrics.jsonl", AppCurves.CurveKind.Loss, AppKind.Hyff);
+        var hyffCache = AppCurves.Merge(Bash(AppCurves.Script(hyffSrc, 0, "")), new CurveCache());
+        var hyffStepC = hyffCache == null ? [] : AppCurves.Curves(hyffSrc, hyffCache.Rows, hyffCache.Extra);
+        check((hyffCache?.Head.StartsWith("step|") ?? false) && hyffStepC.Count == 1
+              && hyffStepC[0].SeriesList.Select(s => s.Name).SequenceEqual(["Loss", "E", "F", "S"])
+              && hyffStepC[0].SeriesList[0].Points.Select(p => p.Item1).SequenceEqual([0.2, 0.4]),
+              "曲线：HyFF 第 1 轮回退到日志每步 loss");
+        const string m1 = """{"epoch": 1, "step": 1000, "train_loss": 20.5, "valid": {"loss": 16.2, "energy_mae_meV_atom": 50.0, "force_mae_meV_A": 300.0, "stress_mae_GPa": 1.2}, "early_stopped": false}""";
+        const string m2 = """{"epoch": 2, "step": 2000, "train_loss": 10.2, "valid": {"loss": 8.4, "energy_mae_meV_atom": 22.0, "force_mae_meV_A": 140.0, "stress_mae_GPa": 0.5}, "early_stopped": false}""";
+        File.WriteAllText(hyffDir + "/metrics.jsonl", m1 + "\n" + m2 + "\n");
+        var hyffLog2 = hyffLog1 + """
+            [Epoch   1/100] train_loss=20.5000 | E_MAE=50.000 (RMSE=70.000) meV/at | F_MAE=300.00 (RMSE=500.00) meV/A | S_MAE=7.500 meV/A^3 (1.200 GPa)
+            [Epoch   2/100] train_loss=10.2000 | E_MAE=22.000 (RMSE=30.000) meV/at | F_MAE=140.00 (RMSE=250.00) meV/A | S_MAE=3.120 meV/A^3 (0.500 GPa)
+              ep   3/100 [  250/1000] loss=8.1234 (e=0.0500 f=0.4000 s=0.00200) lr=2.00e-05 g=20.00 | 64.0ms/st
+
+            """;
+        File.WriteAllText(hyffDir + "/log", hyffLog2);
+        var hyff2 = Detect(hyffDir);
+        check(hyff2?.Kind == AppKind.Hyff && hyff2.Current == 2.25 && hyff2.Total == 100
+              && hyff2.Losses.Select(l => l.Label).SequenceEqual(["Train", "Val", "MAE E", "MAE F", "MAE S"])
+              && hyff2.Losses[0].V == 8.1234 && hyff2.Losses[1].V == 8.4 && hyff2.Losses[3].V == 140.0,
+              "HyFF：metrics.jsonl + 当前 epoch 实时进度与 batch loss");
+        var transOut = Bash(AppCurves.Script(hyffSrc, hyffCache?.LineCount ?? 0, hyffCache?.Head ?? ""));
+        hyffCache = hyffCache == null ? null : AppCurves.Merge(transOut, hyffCache);
+        var hyffEpC = hyffCache == null ? [] : AppCurves.Curves(hyffSrc, hyffCache.Rows, hyffCache.Extra);
+        check(transOut.Contains("reset=1") && (hyffCache?.Head.StartsWith("ep|") ?? false) && hyffEpC.Count == 2
+              && hyffEpC[0].SeriesList.Select(s => s.Name).SequenceEqual([Lang.L("训练", "Train"), Lang.L("验证", "Valid")])
+              && hyffEpC[1].SeriesList.Select(s => s.Name).SequenceEqual(["E", "F", "S"]) && hyffEpC[1].SeriesList[1].Points.Select(p => p.Item2).SequenceEqual([300.0, 140.0]),
+              "曲线：HyFF 写满 2 条 metrics.jsonl 后自动重置并画出 Loss + 验证 MAE 双曲线");
+        const string m3 = """{"epoch": 3, "step": 3000, "train_loss": 6.1, "valid": null, "early_stopped": true}""";
+        File.AppendAllText(hyffDir + "/metrics.jsonl", m3 + "\n");
+        hyffCache = hyffCache == null ? null : AppCurves.Merge(Bash(AppCurves.Script(hyffSrc, hyffCache.LineCount, hyffCache.Head)), hyffCache);
+        check(hyffCache?.Rows.Count == 3 && hyffCache.Rows[^1][2] == -1, "曲线：HyFF 增量读取新增行（valid: null 占位不移位）");
+        var hyffStop = Detect(hyffDir);
+        check(hyffStop?.EndMarker == true && hyffStop.Finished && hyffStop.Losses[1].V == 8.4,
+              "HyFF：early_stopped=true 判定正常结束；valid=null 时沿用最近一次验证指标");
+        var hyffNoValDir = Make("hyff-noval", new()
+        {
+            ["train_config.json"] = hyffCfg,
+            ["metrics.jsonl"] = """{"epoch": 1, "step": 100, "train_loss": 5.0, "valid": null}""" + "\n" + """{"epoch": 2, "step": 200, "train_loss": 3.0, "valid": null}""" + "\n",
+        });
+        var hyffNV = Detect(hyffNoValDir);
+        var hyffNVC = AppCurves.Curves(new AppCurves.Source(hyffNoValDir + "/metrics.jsonl", AppCurves.CurveKind.Loss, AppKind.Hyff), [[1, 5, -1, -1, -1, -1], [2, 3, -1, -1, -1, -1]]);
+        check(hyffNV?.Current == 2 && hyffNV.Losses.Select(l => l.Label).SequenceEqual(["Loss"]) && hyffNVC.Count == 1,
+              "HyFF：无验证集时只显示 Train Loss 和单张曲线");
+        check(Detect(Make("hyff-other", new() { ["train_config.json"] = """{"epochs": 10}""" })) == null, "HyFF：非 HyFF 的 train_config.json 不误识别");
 
         // 完整的轮询脚本（含两条规则）语法正确
         var saved = ProgressRule.Active;

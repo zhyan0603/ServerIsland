@@ -43,17 +43,19 @@ final class BLELink: NSObject {
         dropped()
     }
 
-    /// 发一段数据：按单次最大写入长度切块，一块写完（收到回应）再写下一块。
-    func write(_ data: Data) {
-        guard ready else { return }
+    /// 发一段数据：按单次最大写入长度切块，一块写完（收到回应）再写下一块。返回是否已入队。
+    @discardableResult
+    func write(_ data: Data) -> Bool {
+        guard ready, peripheral != nil, rxChar != nil else { return false }
         let kind = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["t"] as? String
         // 只替换尚未开始发送的完整快照，绝不删除半条 JSON 的分块。
         if let kind, ["hi", "snap", "ai", "agents", "history", "cal", "weather", "screen"].contains(kind) {
             pending.removeAll { $0.kind == kind }
         }
-        guard pending.count < 64 else { reconnect(); return }
+        guard pending.count < 64 else { reconnect(); return false }
         pending.append(Message(data: data, kind: kind))
         pump()
+        return true
     }
 
     private func pump() {

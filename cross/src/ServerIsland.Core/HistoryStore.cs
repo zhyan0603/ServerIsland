@@ -144,6 +144,9 @@ public sealed class HistoryStore
         {
             e.Dir ??= byId.GetValueOrDefault(e.Id)?.Dir;
             e.Note ??= byId.GetValueOrDefault(e.Id)?.Note;
+            e.Speed ??= byId.GetValueOrDefault(e.Id)?.Speed;
+            e.Gpus ??= byId.GetValueOrDefault(e.Id)?.Gpus;
+            e.Result ??= byId.GetValueOrDefault(e.Id)?.Result;
             e.ErrorTail ??= byId.GetValueOrDefault(e.Id)?.ErrorTail;
         }
         return server.Concat(local.Where(e => !ids.Contains(e.Id))).OrderByDescending(e => e.EndedAt).ToList();

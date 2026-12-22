@@ -18,10 +18,12 @@ public sealed class RulesPage(SettingsWindow window, SettingsKit k, ConfigStore 
         var col = new StackPanel();
         col.Children.Add(k.Text(L("进度识别", "Progress Detection"), 22, FontWeight.Bold).Margin2(2, 0, 0, 16));
         col.Children.Add(k.Section(L("内置识别", "Built-in"), "atom", Color.Parse("#14B8A6"), [
-            Builtin("NEP / GNEP", "loss.out + nep.in / gnep.in", L("代数 / epoch，目标取自 nep.in / gnep.in", "Generation / epoch; target from nep.in / gnep.in")),
+            Builtin("NEP / GNEP", "loss.out + nep.in / gnep.in", L("SNES 按代数（generation），GNEP 按 epoch；目标取自 nep.in / gnep.in", "SNES uses generation, GNEP uses epochs; target from nep.in / gnep.in")),
+            Builtin("WPT", "loss.out + nep.in", L("epoch，目标取自 nep.in 的 epoch（默认 800），支持完成标记识别", "Epochs; target from epoch in nep.in (default 800), with completion detection")),
             Builtin("TorchNEP", "loss.out + output.log", L("epoch，目标取自 output.log / nep.in；loss.out 可以在 output/ 等子目录里", "Epochs; target from output.log / nep.in; loss.out may be in a subfolder such as output/")),
             Builtin("MACE", "logs/*.log", L("epoch，目标是 max_num_epochs（取自 _debug.log）", "Epochs; target is max_num_epochs (from _debug.log)")),
             Builtin("DeePMD", "lcurve.out", L("步数，目标取自日志的 Start to train N steps 或输入 JSON 的 numb_steps", "Steps; target from \"Start to train N steps\" in the log or numb_steps in the input JSON")),
+            Builtin("HyFF", "train_config.json + metrics.jsonl", L("epoch，目标取自 train_config.json；支持 Loss 与验证 MAE 曲线", "Epochs; target from train_config.json; plots Loss and validation MAE curves")),
             Builtin("GPUMD", "run.in + neighbor.out / thermo.out", L("步数，目标是 run.in 里所有 run 之和", "Steps; target is the sum of run in run.in")),
             Builtin("VASP", "INCAR + OSZICAR", L("MD 显示百分比；结构优化显示离子步，单点显示电子步", "MD shows a percentage; relaxation shows ionic steps, SCF shows electronic steps")),
             Builtin("LAMMPS", "log.lammps", L("最后一段 run 的步数；minimize 等不常见写法不显示", "Steps of the last run; minimize and unusual setups are skipped")),

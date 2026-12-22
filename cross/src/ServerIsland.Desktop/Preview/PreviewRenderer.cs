@@ -134,6 +134,9 @@ public static class PreviewRenderer
         // VASP 结构优化：能量和最大力两张图并排（自查用，字段沿用上一张）
         if (st.PageState is JobDetailState jd)
         {
+            jd.ExpandedChart = 0;
+            Save(IslandScene(IslandMode.Expanded, st), "page-job-expanded");
+            jd.ExpandedChart = null;
             jd.Curves = DemoData.Curves(new AppProgress { Kind = AppKind.Vasp, Dir = DemoData.Home + "/LiCoO2/relax-hse", Vasp = VaspMode.Relax });
             Save(IslandScene(IslandMode.Expanded, st), "page-job-detail-vasp");
             // 共轭梯度（IBRION=2）的真实走势：最大力上下跳，按能量收敛（EDIFFG 默认 0.001）。数值来自一个真实的分子优化。
@@ -247,6 +250,8 @@ public static class PreviewRenderer
         st = new IslandState { Hovering = true };
         st.OpenAllJobs();
         Save(IslandScene(IslandMode.Expanded, st), "page-all-jobs");
+        st.Jobs = new JobsFilter(Timeline: true);
+        Save(IslandScene(IslandMode.Expanded, st), "page-jobs-calendar");
         st = new IslandState { Hovering = true };
         st.OpenAllJobs();
         st.PageState = new AllJobsState { ShowHistory = true };
@@ -277,6 +282,9 @@ public static class PreviewRenderer
         st.ToggleAgentMode();
         Save(IslandScene(IslandMode.Expanded, st), "page-agents");
         Save(IslandScene(IslandMode.Collapsed, st, 760, 120), "agents-collapsed");
+        st = new IslandState { Hovering = true, AgentModelPerf = true };
+        st.ToggleAgentMode();
+        Save(IslandScene(IslandMode.Expanded, st), "page-agents-perf");
         st = new IslandState { Hovering = true, AgentSessionsTab = true };
         st.ToggleAgentMode();
         Save(IslandScene(IslandMode.Expanded, st), "page-agents-sessions");
@@ -319,9 +327,9 @@ public static class PreviewRenderer
             Save(pw2, "cross-pet");
         }
         var pets = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 18, Margin = new Thickness(20) };
-        foreach (var mood in Enum.GetValues<PetMood>())
+        foreach (var mood in Enum.GetValues<PetMood>().Where(m => m != PetMood.LongTraining))
             pets.Children.Add(new PetView(mood, PetWindow.SpriteSize) { VerticalAlignment = VerticalAlignment.Center });
-        var pw = new Window { Width = 460, Height = 100, Content = new Grid { Background = Wallpaper(), Children = { pets } } };
+        var pw = new Window { Width = 1240, Height = 100, Content = new Grid { Background = Wallpaper(), Children = { pets } } };
         pw.Show();
         Save(pw, "pet-moods");
 

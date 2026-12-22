@@ -4,16 +4,38 @@ import SwiftUI
 /// 有 bars（NEB 每个像点的力）时：柱子用自己的纵轴（0 到最大值），只占图的下半部分，threshold 虚线画在柱子的纵轴上
 /// 并在右端标"EDIFFG"，免得被看成能量；低于目标的柱子是绿色、高于的是琥珀色。
 struct CurveChart: View {
-    var curve: AppCurve
-    /// 两张图并排时省掉右上角的"离子步 N"，标题行放得下。
-    var compact = false
+    let source: AppCurve
+    @State private var hidden = Set<Int>()
+    @State private var span = 0
+    @State private var cursor: CGFloat?
+    let compact: Bool
+    let enlarged: Bool
+    let toggleSize: () -> Void
+
+    init(curve: AppCurve, compact: Bool, enlarged: Bool, toggleSize: @escaping () -> Void) {
+        source = curve
+        self.compact = compact
+        self.enlarged = enlarged
+        self.toggleSize = toggleSize
+    }
+
+    private var curve: AppCurve {
+        var result = source
+        let last = source.series.compactMap { $0.points.last?.x }.max() ?? 0
+        for index in result.series.indices {
+            if hidden.contains(index) { result.series[index].points = [] }
+            else if span > 0 { result.series[index].points.removeAll { $0.x <= last - CGFloat(span) } }
+        }
+        return result
+    }
+
     static let colors: [Color] = [Theme.mint, Theme.cyan, Theme.amber, Theme.violet]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 Text(curve.title).font(Theme.rounded(10.5, .semibold)).foregroundStyle(Theme.secondary).lineLimit(1).fixedSize()
-                ForEach(Array(curve.series.enumerated()), id: \.offset) { i, s in
+                ForEach(Array(source.series.enumerated()), id: \.offset) { i, s in
                     HStack(spacing: 4) {
                         if s.markers {
                             Circle().fill(Self.colors[i % Self.colors.count]).frame(width: 5, height: 5)
@@ -27,6 +49,12 @@ struct CurveChart: View {
                     }
                     .font(Theme.rounded(9.5).monospacedDigit())
                     .fixedSize()
+                    .opacity(hidden.contains(i) ? 0.35 : 1)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if hidden.contains(i) { hidden.remove(i) }
+                        else if hidden.count + 1 < source.series.count { hidden.insert(i) }
+                    }
                 }
                 if let m = curve.bars.map(\.y).max() {
                     HStack(spacing: 4) {
@@ -42,10 +70,22 @@ struct CurveChart: View {
                     .fixedSize()
                 }
                 Spacer(minLength: 0)
-                if !compact, let x = curve.series.first?.points.last?.x {
+                if !compact && source.bars.isEmpty && source.series.contains(where: { ($0.points.last?.x ?? 0) > 100 }) {
+                    ForEach([100, 1000, 0], id: \.self) { count in
+                        Button(count == 0 ? L("全部", "All") : String(count)) { span = count }
+                            .buttonStyle(.plain).font(Theme.rounded(10, .medium))
+                            .foregroundStyle(span == count ? Theme.cyan : Theme.secondary)
+                    }
+                } else if !compact, let x = source.series.first?.points.last?.x {
                     Text(curve.xLabel + " " + AppProgress.compact(Double(x)))
                         .font(Theme.rounded(9.5).monospacedDigit()).foregroundStyle(Theme.tertiary)
                 }
+                Button(action: toggleSize) {
+                    Image(systemName: enlarged ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .frame(width: 18, height: 16)
+                }
+                .buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(Theme.secondary)
+                .help(enlarged ? L("收起曲线", "Collapse chart") : L("在详情内放大", "Expand in place"))
             }
             HStack(spacing: 6) {
                 VStack(alignment: .trailing) {
@@ -127,12 +167,43 @@ struct CurveChart: View {
                                   : L("EDIFFG < 0：所有原子的受力都小于这个值时优化结束（虚线）。", "EDIFFG < 0: the relaxation ends when every force is below this value (dashed line)."))
                         }
                     }
+                    .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        if case let .active(point) = phase { cursor = point.x } else { cursor = nil }
+                    }
+                    .overlay { if let cursor { crosshair(cursor, size: geo.size).allowsHitTesting(false) } }
+                    .onTapGesture(count: 2) { toggleSize() }
                 }
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+    }
+
+    @ViewBuilder private func crosshair(_ x: CGFloat, size: CGSize) -> some View {
+        let b = bounds
+        let target = b.minX + b.width * x / max(1, size.width)
+        let visible = curve.series
+        if let point = visible.flatMap(\.points).min(by: { abs($0.x - target) < abs($1.x - target) }), b.width > 0 {
+            let px = size.width * (point.x - b.minX) / b.width
+            let labels = visible.compactMap { series -> String? in
+                guard let y = series.points.first(where: { $0.x == point.x })?.y else { return nil }
+                return series.name + " " + String(format: "%.7g", Double(y))
+            }
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(Theme.secondary).frame(width: 1).offset(x: px)
+                ForEach(visible.indices, id: \.self) { i in
+                    if let y = visible[i].points.first(where: { $0.x == point.x })?.y {
+                        Circle().fill(Self.colors[i % Self.colors.count]).frame(width: 5, height: 5)
+                            .position(x: px, y: size.height * (1 - (ty(y) - b.minY) / b.height))
+                    }
+                }
+                Text(([source.xLabel + " " + AppProgress.compact(Double(point.x))] + labels).joined(separator: " · "))
+                    .font(Theme.mono(10)).foregroundStyle(Theme.text).padding(4).background(Color.black.opacity(0.92))
+                    .frame(maxWidth: .infinity, alignment: px < size.width / 2 ? .trailing : .leading)
+            }.frame(width: size.width, height: size.height, alignment: .topLeading)
+        }
     }
 
     /// 收敛判据：按能量（note）或按力（threshold，配虚线）。
@@ -161,7 +232,7 @@ struct CurveChart: View {
     /// 所有曲线共用的范围（已经换算到对数坐标时是指数）。有柱子时 threshold 属于柱子的纵轴，不算在内。
     private var bounds: CGRect {
         let pts = curve.series.flatMap(\.points)
-        guard let x0 = pts.map(\.x).min(), let x1 = pts.map(\.x).max() else { return .zero }
+        guard let x0 = pts.map(\.x).min(), let x1 = pts.map(\.x).max() else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
         let ys = pts.map { ty($0.y) } + (curve.bars.isEmpty ? (curve.threshold.map { [ty(CGFloat($0))] } ?? []) : [])
         var y0 = ys.min() ?? 0, y1 = ys.max() ?? 1
         if y1 - y0 < 1e-9 { y0 -= 0.5; y1 += 0.5 }

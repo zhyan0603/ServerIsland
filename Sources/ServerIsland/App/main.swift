@@ -157,13 +157,13 @@ if let i = arguments.firstIndex(of: "--partitions"), i + 1 < arguments.count {
 }
 
 // 开发用：读取某个目录的计算软件最终状态。  ServerIsland --final-state <ssh别名> <目录>
-// --curve <别名> <目录> [gnep|vasp|auto]：读取详情页曲线（两次，第二次应是增量、没有新行）；auto 先在目录上跑一次识别（TorchNEP / MACE 要用它找文件）
+// --curve <别名> <目录> [gnep|vasp|hyff|auto]：读取详情页曲线（两次，第二次应是增量、没有新行）；auto 先在目录上跑一次识别（TorchNEP / MACE 要用它找文件）
 if let i = arguments.firstIndex(of: "--curve"), i + 2 < arguments.count {
     let sem = DispatchSemaphore(value: 0)
     Task { @MainActor in
         let host = HostConfig(alias: arguments[i + 1])
         let mode = i + 3 < arguments.count ? arguments[i + 3] : "nep"
-        var app = AppProgress(kind: mode == "gnep" ? .gnep : (mode == "vasp" ? .vasp : .nep), dir: arguments[i + 2])
+        var app = AppProgress(kind: mode == "gnep" ? .gnep : (mode == "wpt" ? .wpt : (mode == "vasp" ? .vasp : (mode == "hyff" ? .hyff : .nep))), dir: arguments[i + 2])
         if mode == "vasp" { app.vaspMode = .relax }
         if mode == "auto" {
             let r = await SSHRunner.run(host: host, remoteCommand: host.commands.shell,
@@ -184,7 +184,8 @@ if let i = arguments.firstIndex(of: "--curve"), i + 2 < arguments.count {
             cache = merged
             print("第 \(round) 次：文件 \(cache.lineCount) 行，本次传回 \(rows) 行，累计 \(cache.rows.count) 行，\(r.stdout.utf8.count) 字节，\(String(format: "%.2fs", Date().timeIntervalSince(t0)))")
         }
-        if let c = AppCurves.curve(src, rows: cache.rows, extra: cache.extra) {
+        for c in AppCurves.curves(src, rows: cache.rows, extra: cache.extra) {
+            print("  [\(c.title)]")
             for s in c.series { print(" ", s.name, s.points.count, "点，最后", s.points.last.map { "\($0.x) → \($0.y)" } ?? "-") }
             if let t = c.threshold { print("  目标", t) }
             if let n = c.note { print("  说明", n) }

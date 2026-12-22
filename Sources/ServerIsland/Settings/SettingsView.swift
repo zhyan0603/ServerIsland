@@ -461,6 +461,13 @@ struct GeneralSettingsView: View {
                     ForEach(CollapsedStyle.allCases) { Text($0.label).tag($0) }
                 }
                 .disabled(store.settings.displayMode == .pet)
+                Picker(selection: $store.settings.islandStartMode) {
+                    ForEach(IslandStartMode.allCases) { Text($0.shortLabel).tag($0) }
+                } label: {
+                    HelpLabel(L("展开默认模式", "Default Mode"),
+                              help: L("控制灵动岛展开和桌面小章鱼默认进入 ServerIsland 还是 AgentIsland。自动：所有服务器空闲且有 Agent 正在运行或待确认时进入 AgentIsland；也可固定在某一侧，或记住上次切换的模式。在刘海标题按钮上右键可快速切换。",
+                                      "Choose whether the island and desktop pet open in ServerIsland or AgentIsland. Automatic switches to AgentIsland when all servers are idle and agents are active. Right-click the island title pill to switch anytime."))
+                }
                 Picker(selection: $store.settings.islandScreen) {
                     ForEach(screenChoices, id: \.value) { Text($0.label).tag($0.value) }
                 } label: {
@@ -523,8 +530,20 @@ struct GeneralSettingsView: View {
                 }
                 Toggle(isOn: $store.settings.alertStalled) {
                     HelpLabel(L("关注任务长时间无输出时提醒", "Alert When Starred Job Stalls"),
-                              help: L("关注（⭐）或手动监听的运行中计算任务超过一定时间（至少 30 分钟且达到 10 倍刷新间隔）没有新输出时提醒一次，也支持手机推送。",
-                                      "Alerts once when a starred or watched running job stops producing new output for at least 30 minutes (and 10× the polling interval); also supports phone push."))
+                              help: L("关注（⭐）或手动监听的运行中计算任务超过设定的无输出时长（且达到 10 倍刷新间隔）时提醒一次，也支持手机推送。",
+                                      "Alerts once when a starred or watched running job stops producing new output for the chosen duration (and at least 10× the polling interval); also supports phone push."))
+                }
+                if store.settings.alertStalled {
+                    Picker(selection: $store.settings.stalledMinutes) {
+                        Text(L("30 分钟", "30 min")).tag(30)
+                        Text(L("1 小时", "1 hour")).tag(60)
+                        Text(L("2 小时", "2 hours")).tag(120)
+                        Text(L("4 小时", "4 hours")).tag(240)
+                    } label: {
+                        HelpLabel(L("无输出时长", "Stall Threshold"),
+                                  help: L("输出文件连续这么久没有更新时判定为疑似卡住；同时至少等待 10 倍刷新间隔，避免误报。",
+                                          "Alert when output files haven't changed for this long (and at least 10× the polling interval)."))
+                    }
                 }
                 Picker(selection: $store.settings.diskWarnThreshold) {
                     ForEach([0.8, 0.85, 0.9, 0.95], id: \.self) { Text("\(Int($0 * 100))%").tag($0) }

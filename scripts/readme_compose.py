@@ -225,16 +225,28 @@ def save(im, name):
     print("wrote", os.path.relpath(path, ROOT))
 
 
+def is_blank_settings(name):
+    im = Image.open(os.path.join(SRC, name + ".png")).convert("RGB")
+    c = im.getcolors(maxcolors=32)
+    return c is not None and len(c) <= 16
+
+
 # ------------------------------------------------------------------ 截图
 save(tile_panel("expanded", 1, trim=False), "expanded")
+save(tile_panel("agents", 12, trim=False), "agents")
+save(tile_panel("agents-sessions", 13, trim=False), "agents-sessions")
 save(tile_panel("detail-nep", 2), "detail-nep")
 save(tile_panel("detail-vasp-cg", 3), "detail-vasp-relax")
 save(tile_panel("detail-neb", 4), "detail-neb")
 save(tile_panel("partitions", 6), "partitions")
 save(tile_panel("history", 7), "history")
 save(tile_alerts(8), "alerts")
-save(tile_window("settings-rule-editor", 9), "settings-rule-editor")
-save(tile_window("settings-host", 11), "settings-host")
+for win_name, seed in [("settings-rule-editor", 9), ("settings-host", 11)]:
+    dst = os.path.join(OUT, win_name + ".png")
+    if os.path.exists(dst) and is_blank_settings(win_name):
+        print("skip blank settings shot:", os.path.relpath(dst, ROOT))
+    else:
+        save(tile_window(win_name, seed), win_name)
 
 
 def tile_windows(src):

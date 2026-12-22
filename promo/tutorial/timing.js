@@ -45,21 +45,21 @@ window.TIMING = {
   },
   {
    "id": "new",
-   "title": "v0.3.0 新功能",
+   "title": "AgentIsland 与进阶功能",
    "from": 156.388,
-   "to": 174.988
+   "to": 191.775
   },
   {
    "id": "cross",
    "title": "Windows / Linux",
-   "from": 174.988,
-   "to": 185.638
+   "from": 191.775,
+   "to": 203.936
   },
   {
    "id": "outro",
    "title": "",
-   "from": 185.638,
-   "to": 195.638
+   "from": 203.936,
+   "to": 213.936
   }
  ],
  "lines": {
@@ -261,43 +261,57 @@ window.TIMING = {
   },
   "v1": {
    "start": 157.188,
-   "dur": 5.071,
-   "end": 162.388,
-   "text": "新版本的卡片上多了终端按钮，一键 ssh 登录这台服务器。",
+   "dur": 7.874,
+   "end": 165.062,
+   "text": "AgentIsland 把 Claude Code、Codex、OpenCode 的会话集中在一起，谁在跑、谁在等你确认，一眼看清。",
    "chapter": "new"
   },
   "v2": {
-   "start": 162.738,
-   "dur": 5.345,
-   "end": 168.138,
-   "text": "在设置侧栏里拖动或右键，就能给服务器排序，刘海里同步变化。",
+   "start": 165.412,
+   "dur": 6.213,
+   "end": 171.625,
+   "text": "用量页显示 Token、缓存命中、请求和费用，Step5 等模型也能正确估算。",
    "chapter": "new"
   },
   "v3": {
-   "start": 168.488,
-   "dur": 5.999,
-   "end": 174.488,
-   "text": "有新版本时点一下“更新”，自动下载、核对校验值、替换并重新打开。",
+   "start": 171.975,
+   "dur": 6.746,
+   "end": 178.975,
+   "text": "服务器费用按分区单价估算；星标重要任务，最近七天的历史还能跨服务器查看。",
+   "chapter": "new"
+  },
+  "v4": {
+   "start": 179.325,
+   "dur": 5.037,
+   "end": 185.125,
+   "text": "开启企业微信推送后，关注任务和 Agent 提醒也能发到手机。",
+   "chapter": "new"
+  },
+  "v5": {
+   "start": 185.475,
+   "dur": 5.371,
+   "end": 191.275,
+   "text": "Mac、Windows 和 Linux 都支持桌面小章鱼，悬浮面板随时查看。",
    "chapter": "new"
   },
   "w1": {
-   "start": 175.788,
+   "start": 192.575,
    "dur": 3.926,
-   "end": 180.188,
+   "end": 196.975,
    "text": "Windows 和 Linux 上，屏幕顶部有一个虚拟的灵动岛；",
    "chapter": "cross"
   },
   "w2": {
-   "start": 180.538,
-   "dur": 4.108,
-   "end": 185.138,
-   "text": "也可以换成桌面小章鱼，托盘图标随时打开面板。",
+   "start": 197.325,
+   "dur": 6.112,
+   "end": 203.436,
+   "text": "Mac 也有桌面小章鱼；不管哪个平台，都能从托盘或菜单栏随时打开面板。",
    "chapter": "cross"
   },
   "o1": {
-   "start": 186.238,
+   "start": 204.536,
    "dur": 5.616,
-   "end": 192.238,
+   "end": 210.536,
    "text": "ServerIsland 免费开源，服务器上什么都不用装。去 GitHub 下载试试吧！",
    "chapter": "outro"
   }
@@ -509,45 +523,80 @@ window.TIMING = {
    "dur": 0
   },
   {
-   "t": 158.088,
-   "type": "click",
-   "dur": 0
-  },
-  {
-   "t": 163.138,
-   "type": "click",
-   "dur": 0
-  },
-  {
-   "t": 165.338,
+   "t": 157.588,
    "type": "pop",
    "dur": 0
   },
   {
-   "t": 168.888,
+   "t": 159.188,
+   "type": "pop",
+   "dur": 0
+  },
+  {
+   "t": 161.188,
+   "type": "pop",
+   "dur": 0
+  },
+  {
+   "t": 165.712,
+   "type": "shimmer",
+   "dur": 0
+  },
+  {
+   "t": 167.412,
+   "type": "pop",
+   "dur": 0
+  },
+  {
+   "t": 172.275,
    "type": "click",
    "dur": 0
   },
   {
-   "t": 173.288,
+   "t": 174.375,
+   "type": "pop",
+   "dur": 0
+  },
+  {
+   "t": 176.175,
    "type": "shimmer",
    "dur": 0
   },
   {
-   "t": 175.788,
-   "type": "whoosh",
+   "t": 179.625,
+   "type": "ding",
    "dur": 0
   },
   {
-   "t": 180.938,
+   "t": 181.325,
+   "type": "pop",
+   "dur": 0
+  },
+  {
+   "t": 185.675,
    "type": "boing",
    "dur": 0
   },
   {
-   "t": 186.238,
+   "t": 186.475,
+   "type": "boing",
+   "dur": 0
+  },
+  {
+   "t": 192.575,
+   "type": "whoosh",
+   "dur": 0
+  },
+  {
+   "t": 197.725,
+   "type": "boing",
+   "dur": 0
+  },
+  {
+   "t": 204.536,
    "type": "shimmer",
    "dur": 0
   }
  ],
- "total": 195.638
+ "total": 213.936
 };

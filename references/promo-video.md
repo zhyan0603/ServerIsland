@@ -1,6 +1,6 @@
 # 宣传视频（`promo/`）
 
-成品：`promo/out/ServerIsland-v0.1.mp4`（横屏 1920×1080）、`promo/out/ServerIsland-v0.1-vertical.mp4`（竖屏 1080×1920，手机用）和 `promo/out/ServerIsland-v0.1-en.mp4`（英文横屏）。参数：60fps、50 秒（100 拍 @ 120 BPM）、H.264 CRF 15，AAC 256k / 48kHz，响度约 -12.6 LUFS。成品不进 git；官网用的网页版在 `site/assets/promo.mp4`。
+成品：`promo/out/ServerIsland-v0.6.0.mp4`（横屏 1920×1080）和 `promo/out/ServerIsland-v0.6.0-en.mp4`（英文横屏；v0.6.0 不再单独出竖屏版）。参数：60fps、50 秒（100 拍 @ 120 BPM）、H.264 CRF 15，AAC 256k / 48kHz，响度约 -12.6 LUFS。成品不进 git；官网用的网页版在 `site/assets/promo.mp4`、`site/assets/promo-en.mp4`（配 `promo-poster.jpg` / `promo-poster-en.jpg`）。
 `references/claudevedio.mp4` 是用户放进来的参考视频。
 
 ## 技术栈
@@ -20,14 +20,13 @@
 
 ```bash
 python3 promo/music.py                       # → promo/out/music.wav（约 2 秒）
-node promo/render.mjs                        # 完整视频（约 7 分钟）
-node promo/render.mjs --vertical             # 竖屏版（同样约 7 分钟），--stills / --from 也能和它一起用
-node promo/render.mjs --en                   # 英文版（可以和 --vertical 组合）
+node promo/render.mjs                        # 完整视频（约 7 分钟）→ out/ServerIsland-v0.6.0.mp4
+node promo/render.mjs --en                   # 英文版 → out/ServerIsland-v0.6.0-en.mp4
 node promo/render.mjs --stills 3,12.5,29     # 只导出这些秒数的静帧
 node promo/render.mjs --from 10 --to 16      # 只渲染一段 → out/part-10-16.mp4
 ```
 检查：
-- 冻结检测：`ffmpeg -i out/ServerIsland-v0.1.mp4 -vf freezedetect=n=0.0005:d=0.35 -map 0:v -f null -`；
+- 冻结检测：`ffmpeg -i out/ServerIsland-v0.6.0.mp4 -vf freezedetect=n=0.0005:d=0.35 -map 0:v -f null -`；
 - 响度：`-af ebur128`；
 - 在 cue 时刻抽帧，拼成对照图（见 testing-and-debugging.md）。
 
@@ -37,14 +36,14 @@ node promo/render.mjs --from 10 --to 16      # 只渲染一段 → out/part-10-1
 |---|---|---|---|
 | intro | 0–8 | 夜空、像素海浪；Tako 落地（冲击波、粒子）；像素字 ServerIsland 组装；标语"把服务器装进刘海里"；Tako 跳出画面 | 2 whoosh、3 boing、4 shimmer、7.5 whoosh、8 impact |
 | notch | 8–20 | 闪白切到 MacBook；Tako 跳上菜单栏、钻进刘海；岛展开出两翼；下方气泡依次展示 4 种心情 | 9 boing、10.5 bloop、11 pop |
-| expand | 20–32 | 光标点刘海，面板弹开：4090 工作站（nep、lmp）、HPC 集群（VASP MD、数组、两个排队），卡片标题有运行 / 排队数，底部是"2 台空闲"一行 | 20.75 click、21 whoosh |
-| slurm | 32–44 | 数组作业的分段进度推进；排队原因气泡；滑入分区空闲页；Tako 在页上跳两下；镜头慢推 | 32 impact、36 pop、38 whoosh、40/42 boing |
-| nep | 44–56 | 文件夹窗口里依次弹出 nep.in / train.xyz / loss.out / nep.txt，Tako 逐个跳上去；高亮出"nep.in + loss.out → NEP 训练"，再依次弹出 VASP / LAMMPS / 自定义规则三个识别标签；镜头移到岛的详情页：代数增长、loss 曲线 | 44–47 pop（音阶上行）、48 shimmer |
-| alerts | 56–68 | 收起；"NEP 训练完成"弹窗配叮咚，菜单栏上的 Tako 开心地蹦；"LAMMPS MD 提前结束"配咚咚，Tako 变红；"已静音 HPC 集群"小提示 | 58 ding、62 dong、65 click |
-| montage | 68–80 | 九张功能卡每拍弹出一张（VASP / LAMMPS、自定义规则、曲线、空闲合并、暂停 / 静音、动态口令、长按确认、24 小时、中英文），Tako 逐张跳；竖屏是单列 | 68 impact、69–77 pop（音阶上行） |
-| outro | 80–100 | Tako 在桌面上大跳 4 次后钻回刘海；画面变暗；logo、像素字、"v0.1.0 · 免费开源"、特性行和 GitHub 地址；最后的 hit；淡出到黑 | 80 impact、81/83/85 boing、88 bloop、90 shimmer、96 impact |
+| expand | 20–32 | 光标点刘海，面板弹开：v0.6.0 双卡（HPC 集群含 VASP 优化星标/MD/数组/GPUMD/排队，4090 工作站含 GPU 4 格子、LAMMPS/NEP/MACE），卡片带工具条，`ServerIsland ⇆` 与演示徽章，底部"2 台空闲" | 20.75 click、21 whoosh |
+| slurm | 32–44 | 数组作业分段推进；排队原因气泡；滑入分区空闲页（`[GPU \| CPU]`、`仅看有空闲`、含 DCU 分区）；Tako 在页上跳两下；镜头慢推 | 32 impact、36 pop、38 whoosh、40/42 boing |
+| nep | 44–56 | 文件夹窗口里依次弹出 nep.in / train.xyz / loss.out / nep.txt，Tako 逐个跳上去；高亮"nep.in + loss.out → NEP 训练"，弹出 VASP / LAMMPS / 自定义规则标签；切换至 NEP 详情页（动态对数曲线 + `tail -f` 滚动日志）→ VASP NEB（能垒图 + 柱状力 + EDIFFG + 收敛曲线 + 按住终止） | 44–47 pop（音阶上行）、48 shimmer |
+| alerts | 56–68 | 收起；"NEP 训练完成"弹窗配叮咚，Tako 开心地蹦；"aimd_LGPS_1200K 超时"配咚咚，Tako 变红；静音提示 + 1.5s 长按防误触环形指示 | 58 ding、62 dong、65 click |
+| montage | 68–80 | 九张纯代码绘制的 v0.6.0 微缩卡（y=136–690，避开底部字幕）：AgentIsland 用量、实时会话、模型单价 / Step5、分区费用估算、星标筛选、7 天历史 + 报错末尾、企业微信推送、VASP 力曲线 & 自定义规则、全平台桌面小章鱼；Tako 逐张跳 | 68 impact、69–77 pop（音阶上行） |
+| outro | 80–100 | Tako 在桌面上大跳 4 次后钻回刘海；画面变暗；logo、像素字、"v0.6.0 · 免费开源"、特性行（Slurm / PBS / 直连 · AgentIsland · 企业微信推送 · 计费 · 全平台桌面小章鱼）和 GitHub 地址；最后的 hit；淡出到黑 | 80 impact、81/83/85 boing、88 bloop、90 shimmer、96 impact |
 
-字幕在 `CAPTIONS`（第 12、22、33、45、57 拍开始，编号 01–05）：左下角、逐字弹出，底部有渐暗衬底。
+字幕在 `CAPTIONS`（第 12、22、33、45、57、69 拍开始，编号 01–06）：左下角、逐字弹出，底部有渐暗衬底。
 
 ## 画面实现要点
 
@@ -76,7 +75,7 @@ node promo/render.mjs --from 10 --to 16      # 只渲染一段 → out/part-10-1
 
 ## 修改指南
 
-- **改文案**：`CAPTIONS` 和 `CHIPS`；岛里的假数据在 `panelCards`、`sceneNep` 的 fields、`toastOf`。
+- **改文案**：`CAPTIONS` 和 `MONTAGE_CARDS`（9 个 `drawMini*` 函数）；岛里的假数据在 `panelCards`、`drawNepDetail` / `drawNebDetail`、`toastOf`。
 - **改节奏**：先改 `timeline.js` 的 cues，然后重跑 `music.py`。画面里对应的拍子写在各个场景函数里（关键帧和 hop 的拍数），两边要一起改。
 - **卡点原则**：画面要**比声音早约 0.15–0.2 拍**到位。比如岛在第 57.8 拍开始展开，第 58 拍叮咚响起时文字已经能看清。
 - **加场景**：
@@ -93,18 +92,10 @@ node promo/render.mjs --from 10 --to 16      # 只渲染一段 → out/part-10-1
 3. 岛的展开发生在 cue 那一刻时，弹出的文字会比声音晚出现。所以关键帧要提前。
 4. ffmpeg 拼图时，单张输出要加 `-frames:v 1`；用 `color` 源时要加 `d=1`。
 
-## 竖屏版（`?vertical`，2026-10-17）
+## 历史竖屏版记录（v0.1） & 英文版（`?en`，v0.6.0 同步维护）
 
-- 同一份 `index.html`，地址带 `?vertical` 时 `W × H = 1080 × 1920`；时间轴、音乐、卡点完全一样。
-- **Mac 场景的镜头自动换算**（`vertCam`）：横屏镜头能看到的世界宽度 `V = 1920 / z`，按分段线性表 `VKNOTS` 换算成竖屏要看到的宽度——特写（刘海两翼、提示）保持差不多的放大，看面板时让 668 宽的面板刚好占满，全景时整台电脑放得下；纵向让画面顶部贴着刘海。所以 Mac 场景不用为竖屏单独写镜头。
-- 竖屏下 Mac 场景先画夜空（`drawNight`），电脑上下不是一片黑。
-- 单独排版的地方：片头（Tako、像素字、标语的纵向位置）、字幕（标题 58px、衬底更高）、功能卡片（单列 880×150）、片尾（logo 更大，特性行拆成多行）、排队原因气泡的位置。
-- 改画面时两个版本都要导静帧看一眼：`node promo/render.mjs --stills …` 和 `node promo/render.mjs --vertical --stills …`。
-
-## 英文版（`?en`，2026-10-17）
-
-- 画面上的所有文字都写成 `T("中文", "English")`，地址带 `?en` 时用英文；功能卡片 `CHIPS` 是整段二选一。
-- 英文比中文长的地方要留意：菜单栏按实际宽度排、片尾版本胶囊加宽、排队原因气泡按文字宽度自适应。
+- 2026-10-17 曾为 v0.1 做过 `?vertical` 竖屏布局说明（`vertCam` / `VKNOTS`）。**v0.6.0（2026-12-13）按维护者要求只保留 1920×1080 横屏中/英文版，未再制作竖屏版**（若重新输入 `--vertical` 需在 `promo/index.html` 中按当前 `SPEC` / `MONTAGE_CARDS` 补充竖屏适配）。
+- **英文版（`?en`）**：当前 `promo/index.html` 内所有文字全部通过 `T("中文", "English")` 双语切换（包括 9 张 `drawMini*` 微缩卡、`CAPTIONS` 01–06、面板和详情页）；英文超宽位置（如 `CAPTIONS` 标题字号、静音/长按弹窗、排队气泡、`v0.6.0 · Free & Open Source` 胶囊等）在 `EN` 下自动适配宽度。
 - 新增画面文字时记得同时写英文；检查方法：`node promo/render.mjs --en --stills …`。
 
 ## 使用教程视频（`promo/tutorial/`，2026-10-19）

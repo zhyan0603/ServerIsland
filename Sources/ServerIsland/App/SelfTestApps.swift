@@ -65,10 +65,11 @@ enum SelfTestApps {
 
         """
         let relax = detect(make("vasp-relax", ["INCAR": "ibrion=2; nsw=200\nEDIFFG = -0.01 # force\n", "OSZICAR": oszRelax,
-                                               "OUTCAR": "...\n General timing and accounting informations for this job:\n Total CPU time used (sec): 1.0\n"]))
+                                               "OUTCAR": " energy  without entropy= -440.2 energy(sigma->0) = -440.25\n FORCES: max atom, RMS 0.008 0.003\n reached required accuracy - stopping structural energy minimisation\n General timing and accounting informations for this job:\n Total CPU time used (sec): 1.0\n"]))
         check(relax?.vaspMode == .relax && relax?.current == 3 && relax?.total == nil && relax?.fraction == nil
               && relax?.endMarker == true && relax?.finished == true, "VASP 结构优化：只显示离子步（小写、分号、注释）")
 
+        check(relax?.finalEnergy == -440.25 && relax?.finalForce == 0.008 && relax?.converged == true, "VASP：读取末次能量、最大力和明确收敛标记")
         let scf = detect(make("vasp-scf", ["INCAR": "ENCUT = 500\n", "OSZICAR": "DAV:   1  0.1E+03\nDAV:  11  0.1E+03\nRMM:  12  0.1E+03\n"]))
         check(scf?.vaspMode == .scf && scf?.current == 12 && scf?.endMarker == nil, "VASP 单点：电子步")
 
@@ -218,7 +219,47 @@ enum SelfTestApps {
         let rc = rCache.flatMap { AppCurves.curve(rSrc, rows: $0.rows, extra: $0.extra) }
         check(rc?.series.first?.points.map(\.x) == [100, 200, 300, 350], "曲线：NEP 续跑按行累加代数（每段的 output_interval）")
         let rNep = detect(restartDir)
-        check(rNep?.kind == .nep && rNep?.current == 50 && rNep?.total == 1000, "NEP：刚续跑、末尾是 # 表头时取最后一行数据")
+        check(rNep?.kind == .nep && rNep?.current == 50 && rNep?.total == 1000 && rNep?.unit == L("代", "gen"), "NEP：刚续跑、末尾是 # 表头时取最后一行数据")
+
+        // WPT：与 NEP 共用 nep.in + loss.out，但按 epoch 训练（默认 800），loss.out 带 `# columns epoch loss ... lr`
+        let wptHeader = "# format_version 1\n# output_interval 10\n# columns epoch loss L1 L2 rmse_energy_train rmse_force_train rmse_virial_train rmse_energy_test rmse_force_test rmse_virial_test lr\n"
+        let wptDir = make("wpt", ["nep.in": "type 4 Li La Zr O\r\nepoch 600\r\ntotal_stage 2\r\nstage1 1\r\nstage2 301\r\n",
+                                  "loss.out": wptHeader
+                                      + "1 0.28 0.55 0.69 0.26 0.53 0.35 0.25 0.52 0.34 0.01\n"
+                                      + "10 0.10 0.79 1.08 0.14 0.31 0.17 0.25 0.52 0.34 0.01\n"
+                                      + "130 0.05 1.27 1.78 0.06 0.22 0.07 0.07 0.23 0.08 0.01\n",
+                                  "log": "Wisevolve Potential Trainer (WPT)\nStarted running WPT.\nEpoch 130\n"])
+        let wpt = detect(wptDir)
+        check(wpt?.kind == .wpt && wpt?.unit == "epoch" && wpt?.current == 130 && wpt?.total == 600 && wpt?.hasTarget == true
+              && wpt?.losses.map(\.label) == ["Loss", "L1", "L2", "Energy", "Force", "Virial", "E-test", "F-test", "V-test", "lr"]
+              && wpt?.endMarker == nil, "WPT：nep.in epoch + loss.out 表头与 lr 列")
+        try? "Wisevolve Potential Trainer (WPT)\nStarted running WPT.\nFinished running WPT.\n".write(toFile: wptDir + "/log", atomically: true, encoding: .utf8)
+        let wptDone = detect(wptDir)
+        check(wptDone?.endMarker == true && wptDone?.finished == true, "WPT：Finished running WPT. 提前收敛结束标记")
+        let oldDate = Date(timeIntervalSinceNow: -120)
+        try? FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: wptDir + "/log")
+        try? "Wisevolve Potential Trainer (WPT)\nStarted running WPT.\nEpoch 10\n".write(toFile: wptDir + "/wpt2.log", atomically: true, encoding: .utf8)
+        check(detect(wptDir)?.endMarker == nil, "WPT：新运行日志未结束时不被旧日志的完成标记误判")
+        let wptDef = detect(make("wpt-default", ["nep.in": "type 2 O H\noptimizer adamw 0.01 0.003\n",
+                                                 "loss.out": wptHeader + "20 0.08 0.2 0.3 0.01 0.09 0.02 0 0 0 0.01\n"]))
+        check(wptDef?.kind == .wpt && wptDef?.current == 20 && wptDef?.total == 800 && wptDef?.hasTarget == false
+              && wptDef?.losses.map(\.label) == ["Loss", "L1", "L2", "Energy", "Force", "Virial", "lr"],
+              "WPT：nep.in 未写 epoch 时默认 800（hasTarget=false），无测试集隐藏 -test 列")
+        let qnepHeader = "# format_version 1\n# output_interval 10\n# columns epoch loss L1 L2 rmse_energy_train rmse_force_train rmse_virial_train rmse_charge_train rmse_bec_train rmse_energy_test rmse_force_test rmse_virial_test rmse_charge_test rmse_bec_test lr\n"
+        let wptQ = detect(make("wpt-qnep", ["nep.in": "type 2 O H\nmodel qnep1\nepoch 400\n",
+                                            "loss.out": qnepHeader + "50 0.05 0.1 0.2 0.01 0.08 0.02 0.03 0.04 0.02 0.09 0.03 0.04 0.05 0.005\n"]))
+        check(wptQ?.kind == .wpt && wptQ?.total == 400 && wptQ?.losses.contains { $0.label == "Charge" && $0.value == 0.03 } == true
+              && wptQ?.losses.contains { $0.label == "Z-test" && $0.value == 0.05 } == true && wptQ?.losses.last?.label == "lr",
+              "WPT qNEP：15 列带 Charge / BEC / lr 解析")
+        let wptNoHdr = detect(make("wpt-nohdr", ["nep.in": "type 2 O H\nepoch 200\n",
+                                                 "loss.out": "50 0.08 0.2 0.3 0.01 0.09 0.02 0 0 0 0.01\n"]))
+        check(wptNoHdr?.kind == .wpt && wptNoHdr?.current == 50 && wptNoHdr?.total == 200 && wptNoHdr?.hasTarget == true,
+              "WPT：无 # columns 表头但 nep.in 写 epoch 时仍识别为 WPT")
+        let wptSrc = AppCurves.Source.loss(path: wptDir + "/loss.out", kind: .wpt)
+        let wptCache = AppCurves.merge(bash(AppCurves.script(wptSrc, offset: 0, head: "")), into: CurveCache())
+        let wptC = wptCache.flatMap { AppCurves.curve(wptSrc, rows: $0.rows, extra: $0.extra) }
+        check(wptC?.xLabel == "epoch" && wptC?.series.map(\.name) == ["Loss", L("能量", "Energy"), L("力", "Force"), L("维里", "Virial")]
+              && wptC?.series.first?.points.map(\.x) == [1, 10, 130], "曲线：WPT 横轴按实际 epoch 绘制")
 
         // TorchNEP：loss.out 在输出目录（默认 output/）里，带表头；总 epoch 取自 output.log
         let tnHeader = "# epoch  loss  rmse_e(eV/atom)  rmse_f(eV/A)  rmse_v(eV/atom)  rmse_stress(GPa)\n"
@@ -244,14 +285,14 @@ enum SelfTestApps {
 
         // DeePMD（PyTorch 后端）：lcurve.out 带表头，续跑时表头会再写一遍；num_epochs 换算后的总步数只在日志里
         let dpHeader = "# step      mae_e_val   mae_e_trn     mae_f_val   mae_f_trn     mae_v_val   mae_v_trn      rmse_val    rmse_trn   lr\n# If there is no available reference data, rmse_*_{val,trn} will print nan\n"
-        let dpDir = make("deepmd", ["input.json": #"{"training": {"num_epochs": 100, "disp_file": "lcurve.out"}}"#,
+        let dpDir = make("deepmd", ["input.json": #"{"model":{"descriptor":{"type":"dpa3"}}, "training": {"num_epochs": 100, "disp_file": "lcurve.out"}}"#,
                                     "lcurve.out": dpHeader + "      1      2.79e-01    3.64e-01      3.00e+00    4.86e+00      2.82e-01    4.39e-01      7.93e+00    1.03e+01    6.0e-05\n"
                                         + "    500      1.20e-01    1.30e-01      9.00e-01    9.50e-01      1.00e-01    1.10e-01      4.00e+00    4.20e+00    1.0e-04\n"
                                         + dpHeader + "  20000      1.26e-02    1.83e-02      1.90e-01    1.73e-01      2.52e-02    2.02e-02      2.00e+00    1.92e+00    2.9e-04\n",
                                     "val.log": "#  step   E_MAE(meV/atom)\n   10000      113.47\n",
                                     "log": "[2026-11-06 20:04:32,900] DEEPMD INFO    Computed num_steps=3016700 from num_epoch=100.0 and total_numb_batch=30167.\n[2026-11-06 20:04:32,933] DEEPMD INFO    Start to train 3016700 steps.\n[2026-11-06 20:05:00,000] DEEPMD INFO    Batch   20000: total wall time = 64.75 s\n"])
         let dp = detect(dpDir)
-        check(dp?.kind == .deepmd && dp?.current == 20000 && dp?.total == 3016700 && dp?.hasTarget == true && dp?.dataFile == "lcurve.out"
+        check(dp?.kind == .deepmd && dp?.dpaVersion == 3 && dp?.current == 20000 && dp?.total == 3016700 && dp?.hasTarget == true && dp?.dataFile == "lcurve.out"
               && dp?.losses.prefix(3).map(\.label) == ["MAE E val", "MAE F val", "MAE V val"] && dp?.losses.last?.label == "lr"
               && dp?.losses.first?.value == 0.0126 && dp?.endMarker == nil,
               "DeePMD：lcurve.out（续跑时重复的表头）+ 日志里的总步数")
@@ -300,6 +341,68 @@ enum SelfTestApps {
         let mc = mCache.flatMap { AppCurves.curve(mSrc, rows: $0.rows, extra: $0.extra) }
         check(mCache?.rows.count == 3 && mc?.series.map(\.name) == ["Loss", "RMSE E", "RMSE F"] && mc?.series.last?.points.map(\.x) == [0, 5, 10],
               "曲线：MACE 验证集误差（跳过 Initial）")
+
+        // HyFF：第 1 轮读日志里的每步 loss；写满 2 条 metrics.jsonl 后切到按 epoch 的 Loss + 验证 MAE 双曲线
+        let hyffCfg = "{\n  \"config\": {\n    \"epochs\": 100,\n    \"ewald_cache_mib\": 2048,\n    \"muon_lr_ratio\": 1.0\n  }\n}\n"
+        let hyffLog1 = """
+        Host: demo-gpu | Start: 2026-12-16 06:11:36
+        === HyFF Unified Trainer (scratch (mat-pro-turbo)) ===
+          ep   1/100 [  200/1000] loss=40.0000 (e=0.3000 f=2.0000 s=0.01500) lr=6.00e-06 g=12.00 | 64.0ms/st
+          ep   1/100 [  400/1000] loss=30.0000 (e=0.2000 f=1.5000 s=0.01000) lr=1.20e-05 g=15.00 | 64.0ms/st
+
+        """
+        let hyffDir = make("hyff", ["train_config.json": hyffCfg, "log": hyffLog1])
+        let hyff1 = detect(hyffDir)
+        check(hyff1?.kind == .hyff && hyff1?.batch == "400/1000" && hyff1?.current == 0.4 && hyff1?.total == 100 && hyff1?.dataFile == "log"
+              && hyff1?.losses.first?.label == "Loss" && hyff1?.losses.first?.value == 30.0 && hyff1?.endMarker == nil,
+              "HyFF：第 1 轮尚未生成 metrics.jsonl 时从日志识别")
+        let hyffSrc = AppCurves.Source.loss(path: hyffDir + "/metrics.jsonl", kind: .hyff)
+        var hyffCache = AppCurves.merge(bash(AppCurves.script(hyffSrc, offset: 0, head: "")), into: CurveCache())
+        let hyffStepC = hyffCache.map { AppCurves.curves(hyffSrc, rows: $0.rows, extra: $0.extra) } ?? []
+        check((hyffCache?.head.hasPrefix("step|") ?? false) && hyffStepC.count == 1
+              && hyffStepC[0].series.map(\.name) == ["Loss", "E", "F", "S"]
+              && hyffStepC[0].series[0].points.map(\.x) == [0.2, 0.4],
+              "曲线：HyFF 第 1 轮回退到日志每步 loss")
+        let m1 = #"{"epoch": 1, "step": 1000, "train_loss": 20.5, "valid": {"loss": 16.2, "energy_mae_meV_atom": 50.0, "force_mae_meV_A": 300.0, "stress_mae_GPa": 1.2}, "early_stopped": false}"#
+        let m2 = #"{"epoch": 2, "step": 2000, "train_loss": 10.2, "valid": {"loss": 8.4, "energy_mae_meV_atom": 22.0, "force_mae_meV_A": 140.0, "stress_mae_GPa": 0.5}, "early_stopped": false}"#
+        try? (m1 + "\n" + m2 + "\n").write(toFile: hyffDir + "/metrics.jsonl", atomically: true, encoding: .utf8)
+        let hyffLog2 = hyffLog1 + """
+        [Epoch   1/100] train_loss=20.5000 | E_MAE=50.000 (RMSE=70.000) meV/at | F_MAE=300.00 (RMSE=500.00) meV/A | S_MAE=7.500 meV/A^3 (1.200 GPa)
+        [Epoch   2/100] train_loss=10.2000 | E_MAE=22.000 (RMSE=30.000) meV/at | F_MAE=140.00 (RMSE=250.00) meV/A | S_MAE=3.120 meV/A^3 (0.500 GPa)
+          ep   3/100 [  250/1000] loss=8.1234 (e=0.0500 f=0.4000 s=0.00200) lr=2.00e-05 g=20.00 | 64.0ms/st
+
+        """
+        try? hyffLog2.write(toFile: hyffDir + "/log", atomically: true, encoding: .utf8)
+        let hyff2 = detect(hyffDir)
+        check(hyff2?.kind == .hyff && hyff2?.current == 2.25 && hyff2?.total == 100
+              && hyff2?.losses.map(\.label) == ["Train", "Val", "MAE E", "MAE F", "MAE S"]
+              && hyff2?.losses.first?.value == 8.1234 && hyff2?.losses[1].value == 8.4 && hyff2?.losses[3].value == 140.0,
+              "HyFF：metrics.jsonl + 当前 epoch 实时进度与 batch loss")
+        let transOut = bash(AppCurves.script(hyffSrc, offset: hyffCache?.lineCount ?? 0, head: hyffCache?.head ?? ""))
+        hyffCache = hyffCache.flatMap { AppCurves.merge(transOut, into: $0) }
+        let hyffEpC = hyffCache.map { AppCurves.curves(hyffSrc, rows: $0.rows, extra: $0.extra) } ?? []
+        check(transOut.contains("reset=1") && (hyffCache?.head.hasPrefix("ep|") ?? false) && hyffEpC.count == 2
+              && hyffEpC[0].series.map(\.name) == [L("训练", "Train"), L("验证", "Valid")]
+              && hyffEpC[1].series.map(\.name) == ["E", "F", "S"] && hyffEpC[1].series[1].points.map(\.y) == [300.0, 140.0],
+              "曲线：HyFF 写满 2 条 metrics.jsonl 后自动重置并画出 Loss + 验证 MAE 双曲线")
+        let m3 = #"{"epoch": 3, "step": 3000, "train_loss": 6.1, "valid": null, "early_stopped": true}"#
+        if let h = FileHandle(forWritingAtPath: hyffDir + "/metrics.jsonl") {
+            h.seekToEndOfFile(); h.write((m3 + "\n").data(using: .utf8)!); try? h.close()
+        }
+        hyffCache = hyffCache.flatMap { AppCurves.merge(bash(AppCurves.script(hyffSrc, offset: $0.lineCount, head: $0.head)), into: $0) }
+        check(hyffCache?.rows.count == 3 && hyffCache?.rows.last?[2] == -1, "曲线：HyFF 增量读取新增行（valid: null 占位不移位）")
+        let hyffStop = detect(hyffDir)
+        check(hyffStop?.endMarker == true && hyffStop?.finished == true && hyffStop?.losses[1].value == 8.4,
+              "HyFF：early_stopped=true 判定正常结束；valid=null 时沿用最近一次验证指标")
+        let hyffNoValDir = make("hyff-noval", [
+            "train_config.json": hyffCfg,
+            "metrics.jsonl": #"{"epoch": 1, "step": 100, "train_loss": 5.0, "valid": null}"# + "\n" + #"{"epoch": 2, "step": 200, "train_loss": 3.0, "valid": null}"# + "\n",
+        ])
+        let hyffNV = detect(hyffNoValDir)
+        let hyffNVC = AppCurves.curves(.loss(path: hyffNoValDir + "/metrics.jsonl", kind: .hyff), rows: [[1, 5, -1, -1, -1, -1], [2, 3, -1, -1, -1, -1]])
+        check(hyffNV?.current == 2 && hyffNV?.losses.map(\.label) == ["Loss"] && hyffNVC.count == 1,
+              "HyFF：无验证集时只显示 Train Loss 和单张曲线")
+        check(detect(make("hyff-other", ["train_config.json": #"{"epochs": 10}"#])) == nil, "HyFF：非 HyFF 的 train_config.json 不误识别")
 
         // 完整的轮询脚本（含两条规则）语法正确
         let saved = ProgressRule.active

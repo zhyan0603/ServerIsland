@@ -19,11 +19,14 @@
     // 子页面（手册、功能介绍）在 <body data-title-zh / data-title-en> 里写自己的标题
     document.title = document.body.dataset[lang === "zh" ? "titleZh" : "titleEn"] || TITLES[lang];
     $$("img[data-shot]").forEach(img => { img.src = `assets/shots/${lang}/${img.dataset.shot}.png`; });
+    const vPromo = "20261213b";
     // 宣传视频：中文页面放中文版，英文页面放英文版
     $$("video.js-promo").forEach(v => {
-      const src = lang === "zh" ? "assets/promo.mp4" : "assets/promo-en.mp4";
-      if (!v.getAttribute("src") || !v.getAttribute("src").endsWith(src.split("/")[1])) {
-        v.pause(); v.src = src; v.poster = lang === "zh" ? "assets/promo-poster.jpg" : "assets/promo-poster-en.jpg";
+      const file = lang === "zh" ? "promo.mp4" : "promo-en.mp4";
+      const src = `assets/${file}?v=${vPromo}`;
+      const cur = v.getAttribute("src") || "";
+      if (!cur.includes("/" + file)) {
+        v.pause(); v.src = src; v.poster = lang === "zh" ? `assets/promo-poster.jpg?v=${vPromo}` : `assets/promo-poster-en.jpg?v=${vPromo}`;
       }
     });
     // 手册里的视频教程：中文 / 英文各一版，换语言时换片源（正在播的会停下）

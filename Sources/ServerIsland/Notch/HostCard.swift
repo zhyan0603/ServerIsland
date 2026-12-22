@@ -86,10 +86,15 @@ struct HostCard: View {
                 gap
                 VStack(spacing: IslandLayout.jobGap) {
                     ForEach(MonitorEngine.starredFirst(snap.jobs) { starred.contains($0.id) }.prefix(IslandLayout.maxJobs)) { job in
-                        JobRowButton(job: job, kind: host.kind, now: now, sampledAt: host.paused ? nil : snap.lastUpdate,
+                        if job.state == .completed {
+                            JobRow(job: job, kind: host.kind, now: now, sampledAt: nil)
+                                .frame(height: IslandLayout.jobRow)
+                        } else {
+                        JobRowButton(job: job, kind: host.kind, now: now, sampledAt: host.paused || snap.health.isProblem ? nil : snap.lastUpdate,
                                      starred: starred.contains(job.id), onStar: { onStar(job) }) { onOpenJob(job) }
                             .frame(height: IslandLayout.jobRow)
-                            .opacity(host.paused ? 0.45 : 1)
+                            .opacity(host.paused || snap.health.isProblem ? 0.45 : 1)
+                        }
                     }
                 }
             }
@@ -235,6 +240,10 @@ struct HostCard: View {
                 .truncationMode(.tail)
                 .help(msg)
             Spacer(minLength: 6)
+            if let sample = snap.lastUpdate {
+                Text(L("上次成功 ", "Last OK ") + Format.relative(sample, now: now))
+                    .font(Theme.rounded(10)).foregroundStyle(Theme.amber).fixedSize()
+            }
             if isLogin {
                 if loggingIn {
                     ProgressView().controlSize(.mini).scaleEffect(0.7)
@@ -287,7 +296,9 @@ struct JobRow: View {
         return e
     }
 
+    @State private var filled = false
     private var liveFraction: Double? {
+        if job.state == .completed && filled { return 1 }
         if let p = job.progress { return min(max(p, 0), 1) }
         if let e = liveElapsed, let l = job.limit, l > 0 { return min(e / l, 1) }
         return nil
@@ -326,7 +337,9 @@ struct JobRow: View {
                     Spacer(minLength: 6)
                     Text(rightText)
                         .font(Theme.rounded(10.5, .medium).monospacedDigit())
-                        .foregroundStyle(job.hasRealProgress ? Theme.mint : Theme.secondary)
+                        .foregroundStyle(warning != nil ? Theme.amber : job.hasRealProgress ? Theme.mint : Theme.secondary)
+                        .contentTransition(.numericText())
+                        .animation(.easeOut(duration: 0.18), value: job.progress)
                         .lineLimit(1)
                 }
                 HStack(spacing: 10) {
@@ -351,12 +364,14 @@ struct JobRow: View {
                         Spacer(minLength: 0)
                     } else {
                         SlimBar(fraction: liveFraction,
-                                fill: job.hasRealProgress ? AnyShapeStyle(Theme.progress)
+                                fill: warning != nil ? AnyShapeStyle(Theme.amber) : job.hasRealProgress ? AnyShapeStyle(Theme.progress)
                                     : AnyShapeStyle(Theme.timeProgress.opacity(0.7)),
-                                height: 4)
+                                height: job.hasRealProgress ? 4 : 2)
+                        .onAppear { if job.state == .completed { filled = true } }
                         Text(detailText)
-                            .font(Theme.rounded(10))
-                            .foregroundStyle(Theme.tertiary)
+                            .font(Theme.rounded(10).monospacedDigit())
+                            .foregroundStyle(Theme.secondary)
+                            .help(detailText)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(width: 210, alignment: .trailing)
@@ -402,7 +417,20 @@ struct JobRow: View {
         return ([r.short, partition].compactMap { $0 }).joined(separator: " · ")
     }
 
+    private var warning: String? {
+        guard job.state == .running, job.array == nil else { return nil }
+        if job.overrunSamples >= 3, let extra = job.overrun {
+            return L("预计超出 ", "Over by ") + Format.shortDuration(extra)
+        }
+        if let limit = job.limit, let e = liveElapsed, limit > 0, e >= limit * 0.9 {
+            return L("时限剩余 ", "Limit left ") + Format.shortDuration(max(0, limit - e))
+        }
+        return nil
+    }
+
     private var rightText: String {
+        if job.state == .completed { return "100%" }
+        if let warning { return warning }
         if let a = job.array {
             return L("完成 \(a.done + a.failed)/\(max(a.total, 1))", "\(a.done + a.failed)/\(max(a.total, 1)) done")
         }
@@ -421,7 +449,7 @@ struct JobRow: View {
             return s
         }
         if let e = liveElapsed {
-            if let l = job.limit { return Format.duration(e) + " / " + Format.duration(l) }
+            if let l = job.limit, l > 0 { return Format.duration(e) + L(" · 时限已用 ", " · limit used ") + Format.percent(min(1, e / l)) }
             return Format.duration(e)
         }
         return job.state.label

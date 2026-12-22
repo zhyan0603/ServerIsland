@@ -138,7 +138,7 @@ final class IslandController {
         pet.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         pet.isMovable = false
         pet.acceptsMouseMovedEvents = true
-        let view = DesktopPetHostingView(rootView: DesktopPetView(engine: engine))
+        let view = DesktopPetHostingView(rootView: DesktopPetView(engine: engine, store: store))
         view.toolTip = L("拖动可以移动；点一下固定面板", "Drag to move; click to pin the panel")
         view.onClick = { [weak self] in
             guard let self else { return }
@@ -211,7 +211,7 @@ final class IslandController {
     /// 当前形状在屏幕上的矩形。
     private func shapeRect(for mode: IslandMode) -> NSRect {
         let g = vm.geometry
-        let spec = IslandLayout.spec(mode: mode, geometry: g, contentHeight: vm.contentHeight(engine.orderedHosts, fold: store.settings.foldIdleHosts))
+        let spec = IslandLayout.spec(mode: mode, geometry: g, contentHeight: vm.contentHeight(engine.cardHosts, fold: store.settings.foldIdleHosts))
         if vm.floating, let frame = panel?.frame {
             return NSRect(x: frame.midX - spec.size.width / 2,
                           y: vm.anchorBottom ? frame.minY : frame.maxY - spec.size.height,
@@ -239,7 +239,8 @@ final class IslandController {
                 DispatchQueue.main.asyncAfter(deadline: .now() + (vm.page == .list ? 0.25 : 0.7), execute: work)
             }
         } else {
-            let mode = IslandLayout.mode(hovering: false, engine: engine, style: store.settings.collapsedStyle)
+            let mode = IslandLayout.mode(hovering: false, engine: engine, style: store.settings.collapsedStyle,
+                                         agentMode: IslandLayout.prefersAgentMode(engine: engine, settings: store.settings))
             var rect = petRect ?? shapeRect(for: mode)
             if petRect != nil && engine.currentEvent != nil {
                 rect = rect.union(shapeRect(for: .toast))
@@ -265,14 +266,33 @@ final class IslandController {
         }
     }
 
-    private func setHovering(_ on: Bool) {
+    func openAgentMode() {
+        vm.page = .list
+        vm.isAgentMode = true
+        vm.pinned = true
+        setHovering(true, keepAgentMode: true)
+    }
+
+    private func setHovering(_ on: Bool, keepAgentMode: Bool = false) {
         collapseWork?.cancel(); collapseWork = nil
         expandWork?.cancel(); expandWork = nil
-        guard vm.hovering != on else { return }
-        // 展开时采用当前的默认页，展开后由用户决定何时切换。
-        if on { vm.isAgentMode = IslandLayout.prefersAgentMode(engine: engine) }
+        guard vm.hovering != on else {
+            if on && keepAgentMode { vm.isAgentMode = true }
+            return
+        }
+        // 弹窗期间悬停展开：直接跳到触发该提醒的上下文（Agent 提醒进 AgentIsland → 会话页，服务器提醒进 ServerIsland）。
+        let activeEvent = on ? engine.currentEvent : nil
+        if on && !keepAgentMode {
+            if let ev = activeEvent {
+                vm.isAgentMode = ev.isAgent
+                if ev.isAgent { vm.agentTab = .sessions }
+                else { vm.page = .list }
+            } else {
+                vm.isAgentMode = IslandLayout.prefersAgentMode(engine: engine, settings: store.settings)
+            }
+        }
         vm.hovering = on
-        if !on { vm.page = .list; vm.pinned = false; vm.showIdle = false }
+        if !on { vm.page = .list; vm.agentTab = .usage; vm.pinned = false; vm.showIdle = false }
         panel?.ignoresMouseEvents = !on || (vm.floating && !shapeRect(for: .expanded).contains(NSEvent.mouseLocation))
         if on {
             engine.dismissEvent()

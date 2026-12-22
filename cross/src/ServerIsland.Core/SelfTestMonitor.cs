@@ -11,6 +11,25 @@ public static class SelfTestMonitor
     public static void Run(Action<bool, string> check)
     {
         // —— 队列查询失败：沿用上一份任务列表，不当成任务结束 ——
+        {
+            var risk = new RemoteJob("1", "md", JobState.Running, JobSource.Slurm) {
+                Elapsed = 900, Limit = 1200, Eta = 990, App = new AppProgress(AppKind.Gpumd, ".") { Total = 1000, Rate = 1 }
+            };
+            RemoteJob? priorRisk = null;
+            for (int step = 10; step <= 12; step++) {
+                risk.App.Current = step;
+                risk.TrackRisk(priorRisk);
+                priorRisk = risk.Clone();
+            }
+            check(risk.OverrunSamples == 3 && risk.Overrun == 690, "超时风险：连续三次稳定推进");
+            risk.App.HasTarget = false;
+            risk.TrackRisk(priorRisk);
+            check(risk.OverrunSamples == 0 && risk.Overrun == null, "超时风险：没有明确目标时重置");
+            var relaxation = new AppProgress(AppKind.Vasp, ".") { EndMarker = true, Vasp = VaspMode.Relax };
+            var normalExit = relaxation.ResultSummary;
+            relaxation.Converged = true;
+            check(normalExit != relaxation.ResultSummary, "VASP：正常结束与结构收敛分开");
+        }
         var host = new HostConfig("x", kind: HostKind.Slurm);
         List<RemoteJob> before = [new RemoteJob("101", "relax", JobState.Running, JobSource.Slurm)];
         bool Listed(int rc, params string[] lines) =>
@@ -303,6 +322,26 @@ public static class SelfTestMonitor
             Append(root, "response_item", new() { ["type"] = "function_call_output", ["call_id"] = "sync", ["output"] = """{"answers":{}}""" });
             monitor.ReadCodex(root, true);
             check(alerts == 3 && First() == AgentState.Working, "Codex：同步提问和返回结果配对，不重复提醒");
+            Append(root, "response_item", new() { ["type"] = "function_call", ["name"] = "request_user_input_async", ["call_id"] = "ask2", ["arguments"] = """{"questions":[{"title":"Keep title?"}]}""" });
+            monitor.ReadCodex(root, false);
+            Append(root, "response_item", new()
+            {
+                ["type"] = "message", ["role"] = "user",
+                ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = "<environment_context>\n<cwd>/demo</cwd>\n</environment_context>" }),
+            });
+            monitor.ReadCodex(root, false);
+            check(First() == AgentState.Attention && monitor.List.FirstOrDefault()?.Title != "<environment_context>",
+                  "Codex：<environment_context> 系统块不清除等待状态且不污染标题");
+            Append(root, "response_item", new()
+            {
+                ["type"] = "message", ["role"] = "user",
+                ["content"] = new JsonArray(
+                    new JsonObject { ["type"] = "input_text", ["text"] = "<environment_context/>" },
+                    new JsonObject { ["type"] = "input_text", ["text"] = "继续下一步" }),
+            });
+            monitor.ReadCodex(root, false);
+            check(First() == AgentState.Working && monitor.List.FirstOrDefault()?.Title == "继续下一步",
+                  "Codex：多块用户消息里的真实文本清除等待状态并更新标题");
 
             var tools = new AgentMonitor();
             var needsInput = 0;
@@ -313,23 +352,28 @@ public static class SelfTestMonitor
                 foreach (var (k, v) in extra) o[k] = v;
                 return o;
             }
-            tools.Apply(Ev("claude", "c", "PreToolUse", ("toolName", "AskUserQuestion")), true);
+            tools.Apply(Ev("claude", "c", "PreToolUse", ("toolName", "AskUserQuestion"), ("message", "Confirm?")), true);
             check(tools.List.FirstOrDefault()?.State == AgentState.Attention && needsInput == 1, "Claude：AskUserQuestion 进入等待回答并提醒");
+            tools.Apply(Ev("claude", "c", "Notification", ("kind", "idle_prompt")), true);
+            check(tools.Sessions.GetValueOrDefault("claude|c")?.State == AgentState.Done && tools.Sessions.GetValueOrDefault("claude|c")?.Message == "",
+                  "Claude：idle_prompt 结束会话并清空待确认提示语");
+            tools.Apply(Ev("claude", "c", "PreToolUse", ("toolName", "AskUserQuestion")), true);
+            check(tools.List.FirstOrDefault()?.State == AgentState.Attention && needsInput == 2, "Claude：再次 AskUserQuestion 进入等待回答并提醒");
             tools.Apply(Ev("claude", "c", "PostToolUse", ("toolName", "AskUserQuestion")), true);
             tools.Apply(Ev("claude", "c", "Notification", ("kind", "elicitation_response")), true);
-            check(tools.List.FirstOrDefault()?.State == AgentState.Working && needsInput == 1, "Claude：问题答复或 MCP 答复后恢复，不再次报需要确认");
+            check(tools.List.FirstOrDefault()?.State == AgentState.Working && needsInput == 2, "Claude：问题答复或 MCP 答复后恢复，不再次报需要确认");
             var t0 = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 + 10;
             tools.Apply(Ev("claude", "late", "PermissionRequest", ("toolName", "Bash"), ("at", t0)), true);
             tools.Apply(Ev("claude", "late", "PostToolUse", ("toolName", "Bash"), ("at", t0 + 3)), true);
             tools.Apply(Ev("claude", "late", "Notification", ("kind", "permission_prompt"), ("at", t0 + 1)), true);
-            check(tools.Sessions.GetValueOrDefault("claude|late")?.State == AgentState.Working && needsInput == 2,
+            check(tools.Sessions.GetValueOrDefault("claude|late")?.State == AgentState.Working && needsInput == 3,
                   "Claude：晚到的 permission_prompt 通知不会把已批准的会话改回需要确认");
             tools.Apply(Ev("opencode", "o", "question.asked", ("message", "Choose a mode")), true);
-            check(needsInput == 3, "OpenCode：question.asked 会提醒");
+            check(needsInput == 4, "OpenCode：question.asked 会提醒");
             tools.Apply(Ev("opencode", "o", "question.replied"), true);
             tools.Apply(Ev("opencode", "o", "permission.asked"), true);
             tools.Apply(Ev("opencode", "o", "permission.replied"), true);
-            check(needsInput == 4 && tools.Sessions.GetValueOrDefault("opencode|o")?.State == AgentState.Working, "OpenCode：问题及权限答复均解除等待");
+            check(needsInput == 5 && tools.Sessions.GetValueOrDefault("opencode|o")?.State == AgentState.Working, "OpenCode：问题及权限答复均解除等待");
             tools.Apply(Ev("opencode", "o", "session.status", ("status", "idle")), false);
             check(tools.Sessions.GetValueOrDefault("opencode|o")?.State == AgentState.Done, "OpenCode：idle 状态不会误判为工作中");
 
@@ -502,19 +546,39 @@ public static class SelfTestMonitor
               "远端 Agent：墙钟超时衰减与过期清理");
 
         var raSnap = AIUsage.RemoteSnapshot(resolvedRA.Data.Buckets, raNow);
+        var raHours = raSnap["hours"] as JsonArray;
         check((long?)raSnap["today"]?["tokens"] == 8_600 && (int?)raSnap["today"]?["calls"] == 10
-              && (long?)raSnap["week"]?["tokens"] == 13_600
+              && (long?)raSnap["week"]?["tokens"] == 13_600 && (int?)raSnap["week"]?["calls"] == 15
+              && raHours?.Count == 24 && (long?)raHours[2] == 7_600 && (long?)raHours[3] == 1_000
+              && raSnap["month"] == null
               && (raSnap["tools"] as JsonArray)?.Count == 3 && (bool?)raSnap["hasCost"] == false,
-              "远端 Agent：多工具聚合与无费用标记");
+              "远端 Agent：多工具聚合、24h 分布与无费用标记");
 
         var demoUsage = DemoData.AgentUsage;
         var merged = AIUsage.MergedSnapshot(demoUsage, [raSnap]);
+        var mergedHours = merged?["hours"] as JsonArray;
+        var claudeTool = (merged?["tools"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(r => r["app"]?.GetValue<string>() == "claude");
+        long demoH2 = (long?)((demoUsage["hours"] as JsonArray)?[2]) ?? 0;
         check((long?)merged?["today"]?["tokens"] == 8_408_600
               && (int?)merged?["today"]?["calls"] == 146
+              && (int?)merged?["today"]?["err"] == 2
+              && ((int?)merged?["today"]?["ttft"] ?? 0) > 0
+              && ((int?)merged?["week"]?["calls"] ?? 0) > 146
+              && ((long?)merged?["month"]?["tokens"] ?? 0) >= ((long?)merged?["week"]?["tokens"] ?? 0)
+              && mergedHours?.Count == 24 && (long?)mergedHours[2] == demoH2 + 7_600
+              && claudeTool?["window"] != null
               && (bool?)merged?["partialCost"] == true
               && (int?)merged?["dashboard"]?["tps"] == (int?)demoUsage["dashboard"]?["tps"]
               && ((merged?["dashboard"]?["models"] as JsonArray)?.Any(m => (double?)m?["cost"] > 0) == true),
-              "远端 Agent：与本机用量合并（partialCost、加权 tps、保留模型费用）");
+              "远端 Agent：与本机用量合并（partialCost、加权 tps、24h、Claude 窗口、保留模型费用）");
+
+        {
+            var cur = new AppSettings { LastAgentMode = true };
+            var imp = new AppSettings { IslandStartMode = IslandStartMode.Remember, LastAgentMode = false };
+            var applied = ConfigTransfer.Apply(cur, imp, ConfigTransfer.Mode.Replace);
+            check(applied.IslandStartMode == IslandStartMode.Remember && applied.LastAgentMode == true,
+                  "设置导入导出：替换模式保留上次界面模式记忆");
+        }
 
         // 本机直读兜底统计（无 CC Switch 数据库时直接读取 Claude / Codex 本地日志）。
         var localHome = Path.Combine(Path.GetTempPath(), "si-local-ai-" + Guid.NewGuid().ToString("N"));
@@ -534,6 +598,15 @@ public static class SelfTestMonitor
                 """{"type":"event_msg","timestamp":"2026-12-02T03:01:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}}}""",
                 """{"type":"event_msg","timestamp":"2026-12-02T03:02:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":250,"cached_input_tokens":90,"output_tokens":50}}}}""",
             ]);
+            long CodexTotal() => AIUsage.CollectLocalAgentBuckets(localHome, [], raNow, true)
+                .Where(b => b.Tool == "codex").Sum(b => b.InputTokens + b.OutputTokens + b.CacheReadTokens);
+            var filePath = Path.Combine(codexDir, "r.jsonl");
+            var lines = File.ReadAllLines(filePath);
+            var initialTokens = CodexTotal();
+            File.AppendAllText(filePath, lines[^1].Replace("250", "350") + Environment.NewLine);
+            var appendedTokens = CodexTotal();
+            File.WriteAllLines(filePath, lines);
+            check(initialTokens == 300 && appendedTokens == 400 && CodexTotal() == 300, "Codex 用量：增量、截断与累计计数去重");
             var fb = AIUsage.Snapshot(Path.Combine(localHome, "nonexistent.db"), localHome, raNow, dashboard: true);
             check(fb != null && (bool?)fb["hasCost"] == false
                   && (long?)fb["today"]?["tokens"] == 770 && (int?)fb["today"]?["calls"] == 3
@@ -659,6 +732,101 @@ public static class SelfTestMonitor
                           && cacheRound.Data.Buckets.Count == firstRun.Buckets.Count
                           && cacheRound.Data.Sessions.Count == firstRun.Sessions.Count,
                           "远端 Agent 采集脚本：未变更文件走 K 行签名缓存复用");
+
+                    var cxPath = Path.Combine(cxDir, "cx-1.jsonl");
+                    var cxBaseLines = File.ReadAllLines(cxPath).ToList();
+                    const string askArgs = """{"questions":[{"title":"Allow run?"},{"title":"Save log?"}]}""";
+                    var reply0 = """[{"answer":"Yes","questionItemId":"[\"request_user_input_async\",\"call_async1\",0]"}]""";
+                    var reply1 = """[{"answer":"Yes","questionItemId":"[\"request_user_input_async\",\"call_async1\",1]"}]""";
+                    cxBaseLines.Add(T(new JsonObject { ["type"] = "response_item", ["timestamp"] = "__TS__", ["payload"] = new JsonObject { ["type"] = "function_call", ["name"] = "request_user_input_async", ["call_id"] = "call_async1", ["arguments"] = askArgs } }.ToJsonString()));
+                    cxBaseLines.Add(T(new JsonObject { ["type"] = "response_item", ["timestamp"] = "__TS__", ["payload"] = new JsonObject { ["type"] = "function_call_output", ["call_id"] = "call_async1", ["output"] = """{"accepted":true}""" } }.ToJsonString()));
+                    cxBaseLines.Add(T(new JsonObject { ["type"] = "response_item", ["timestamp"] = "__TS__", ["payload"] = new JsonObject { ["type"] = "message", ["role"] = "user", ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = "<environment_context><cwd>/home/demo/cx</cwd></environment_context>" }) } }.ToJsonString()));
+                    File.WriteAllLines(cxPath, cxBaseLines);
+                    var remAsk = RunAgentsScript(null).Sessions.FirstOrDefault(s => s.Tool == "codex")?.State;
+                    cxBaseLines.Add(T(new JsonObject { ["type"] = "response_item", ["timestamp"] = "__TS__", ["payload"] = new JsonObject { ["type"] = "message", ["role"] = "user", ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = $"<send_user_message_question_reply>\n{reply0}\n</send_user_message_question_reply>" }) } }.ToJsonString()));
+                    File.WriteAllLines(cxPath, cxBaseLines);
+                    var remPartial = RunAgentsScript(null).Sessions.FirstOrDefault(s => s.Tool == "codex")?.State;
+                    cxBaseLines.Add(T(new JsonObject { ["type"] = "response_item", ["timestamp"] = "__TS__", ["payload"] = new JsonObject { ["type"] = "message", ["role"] = "user", ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = $"<send_user_message_question_reply>\n{reply1}\n</send_user_message_question_reply>" }) } }.ToJsonString()));
+                    File.WriteAllLines(cxPath, cxBaseLines);
+                    var remAnswered = RunAgentsScript(null).Sessions.FirstOrDefault(s => s.Tool == "codex")?.State;
+                    cxBaseLines.Add(T(new JsonObject { ["type"] = "response_item", ["timestamp"] = "__TS__", ["payload"] = new JsonObject { ["type"] = "function_call", ["name"] = "request_user_input_async", ["call_id"] = "call_async2", ["arguments"] = askArgs } }.ToJsonString()));
+                    cxBaseLines.Add(T(new JsonObject { ["type"] = "response_item", ["timestamp"] = "__TS__", ["payload"] = new JsonObject { ["type"] = "message", ["role"] = "user", ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = "<environment_context/>" }, new JsonObject { ["type"] = "input_text", ["text"] = "继续运行" }) } }.ToJsonString()));
+                    File.WriteAllLines(cxPath, cxBaseLines);
+                    var remMultiBlock = RunAgentsScript(null).Sessions.FirstOrDefault(s => s.Tool == "codex")?.State;
+
+                    var clPath = Path.Combine(clDir, "cl-1.jsonl");
+                    var clLines = File.ReadAllLines(clPath).ToList();
+                    clLines.Add(T("""{"type":"assistant","timestamp":"__TS__","message":{"id":"m_ask","model":"claude-sonnet-4-6","stop_reason":"tool_use","content":[{"type":"tool_use","name":"AskUserQuestion"}]}}"""));
+                    clLines.Add(T("""{"type":"user","timestamp":"__TS__","cwd":"/home/demo/cl","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"""));
+                    File.WriteAllLines(clPath, clLines);
+                    var remClDone = RunAgentsScript(null).Sessions.FirstOrDefault(s => s.Tool == "claude")?.State;
+                    check(remAsk == "attention" && remPartial == "attention" && remAnswered == "working"
+                          && remMultiBlock == "working" && remClDone == "done",
+                          "远端 Agent 采集脚本：Codex 异步确认回复/多块消息与 Claude 用户中断解除待确认");
+
+                    var v2Home = Path.Combine(Path.GetTempPath(), "si-ocv2-" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        var v2Dir = Path.Combine(v2Home, ".local", "share", "opencode");
+                        Directory.CreateDirectory(v2Dir);
+                        var v2Db = Path.Combine(v2Dir, "opencode.db");
+                        var oldTsMs = now.AddHours(-1).ToUnixTimeMilliseconds();
+                        var newTsMs = now.AddSeconds(-10).ToUnixTimeMilliseconds();
+                        using (var s2 = Process.Start(new ProcessStartInfo("python3")
+                        {
+                            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+                            ArgumentList =
+                            {
+                                "-c",
+                                """
+                                import sqlite3, json, sys
+                                conn = sqlite3.connect(sys.argv[1])
+                                conn.execute("CREATE TABLE session (id TEXT, title TEXT, directory TEXT, parent_id TEXT)")
+                                conn.execute("CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT)")
+                                conn.execute("CREATE TABLE session_v2 (id TEXT, title TEXT, directory TEXT, parent_id TEXT)")
+                                conn.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)")
+                                conn.execute("INSERT INTO session VALUES ('v1', 'Legacy v1', '/home/demo/v1', '')")
+                                conn.execute("INSERT INTO message VALUES ('m0', 'v1', ?, ?)", (int(sys.argv[2]), json.dumps({"role":"assistant","modelID":"old-model","tokens":{"input":10,"output":5},"time":{"completed":int(sys.argv[2])}})))
+                                conn.execute("INSERT INTO session_v2 VALUES ('v2a', 'Step5 fix', '/home/demo/oc2', '')")
+                                conn.execute("INSERT INTO session_v2 VALUES ('v2b', 'Err run', '/home/demo/oc2', '')")
+                                conn.execute("INSERT INTO session_message VALUES ('m1', 'v2a', 'assistant', 1, ?, ?)", (int(sys.argv[3]), json.dumps({"model":{"id":"step-5","providerID":"stepfun"},"finish":"tool-calls","tokens":{"input":100,"output":50,"reasoning":20,"cache":{"read":300,"write":0}},"time":{"created":int(sys.argv[3]),"completed":int(sys.argv[3])}})))
+                                conn.execute("INSERT INTO session_message VALUES ('m2', 'v2b', 'assistant', 1, ?, ?)", (int(sys.argv[2]), json.dumps({"model":{"id":"step-5","providerID":"stepfun"},"tokens":{"input":40,"output":10,"reasoning":0,"cache":{"read":0,"write":0}},"time":{"completed":int(sys.argv[2])}})))
+                                conn.execute("INSERT INTO session_message VALUES ('m3', 'v2b', 'idle', 2, ?, ?)", (int(sys.argv[3]), json.dumps({"outcome":"failed"})))
+                                conn.commit()
+                                """,
+                                v2Db, oldTsMs.ToString(CultureInfo.InvariantCulture), newTsMs.ToString(CultureInfo.InvariantCulture)
+                            }
+                        })!) { s2.WaitForExit(); }
+
+                        var body2 = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.RemoteAgentsScript(null) + "\nprintf '@@SI:RC 0\\n@@SI:END\\n'";
+                        var utf8NoBom2 = new UTF8Encoding(false);
+                        var psi2 = new ProcessStartInfo(SelfTest.BashPath!)
+                        {
+                            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+                            StandardInputEncoding = utf8NoBom2, StandardOutputEncoding = utf8NoBom2, StandardErrorEncoding = utf8NoBom2,
+                        };
+                        psi2.Environment["HOME"] = v2Home;
+                        psi2.Environment["USERPROFILE"] = v2Home;
+                        psi2.Environment["PYTHONIOENCODING"] = "utf-8";
+                        psi2.ArgumentList.Add("-s");
+                        using var p2 = Process.Start(psi2)!;
+                        var out2 = p2.StandardOutput.ReadToEndAsync();
+                        var err2 = p2.StandardError.ReadToEndAsync();
+                        p2.StandardInput.Write(body2.Replace("\r\n", "\n"));
+                        p2.StandardInput.Close();
+                        p2.WaitForExit();
+                        var v2Parsed = Parsers.RemoteAgents(RemoteScript.Parse(out2.Result + err2.Result).Sections.GetValueOrDefault("agents")?.Lines ?? []);
+                        var v2Tok = v2Parsed.Buckets.Sum(b => b.InputTokens + b.OutputTokens + b.CacheReadTokens + b.CacheWriteTokens);
+                        var v2Local = AIUsage.Snapshot(Path.Combine(v2Home, "none.db"), v2Home, now.UtcDateTime, dashboard: true);
+                        check(v2Parsed.Buckets.All(b => b.Tool == "opencode" && b.Model == "step-5")
+                              && v2Tok == 520
+                              && v2Parsed.Sessions.FirstOrDefault(s => s.Id == "v2a")?.State == "working"
+                              && v2Parsed.Sessions.FirstOrDefault(s => s.Id == "v2b")?.State == "error"
+                              && v2Parsed.Sessions.FirstOrDefault(s => s.Id == "v2b")?.Model == "step-5"
+                              && (long?)v2Local?["today"]?["tokens"] == 520,
+                              "OpenCode v2：session_v2 / session_message、model.id 与本地兜底统计");
+                    }
+                    finally { try { Directory.Delete(v2Home, true); } catch { } }
                 }
                 finally { try { Directory.Delete(rHome, true); } catch { } }
             }
@@ -813,9 +981,11 @@ public static class SelfTestMonitor
         if (store.Host(ra.Id) is { } raHost2) raHost2.Muted = false;
         await Ingest(ra, ("procs", 0, []), ("agents", 0, [$"S\tcodex\tr2\tattention\t{nowTs}\t/home/demo/app\tgpt-5.4\t2000\tConfirm?"]));
         var attnFired = events.Count == 1 && events[0].IsAgent && events[0].Kind == EventKind.Warning;
+        await Ingest(ra, ("procs", 0, []), ("agents", 0, [$"S\tcodex\tr3\tattention\t{nowTs - 1900}\t/home/demo/app\tgpt-5.4\t2000\tStale confirm"]));
+        var decayedOnRead = engine.RemoteAgentSessions.FirstOrDefault(s => s.Id == "r3")?.State == AgentState.Done;
         store.Settings.AgentDesktopAlerts = prevAgentAlerts;
-        check(firstSilent && hasRemoteMerged && doneFired && mutedSilent && attnFired,
-              "流程：远端 Agent 状态流转提醒、汇总入 AllAgentSessions 与静音拦截");
+        check(firstSilent && hasRemoteMerged && doneFired && mutedSilent && attnFired && decayedOnRead,
+              "流程：远端 Agent 状态流转提醒、汇总入 AllAgentSessions、静音拦截与读取时衰减");
 
         // 长时间无新输出疑似卡住提醒：仅关注/监听任务生效，同一次停滞只报一次，恢复后可重触发。
         events.Clear();
@@ -921,7 +1091,9 @@ public static class SelfTestMonitor
         var dlMsgMerged = DisplayLink.AiUsageMessage(DemoData.AgentUsage, dlRemote, testPrices, agyNow.ToLocalTime());
         var dlSources = dlMsgMerged?["sources"] as JsonArray ?? [];
         var dlTools = dlMsgMerged?["tools"] as JsonArray ?? [];
-        bool dlNoDash = dlMsgMerged?["dashboard"] == null && dlTools.OfType<JsonObject>().All(t => t["models"] == null);
+        bool dlNoDash = dlMsgMerged?["dashboard"] == null
+            && dlMsgMerged?["week"]?["models"] == null
+            && dlTools.OfType<JsonObject>().All(t => t["models"] == null && t["hours"] == null && t["month"] == null);
         long dlWeekTok = dlMsgMerged?["week"]?["tokens"]?.GetValue<long>() ?? 0;
         long dlMonthTok = dlMsgMerged?["month"]?["tokens"]?.GetValue<long>() ?? 0;
         var dlRemoteOnly = DisplayLink.AiUsageMessage(null, dlRemote, testPrices, agyNow.ToLocalTime());
@@ -930,5 +1102,240 @@ public static class SelfTestMonitor
             && (dlRemoteOnly["sources"] as JsonArray)?.Count == 1;
         check(dlSources.Count == 2 && dlNoDash && dlMonthTok >= dlWeekTok && dlRemoteOnlyOk,
               "副屏 AI：合并本机与远端用量、按来源列表、month 补齐与裁剪大模型表");
+
+        // Token B 单位 & 按模型缓存率 / 速度 / 首字 / 错误 / provider 去前缀归一化合并
+        bool fmtOk = Format.Tokens(2_000_000_000) == "2B"
+            && Format.Tokens(1_540_000_000) == "1.5B"
+            && Format.Tokens(999_960_000) == "1B"
+            && Format.Tokens(999_940_000) == "999.9M"
+            && Format.Tokens(120_000_000_000) == "120B";
+
+        bool perfModelOk = false;
+        var perfRoot = Path.Combine(Path.GetTempPath(), $"si-perf-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(perfRoot);
+        try
+        {
+            var perfDb = Path.Combine(perfRoot, "perf.db");
+            var nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            using (var conn = new SqliteConnection($"Data Source={perfDb};Pooling=False"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"""
+                    CREATE TABLE proxy_request_logs(app_type TEXT, model TEXT, data_source TEXT, status_code INTEGER, created_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_creation_tokens INTEGER, input_token_semantics INTEGER, total_cost_usd REAL, latency_ms INTEGER, first_token_ms INTEGER, session_id TEXT, error_message TEXT);
+                    INSERT INTO proxy_request_logs VALUES('claude', 'anthropic/claude-sonnet-4-6', 'proxy', 200, {nowSec}, 100, 100, 800, 100, 2, 0.05, 1100, 100, 's1', '');
+                    INSERT INTO proxy_request_logs VALUES('claude', 'claude-sonnet-4-6', 'proxy', 500, {nowSec}, 0, 0, 0, 0, 2, 0.0, 500, 300, 's1', 'err');
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+            var snap = AIUsage.Snapshot(perfDb, perfRoot, DateTime.Now, dashboard: true);
+            var dashMods = snap?["dashboard"]?["models"] as JsonArray ?? [];
+            if (dashMods.Count == 1 && dashMods[0] is JsonObject m)
+            {
+                perfModelOk = m["model"]?.GetValue<string>() == "claude-sonnet-4-6"
+                    && m["calls"]?.GetValue<int>() == 2
+                    && m["err"]?.GetValue<int>() == 1
+                    && m["cache"]?.GetValue<int>() == 800
+                    && m["ttft"]?.GetValue<int>() == 200
+                    && m["tps"]?.GetValue<int>() == 100
+                    && (m["days"] as JsonArray)?.Count == 7
+                    && (m["hours"] as JsonArray)?.Count == 24;
+            }
+        }
+        finally { try { Directory.Delete(perfRoot, true); } catch { } }
+
+        var stepBucket = new RemoteAgentBucket("opencode", agyHour, "stepfun/step-5", 5, 100_000, 20_000, 400_000, 0);
+        var remPerfSnap = AIUsage.RemoteSnapshot([stepBucket], agyNow.ToLocalTime());
+        var remMod = (remPerfSnap["dashboard"]?["models"] as JsonArray)?[0] as JsonObject;
+        bool remPerfOk = remMod?["model"]?.GetValue<string>() == "step-5"
+            && remMod?["cache"]?.GetValue<int>() == 800
+            && (remMod?["days"] as JsonArray)?.Count == 7
+            && (remMod?["hours"] as JsonArray)?.Count == 24;
+        check(fmtOk && perfModelOk && remPerfOk,
+              "Token 格式化（B 单位）与按模型缓存命中 / 速度 / 首字 / 去前缀归一化");
+
+        // CC Switch 价格增强：split 列全为 0 但 total_cost_usd > 0 的模型、-preview / 档位后缀 / 4 位日期 / 多级前缀 / rollups。
+        bool priceFixOk = false;
+        var priceRoot = Path.Combine(Path.GetTempPath(), $"si-price-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(priceRoot);
+        try
+        {
+            var priceDb = Path.Combine(priceRoot, "price.db");
+            var nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            using (var conn = new SqliteConnection($"Data Source={priceDb};Pooling=False"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"""
+                    CREATE TABLE proxy_request_logs(app_type TEXT, model TEXT, data_source TEXT, status_code INTEGER, created_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_creation_tokens INTEGER, input_token_semantics INTEGER, input_cost_usd REAL, output_cost_usd REAL, cache_read_cost_usd REAL, cache_creation_cost_usd REAL, total_cost_usd REAL, latency_ms INTEGER, first_token_ms INTEGER, session_id TEXT, error_message TEXT);
+                    CREATE TABLE model_pricing(model_id TEXT, display_name TEXT, input_cost_per_million REAL, output_cost_per_million REAL, cache_read_cost_per_million REAL, cache_creation_cost_per_million REAL);
+                    CREATE TABLE usage_daily_rollups(date TEXT, app_type TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_creation_tokens INTEGER, total_cost_usd REAL, input_token_semantics INTEGER);
+                    INSERT INTO proxy_request_logs VALUES('opencode', 'step-5', 'opencode_session', 200, {nowSec}, 10000, 1000, 0, 0, 0, 0, 0, 0, 0, 0.015, 500, 100, 's1', '');
+                    INSERT INTO proxy_request_logs VALUES('opencode', 'custom-total-only', 'opencode_session', 200, {nowSec}, 100000, 20000, 0, 0, 0, 0, 0, 0, 0, 0.20, 500, 100, 's2', '');
+                    INSERT INTO model_pricing VALUES('step-5-preview', 'Step 5 Preview', 0.98, 2.80, 0.10, 0);
+                    INSERT INTO model_pricing VALUES('gemini-2.5-pro', 'Gemini 2.5 Pro', 1.25, 10.0, 0.125, 0);
+                    INSERT INTO model_pricing VALUES('step-3.5-flash-2603', 'Step 3.5 Flash 2603', 0.10, 0.30, 0.02, 0);
+                    INSERT INTO model_pricing VALUES('gpt-5.4', 'GPT-5.4', 2.50, 15.0, 0.25, 0);
+                    INSERT INTO usage_daily_rollups VALUES('2026-11-01', 'claude', 'legacy-rollup-model', 100000, 20000, 0, 0, 0.40, 2);
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+            var loaded = AIUsage.ModelPrices(priceDb);
+            var stepMatch = AIUsage.MatchModelPrice("openrouter/stepfun/step-5", loaded);
+            var stepCompact = AIUsage.MatchModelPrice("Step5", loaded);
+            var stepDisp = AIUsage.MatchModelPrice("Step 5", loaded);
+            var hTiered = AIUsage.MatchModelPrice("gemini-2.5-pro-tiered-high", loaded);
+            var hParens = AIUsage.MatchModelPrice("Gemini 2.5 Pro (Medium)", loaded);
+            var flash35 = AIUsage.MatchModelPrice("step-3.5-flash", loaded);
+            var totalOnly = AIUsage.MatchModelPrice("custom-total-only", loaded);
+            var rollupMod = AIUsage.MatchModelPrice("legacy-rollup-model", loaded);
+            bool noMiniMisMatch = AIUsage.MatchModelPrice("gpt-5.4-mini", loaded) == null;
+            priceFixOk = Math.Abs((stepMatch?.InputPerToken ?? 0) - 0.98e-6) < 1e-12
+                && Math.Abs((stepCompact?.InputPerToken ?? 0) - 0.98e-6) < 1e-12
+                && Math.Abs((stepDisp?.OutputPerToken ?? 0) - 2.80e-6) < 1e-12
+                && Math.Abs((hTiered?.InputPerToken ?? 0) - 1.25e-6) < 1e-12
+                && Math.Abs((hParens?.InputPerToken ?? 0) - 1.25e-6) < 1e-12
+                && Math.Abs((flash35?.InputPerToken ?? 0) - 0.10e-6) < 1e-12
+                && (totalOnly?.InputPerToken ?? 0) > 0
+                && (rollupMod?.InputPerToken ?? 0) > 0
+                && noMiniMisMatch
+                && AIUsage.CanonicalModelName("openrouter/stepfun/step-5") == "step-5";
+        }
+        finally { try { Directory.Delete(priceRoot, true); } catch { } }
+
+        // Agent 本机细粒度提醒开关 + 可调停滞时长阈值
+        events.Clear();
+        store.Settings.AgentDesktopAlerts = true;
+        store.Settings.AgentAlertAttention = true;
+        store.Settings.AgentAlertDone = false;
+        store.Settings.AgentAlertError = true;
+        engine.EmitAgentDesktopAlert(new AgentSession("claude", "g1", "/tmp/p", "t", AgentState.Done, "", DateTime.Now));
+        bool doneBlocked = events.Count == 0;
+        engine.EmitAgentDesktopAlert(new AgentSession("claude", "g2", "/tmp/p", "t", AgentState.Error, "", DateTime.Now));
+        bool errAllowed = events.Count == 1 && events[0].Kind == EventKind.Failed;
+        store.Settings.AgentDesktopAlerts = false;
+        store.Settings.AgentAlertDone = true;
+
+        events.Clear();
+        store.Settings.AlertStalled = true;
+        store.Settings.StalledMinutes = 120;
+        await Ingest(stHost, StallApps(mtimeFresh));
+        await Ingest(stHost, StallApps(nowTs - 3600));
+        bool stall2hSilent = events.Count == 0;
+        await Ingest(stHost, StallApps(nowTs - 7300));
+        bool stall2hFired = events.Count == 1 && events[0].JobID == "901";
+        store.Settings.AlertStalled = false;
+        store.Settings.StalledMinutes = 30;
+        check(priceFixOk && doneBlocked && errAllowed && stall2hSilent && stall2hFired,
+              "价格匹配（step-5 / 档位 / 总价回退 / rollups）、Agent 细粒度提醒与可调卡住阈值");
+
+        // 副屏通知去重（USB/BLE 握手、服务器/本地 Agent/远端 Agent、失败回退、未转发事件、勿扰、静音、声音跳过）与细分 Tako 心情
+        var dlStore = new ConfigStore(persist: false);
+        dlStore.Settings.SoundEnabled = true;
+        dlStore.Settings.IslandAlerts = true;
+        dlStore.Settings.AgentDesktopAlerts = true;
+        dlStore.Settings.AgentAlertAttention = true;
+        dlStore.Settings.AgentAlertDone = true;
+        dlStore.Settings.AgentAlertError = true;
+        var moodHost = new HostConfig { Alias = "mood-box", Kind = HostKind.Slurm, Enabled = true };
+        var mutedHost = new HostConfig { Alias = "muted-box", Kind = HostKind.Slurm, Enabled = true, Muted = true };
+        dlStore.Settings.Hosts.Add(moodHost);
+        dlStore.Settings.Hosts.Add(mutedHost);
+        var dlEngine = new MonitorEngine(dlStore);
+        var dlLocalEvents = new List<IslandEvent>();
+        int soundCount = 0;
+        dlEngine.EventEmitted += dlLocalEvents.Add;
+        dlEngine.PlaySound = (_, _) => soundCount++;
+        var link = new DisplayLink(dlEngine, dlStore);
+        dlEngine.DisplayLink = link;
+        var boardMsgs = new List<JsonObject>();
+        bool allowSend = true;
+        link.TestWrite = (_, obj) =>
+        {
+            if (!allowSend) return false;
+            boardMsgs.Add(obj);
+            return true;
+        };
+        var srvEv = new IslandEvent(EventKind.Finished, "job done", "1m", "mood-box", moodHost.Id);
+        var agLocal = new AgentSession("claude", "la1", "/tmp/p", "q", AgentState.Attention, "ok?", DateTime.Now);
+        var agRemote = new AgentSession("antigravity", "ra1", "/tmp/r", "r", AgentState.Done, "", DateTime.Now) { HostName = "mood-box", HostID = moodHost.Id };
+        var usageWarn = new IslandEvent(EventKind.Warning, "usage", "2x", "AgentIsland") { IsAgent = true };
+
+        // 1) 未握手：全部走本机（通知 + 弹窗 + 提示音）
+        dlEngine.Emit(srvEv);
+        link.TriggerAgentAlertForTest(agLocal);
+        dlEngine.DispatchAgentAlert(agRemote);
+        bool preHandshakeOk = boardMsgs.Count == 0 && dlLocalEvents.Count == 3 && soundCount == 3 && dlEngine.CurrentEvent != null;
+        dlEngine.DismissEvent();
+        dlLocalEvents.Clear();
+        soundCount = 0;
+
+        // 2) USB 握手连接：服务器 / 本地 Agent / 远端 Agent 由板端接管，跳过本机；未转发的 isAgent 警告与勿扰时段仍走本机；静音两边都跳过
+        link.ReceiveForTest("{\"t\":\"hello\",\"app\":\"serverisland-display\",\"proto\":1,\"fw\":\"0.4.12\"}", DisplayLink.Transport.Usb);
+        boardMsgs.Clear();
+        dlEngine.Emit(srvEv);
+        link.TriggerAgentAlertForTest(agLocal);
+        dlEngine.DispatchAgentAlert(agRemote);
+        bool usbDedupOk = dlLocalEvents.Count == 0 && soundCount == 0 && dlEngine.CurrentEvent == null
+            && boardMsgs.Count(m => m["t"]?.GetValue<string>() == "event") == 3
+            && boardMsgs.Any(m => m["t"]?.GetValue<string>() == "agents" && m["mood"] != null);
+
+        boardMsgs.Clear();
+        dlEngine.Emit(usageWarn);
+        bool unforwardedLocalOk = boardMsgs.Count == 0 && dlLocalEvents.Count == 1 && soundCount == 1 && dlEngine.CurrentEvent != null;
+        dlEngine.DismissEvent();
+        dlLocalEvents.Clear();
+        soundCount = 0;
+
+        dlStore.Settings.QuietHours = true;
+        dlStore.Settings.QuietStart = 0;
+        dlStore.Settings.QuietEnd = 24 * 60;
+        dlEngine.Emit(srvEv);
+        bool quietLocalOk = boardMsgs.Count == 0 && dlLocalEvents.Count == 1 && soundCount == 0 && dlEngine.CurrentEvent == null;
+        dlStore.Settings.QuietHours = false;
+        dlLocalEvents.Clear();
+
+        dlEngine.Emit(new IslandEvent(EventKind.Failed, "muted", "", "muted-box", mutedHost.Id));
+        bool mutedBothSkipOk = boardMsgs.Count == 0 && dlLocalEvents.Count == 0 && soundCount == 0;
+
+        // 3) 已知发送失败：全部回退本机
+        allowSend = false;
+        dlEngine.Emit(srvEv);
+        link.TriggerAgentAlertForTest(agLocal);
+        dlEngine.DispatchAgentAlert(agRemote);
+        bool failFallbackOk = boardMsgs.Count == 0 && dlLocalEvents.Count == 3 && soundCount == 3 && dlEngine.CurrentEvent != null;
+        dlEngine.DismissEvent();
+        dlLocalEvents.Clear();
+        soundCount = 0;
+        allowSend = true;
+
+        // 4) 蓝牙握手连接同样去重；断开后恢复本机
+        link.DisconnectForTest();
+        link.ReceiveForTest("{\"t\":\"hello\",\"app\":\"serverisland-display\",\"proto\":1,\"fw\":\"0.4.12\"}", DisplayLink.Transport.Ble);
+        boardMsgs.Clear();
+        dlEngine.Emit(srvEv);
+        bool bleDedupOk = dlLocalEvents.Count == 0 && soundCount == 0 && dlEngine.CurrentEvent == null
+            && boardMsgs.Count(m => m["t"]?.GetValue<string>() == "event") == 1;
+        link.DisconnectForTest();
+        boardMsgs.Clear();
+        dlEngine.Emit(srvEv);
+        bool disconnectLocalOk = boardMsgs.Count == 0 && dlLocalEvents.Count == 1 && soundCount == 1 && dlEngine.CurrentEvent != null;
+        dlEngine.DismissEvent();
+
+        // 5) Tako 细分心情：保留旧 mood，同时输出可选 petMood
+        var longJob = new RemoteJob { Id = "701", Name = "long", State = JobState.Running, Source = JobSource.Slurm, Elapsed = 12000 };
+        dlEngine.SetSnapshot(new HostSnapshot { Health = HostHealth.Ok, Jobs = [longJob], LastUpdate = DateTime.Now }, moodHost.Id);
+        var coffeeSnap = DisplayLink.Snapshot(dlEngine, dlStore);
+        var shortJob = new RemoteJob { Id = "702", Name = "short", State = JobState.Running, Source = JobSource.Slurm, Elapsed = 60 };
+        dlEngine.SetSnapshot(new HostSnapshot { Health = HostHealth.Ok, Jobs = [shortJob], LastUpdate = DateTime.Now }, moodHost.Id);
+        var workSnap = DisplayLink.Snapshot(dlEngine, dlStore);
+        bool moodSnapOk = coffeeSnap["mood"]?.GetValue<string>() == "working"
+            && coffeeSnap["petMood"]?.GetValue<string>() == "coffee"
+            && workSnap["mood"]?.GetValue<string>() == "working"
+            && workSnap["petMood"] == null;
+
+        check(preHandshakeOk && usbDedupOk && unforwardedLocalOk && quietLocalOk
+              && mutedBothSkipOk && failFallbackOk && bleDedupOk && disconnectLocalOk && moodSnapOk,
+              "副屏通知去重（USB/BLE 握手、服务器与本地/远端 Agent、失败回退、勿扰/静音）与 Tako 细分心情");
     }
 }

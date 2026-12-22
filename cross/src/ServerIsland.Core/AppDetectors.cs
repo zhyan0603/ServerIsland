@@ -4,7 +4,7 @@ using static ServerIsland.Core.Lang;
 
 namespace ServerIsland.Core;
 
-public enum AppKind { Nep, Gnep, TorchNep, Mace, DeepMd, Gpumd, Vasp, Lammps, Custom }
+public enum AppKind { Nep, Gnep, Wpt, TorchNep, Mace, DeepMd, Hyff, Gpumd, Vasp, Lammps, Custom }
 
 /// VASP 的计算类型。
 public enum VaspMode { Md, Relax, Scf, Neb }
@@ -58,9 +58,12 @@ public sealed class AppProgress
     {
         AppKind.Nep => L("NEP 训练", "NEP training"),
         AppKind.Gnep => L("GNEP 训练", "GNEP training"),
+        AppKind.Wpt => L("WPT 训练", "WPT training"),
         AppKind.TorchNep => L("TorchNEP 训练", "TorchNEP training"),
         AppKind.Mace => L("MACE 训练", "MACE training"),
+        AppKind.DeepMd when DpaVersion is int v => L($"DPA-{v} 训练", $"DPA-{v} training"),
         AppKind.DeepMd => L("DeePMD 训练", "DeePMD training"),
+        AppKind.Hyff => L("HyFF 训练", "HyFF training"),
         AppKind.Gpumd => L("GPUMD 模拟", "GPUMD MD"),
         AppKind.Vasp => (Vasp ?? VaspMode.Scf) switch
         {
@@ -76,7 +79,7 @@ public sealed class AppProgress
     public string Unit => Kind switch
     {
         AppKind.Nep => L("代", "gen"),
-        AppKind.Gnep or AppKind.TorchNep or AppKind.Mace => "epoch",
+        AppKind.Gnep or AppKind.Wpt or AppKind.TorchNep or AppKind.Mace or AppKind.Hyff => "epoch",
         AppKind.Gpumd or AppKind.Lammps or AppKind.DeepMd => L("步", "steps"),
         AppKind.Vasp => (Vasp ?? VaspMode.Scf) switch
         {
@@ -100,6 +103,37 @@ public sealed class AppProgress
     }
 
     /// 任务结束时能否判断成功 / 失败：有目标值或有结束标记。
+    public double? FinalEnergy, FinalForce;
+    public bool Converged;
+    public int? DpaVersion;
+    public string? Batch;
+    public bool IsTraining => Kind is AppKind.Nep or AppKind.Gnep or AppKind.Wpt or AppKind.TorchNep or AppKind.Mace or AppKind.Hyff or AppKind.DeepMd;
+    public string TrainingPosition
+    {
+        get
+        {
+            if (Current is not double current) return "—";
+            var counts = Compact(Batch == null ? current : Math.Ceiling(current)) + (Total is double t ? " / " + Compact(t) : "");
+            return (Unit == "epoch" ? "Epoch " + counts : counts + " " + Unit) + (Batch == null ? "" : "  ·  Batch " + Batch);
+        }
+    }
+    public string? SpeedLabel => Rate is double r && r > 0
+        ? (r < 0.1 && Unit == "epoch" ? Format.Duration(1 / r) + " / epoch" : Compact(r) + " " + Unit + "/s") : null;
+    public string ResultSummary
+    {
+        get
+        {
+            var parts = new List<string> { Title, Summary };
+            foreach (var loss in Losses.Where(x => x.Label is not ("L1" or "L2") && !Summary.Contains(x.Label + " ")))
+                parts.Add(loss.Label + " " + Sci(loss.V));
+            if (FinalEnergy is double e) parts.Add($"E(σ→0) {e:F6} eV");
+            if (FinalForce is double f) parts.Add($"Fmax {f:G4} eV/Å");
+            if (Converged) parts.Add(L("结构已收敛", "Relaxation converged"));
+            if (!Finished) parts.Insert(0, L("末次采样", "Last sample"));
+            return string.Join(" · ", parts.Where(x => x.Length > 0));
+        }
+    }
+
     public bool CanJudge => EndMarker != null || HasTarget;
 
     public double? Eta => Current is { } c && Total is { } t && Rate is { } r && r > 0 && c < t ? (t - c) / r : null;
@@ -118,7 +152,7 @@ public sealed class AppProgress
             }
             switch (Kind)
             {
-                case AppKind.Nep or AppKind.Gnep or AppKind.TorchNep or AppKind.Mace:
+                case AppKind.Nep or AppKind.Gnep or AppKind.Wpt or AppKind.TorchNep or AppKind.Mace or AppKind.Hyff:
                     if (Losses.Count > 0) parts.Add($"{Losses[0].Label} {Sci(Losses[0].V)}");
                     break;
                 case AppKind.DeepMd:
@@ -304,16 +338,29 @@ public static class AppDetectors
             printf '{{Marker}}DIR %s|%s\n' "$id" "$d"; echo kind=torchnep; echo "file=$tf"; o=$(dirname "$d/$tf")
             echo "hdr=$(head -n 1 "$d/$tf" | cut -c1-300)"; echo "last=$(tail -n 1 "$d/$tf" | cut -c1-300)"
             head -n 300 "$o/output.log" 2>/dev/null | grep -a '^Training: epochs' | tail -n 1 | sed 's/^/sched=/'
-            awk '$1=="epoch" && $2~/^[0-9]+$/ {print "total="$2; exit}' "$d/nep.in" 2>/dev/null
+            awk '{ sub(/\r$/, "") } $1=="epoch" && $2~/^[0-9]+$/ {print "total="$2; exit}' "$d/nep.in" 2>/dev/null
             tail -n 40 "$o/output.log" 2>/dev/null | grep -qa '^Done\. Best loss' && echo done=1
             echo "mtime=$(stat -c %Y "$d/$tf" 2>/dev/null)"
           elif [ -f "$d/loss.out" ] && [ -f "$d/nep.in" ]; then
-            printf '{{Marker}}DIR %s|%s\n' "$id" "$d"; echo kind=nep
-            awk '$1=="generation" && $2~/^[0-9]+$/ {print "total="$2; exit}' "$d/nep.in"
-            echo "last=$(tail -n 8 "$d/loss.out" | grep -v '^[[:space:]]*#' | tail -n 1)"; echo "mtime=$(stat -c %Y "$d/loss.out" 2>/dev/null)"
+            printf '{{Marker}}DIR %s|%s\n' "$id" "$d"
+            hdr=$( { head -n 8 "$d/loss.out"; tail -n 12 "$d/loss.out"; } 2>/dev/null | grep -a '^# columns ' | tail -n 1 | tr -d '\r' )
+            ep=$(awk '{ sub(/\r$/, "") } $1=="epoch" && $2~/^[0-9]+$/ {print $2; exit}' "$d/nep.in")
+            gn=$(awk '{ sub(/\r$/, "") } $1=="generation" && $2~/^[0-9]+$/ {print $2; exit}' "$d/nep.in")
+            is_wpt=0
+            case "$hdr" in "# columns epoch "*) is_wpt=1;; "# columns generation "*) is_wpt=0;; *) [ -n "$ep" ] && [ -z "$gn" ] && is_wpt=1;; esac
+            if [ "$is_wpt" = 1 ]; then
+              echo kind=wpt
+              [ -n "$hdr" ] && echo "hdr=$hdr"
+              [ -n "$ep" ] && echo "total=$ep"
+              (cd "$d" 2>/dev/null && ls -td -- log *.log *.out 2>/dev/null | grep -vE '^(loss|descriptor|.*_(train|test))\.out$' | head -n 5) | while IFS= read -r x; do [ -f "$d/$x" ] || continue; if head -n 60 "$d/$x" 2>/dev/null | grep -qaE 'Wisevolve Potential Trainer|Started running WPT\.'; then tail -n 30 "$d/$x" 2>/dev/null | grep -qa 'Finished running WPT\.' && echo done=1; break; elif tail -n 30 "$d/$x" 2>/dev/null | grep -qa 'Finished running WPT\.'; then echo done=1; break; fi; done
+            else
+              echo kind=nep
+              [ -n "$gn" ] && echo "total=$gn"
+            fi
+            echo "last=$(tail -n 8 "$d/loss.out" | grep -v '^[[:space:]]*#' | tail -n 1 | tr -d '\r')"; echo "mtime=$(stat -c %Y "$d/loss.out" 2>/dev/null)"
           elif [ -f "$d/loss.out" ] && [ -f "$d/gnep.in" ]; then
             printf '{{Marker}}DIR %s|%s\n' "$id" "$d"; echo kind=gnep
-            awk '$1=="epoch" && $2~/^[0-9]+$/ {print "total="$2; exit}' "$d/gnep.in"
+            awk '{ sub(/\r$/, "") } $1=="epoch" && $2~/^[0-9]+$/ {print "total="$2; exit}' "$d/gnep.in"
             echo "last=$(tail -n 1 "$d/loss.out")"; echo "mtime=$(stat -c %Y "$d/loss.out" 2>/dev/null)"
           elif ml=$(cd "$d" 2>/dev/null && ls -td -- logs/*.log 2>/dev/null | grep -v '_debug\.log$' | head -n 1); [ -n "$ml" ] && head -n 20 "$d/$ml" | grep -qa 'MACE version'; then
             printf '{{Marker}}DIR %s|%s\n' "$id" "$d"; echo kind=mace; echo "file=$ml"; t=$(basename "$ml" .log); r="$d/results/${t}_train.txt"
@@ -325,7 +372,7 @@ public static class AppDetectors
           elif [ -f "$d/lcurve.out" ] && head -n 1 "$d/lcurve.out" | grep -qa '^#.*step'; then
             printf '{{Marker}}DIR %s|%s\n' "$id" "$d"; echo kind=deepmd
             lg=$(cd "$d" 2>/dev/null && ls -td -- log *.log *.out 2>/dev/null | grep -vx 'lcurve\.out' | head -n 5)
-            sg=$( { echo lcurve.out; printf '%s\n' "$lg"; } | while IFS= read -r x; do [ -n "$x" ] && stat -c '%Y.%s' -- "$d/$x" 2>/dev/null; done | tr '\n' ' ')
+            sg=$( { echo lcurve.out; echo input.json; echo out.json; printf '%s\n' "$lg"; } | while IFS= read -r x; do [ -n "$x" ] && stat -c '%Y.%s' -- "$d/$x" 2>/dev/null; done | tr '\n' ' ')
             if si_same "$d" "$sg"; then echo same=1; else echo "sig=$sg"
             echo "hdr=$(head -n 1 "$d/lcurve.out" | cut -c1-400)"
             echo "last=$(tail -n 8 "$d/lcurve.out" | grep -v '^[[:space:]]*#' | tail -n 1 | cut -c1-400)"
@@ -334,8 +381,60 @@ public static class AppDetectors
               if [ -n "$s" ] || printf '%s\n' "$t" | grep -qa 'DEEPMD'; then [ -n "$s" ] && echo "logsteps=$s"
                 printf '%s\n' "$t" | grep -qa 'Trained model has been saved to\|average training time' && echo done=1; break; fi
             done
+            cat "$d/input.json" "$d/out.json" 2>/dev/null | grep -aioE '"type"[[:space:]]*:[[:space:]]*"dpa[0-9]+"' | head -n 1 | tr -dc '0-9\n' | sed 's/^/dpa=/'
             cat "$d/input.json" "$d/out.json" 2>/dev/null | grep -ao '"\(numb_steps\|num_steps\|stop_batch\)"[[:space:]]*:[[:space:]]*[0-9]*' | head -n 1 | sed 's/.*:[[:space:]]*/steps=/'
             echo "mtime=$(stat -c %Y "$d/lcurve.out" 2>/dev/null)"; fi
+          elif [ -f "$d/train_config.json" ] && grep -qa '"ewald_cache_mib"\|"muon_lr_ratio"' "$d/train_config.json"; then
+            printf '{{Marker}}DIR %s|%s\n' "$id" "$d"; echo kind=hyff
+            lg=$(cd "$d" 2>/dev/null && ls -td -- log *.log *.out 2>/dev/null | head -n 5)
+            sg=$( { printf '%s\n' train_config.json metrics.jsonl checkpoint.json train_summary.json; printf '%s\n' "$lg"; } | while IFS= read -r x; do [ -n "$x" ] && stat -c '%Y.%s' -- "$d/$x" 2>/dev/null; done | tr '\n' ' ')
+            if si_same "$d" "$sg"; then echo same=1; else echo "sig=$sg"
+            grep -ao '"epochs"[[:space:]]*:[[:space:]]*[0-9]*' "$d/train_config.json" | head -n 1 | sed 's/.*:[[:space:]]*/total=/'
+            if [ -f "$d/metrics.jsonl" ]; then
+              tail -n 20 "$d/metrics.jsonl" | awk '
+              function jnum(s, k,   p, t) {
+                p = "\"" k "\"[ \t]*:[ \t]*[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?"
+                if (match(s, p)) { t = substr(s, RSTART, RLENGTH); sub(/^[^:]*:[ \t]*/, "", t); return t }
+                return ""
+              }
+              {
+                e = jnum($0, "epoch"); tl = jnum($0, "train_loss")
+                if (e != "") { ep = e; tloss = tl; es = ($0 ~ /"early_stopped"[ \t]*:[ \t]*true/) ? 1 : 0 }
+                vl = jnum($0, "loss")
+                if (vl != "") { vloss = vl; ve = jnum($0, "energy_mae_meV_atom"); vf = jnum($0, "force_mae_meV_A"); vs = jnum($0, "stress_mae_GPa") }
+              }
+              END {
+                if (ep != "") printf "mep=%s\ntloss=%s\nvloss=%s\nve=%s\nvf=%s\nvs=%s\n", ep, tloss, vloss, ve, vf, vs
+                if (es) print "done=1"
+              }'
+            fi
+            lf=$(printf '%s\n' "$lg" | while IFS= read -r x; do [ -f "$d/$x" ] || continue; if head -n 30 "$d/$x" | grep -qa 'HyFF Unified Trainer' || tail -n 30 "$d/$x" | grep -qaE '^[[:space:]]*(ep[[:space:]]+[0-9]+/|\[Epoch[[:space:]]+[0-9]+)'; then printf '%s\n' "$x"; break; fi; done)
+            if [ -n "$lf" ]; then
+              echo "file=$lf"
+              [ -f "$d/metrics.jsonl" ] && [ "$d/$lf" -nt "$d/metrics.jsonl" ] && echo log_newer=1
+              tail -n 60 "$d/$lf" | awk '
+              /^[ \t]*ep[ \t]+[0-9]+\/[0-9]+[ \t]+\[[ \t]*[0-9]+\/[0-9]+\]/ {
+                s = $0
+                sub(/^[ \t]*ep[ \t]+/, "", s); split(s, a, "/"); ep = a[1] + 0; tot = a[2] + 0
+                sub(/^[^\[]*\[[ \t]*/, "", s); split(s, c, "/"); st = c[1] + 0; stot = c[2] + 0
+                l = ""
+                if (match($0, /loss=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) l = substr($0, RSTART + 5, RLENGTH - 5)
+                last_step = ep "/" tot "|" st "/" stot "|" l; is_epoch = 0
+              }
+              /^\[Epoch[ \t]+[0-9]+\/[0-9]+\]/ {
+                s = $0; sub(/^\[Epoch[ \t]+/, "", s); split(s, a, "/"); eep = a[1] + 0; etot = a[2] + 0; el = ""
+                if (match($0, /train_loss=[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?/)) el = substr($0, RSTART + 11, RLENGTH - 11)
+                last_ep = eep "/" etot "|" el; is_epoch = 1
+              }
+              /^\[EarlyStop\]/ { es = 1 }
+              END {
+                if (last_step != "") print "step=" last_step
+                if (last_ep != "") print "ep=" last_ep
+                print "at_ep=" (is_epoch + 0)
+                if (es) print "done=1"
+              }'
+            fi
+            echo "mtime=$(stat -c %Y "$d/metrics.jsonl" ${lf:+"$d/$lf"} "$d/checkpoint.json" 2>/dev/null | sort -n | tail -n 1)"; fi
           elif [ -f "$d/run.in" ] && { [ -f "$d/neighbor.out" ] || [ -f "$d/thermo.out" ]; }; then
             printf '{{Marker}}DIR %s|%s\n' "$id" "$d"; echo kind=gpumd
             sg=$(stat -c '%Y.%s' "$d/run.in" "$d/neighbor.out" "$d/thermo.out" 2>/dev/null | tr '\n' ' ')
@@ -367,7 +466,7 @@ public static class AppDetectors
             {{VaspIncarAwk}} "$d/INCAR"
             tail -n 3000 "$d/OSZICAR" | {{VaspOszicarAwk}}
             if [ -f "$d/OUTCAR" ]; then
-              if tail -n 400 "$d/OUTCAR" | grep -q 'General timing and accounting'; then echo done=1; else echo done=0; fi
+              tail -n 400 "$d/OUTCAR" | awk '/General timing and accounting/ {done=1} /reached required accuracy - stopping structural energy minimisation/ {conv=1} /energy  without entropy/ {e=$NF} /FORCES: max atom, RMS/ {f=$5} END {print "done=" (done+0); if(done){print "conv=" (conv+0); print "sigma0=" e; print "fmax=" f} }'
             fi
             echo "mtime=$(stat -c %Y "$d/OSZICAR" 2>/dev/null)"; fi
           elif [ -f "$d/log.lammps" ]; then
@@ -386,7 +485,7 @@ public static class AppDetectors
 
     static readonly Dictionary<string, AppKind> Kinds = new()
     {
-        ["nep"] = AppKind.Nep, ["gnep"] = AppKind.Gnep, ["torchnep"] = AppKind.TorchNep, ["mace"] = AppKind.Mace, ["deepmd"] = AppKind.DeepMd, ["gpumd"] = AppKind.Gpumd,
+        ["nep"] = AppKind.Nep, ["gnep"] = AppKind.Gnep, ["wpt"] = AppKind.Wpt, ["torchnep"] = AppKind.TorchNep, ["mace"] = AppKind.Mace, ["deepmd"] = AppKind.DeepMd, ["hyff"] = AppKind.Hyff, ["gpumd"] = AppKind.Gpumd,
         ["vasp"] = AppKind.Vasp, ["lammps"] = AppKind.Lammps, ["custom"] = AppKind.Custom,
     };
 
@@ -431,6 +530,21 @@ public static class AppDetectors
                             if (tests.Count > 0 && tests.All(l => l.V == 0)) p.Losses.RemoveAll(l => l.Label.EndsWith("-test"));
                         }
                         break;
+                    case AppKind.Wpt:
+                    {
+                        // WPT 按 epoch 训练（nep.in 默认 epoch = 800）；loss.out 表头为 `# columns epoch loss L1 L2 ... lr`。
+                        if (Text.Dbl(kv.GetValueOrDefault("total")) is > 0 and var wt) p.Total = wt;
+                        else { p.Total = 800; p.HasTarget = false; }
+                        var wn = Text.Words(kv.GetValueOrDefault("last") ?? "").Select(Text.Dbl).Where(v => v != null).Select(v => v!.Value).ToList();
+                        if (wn.Count == 0) return;
+                        p.Current = wn[0];
+                        var labels = WptLossLabels(kv.GetValueOrDefault("hdr"), wn.Count)[1..];
+                        for (int i = 1; i < wn.Count && i - 1 < labels.Length; i++)
+                            p.Losses.Add(new AppProgress.Value(labels[i - 1], wn[i]));
+                        var tests = p.Losses.Where(l => l.Label.EndsWith("-test")).ToList();
+                        if (tests.Count > 0 && tests.All(l => l.V == 0)) p.Losses.RemoveAll(l => l.Label.EndsWith("-test"));
+                        break;
+                    }
                     case AppKind.TorchNep:
                     {
                         // output.log 里的 "Training: epochs 1..200"（续跑时是 101..200），其次是 nep.in 的 epoch
@@ -465,6 +579,7 @@ public static class AppDetectors
                         // 目标：日志里 "Start to train N steps"（num_epochs 换算后的实际步数）优先，其次输入 JSON 的 numb_steps
                         p.Total = Text.Dbl(kv.GetValueOrDefault("logsteps") ?? kv.GetValueOrDefault("steps")) is > 0 and var dt ? dt : null;
                         p.HasTarget = p.Total != null;
+                        p.DpaVersion = Text.Int(kv.GetValueOrDefault("dpa"));
                         p.DataFile = "lcurve.out";
                         var names = DeepmdLabels(kv.GetValueOrDefault("hdr") ?? "");
                         var cols = Text.Words(kv.GetValueOrDefault("last") ?? "").ToList();
@@ -478,6 +593,13 @@ public static class AppDetectors
                         p.Losses = values.Select((v, i) => (v, i)).OrderBy(x => DeepmdRank(x.v.Label)).ThenBy(x => x.i).Select(x => x.v).ToList();
                         break;
                     }
+                    case AppKind.Hyff:
+                        if (ParseHyff(kv) is not { } h) return;
+                        p.Current = h.Current; p.Total = h.Total; p.HasTarget = h.Total != null;
+                        p.DataFile = kv.GetValueOrDefault("file");
+                        p.Batch = h.Batch;
+                        p.Losses = h.Losses;
+                        break;
                     case AppKind.Gpumd:
                         p.Total = Text.Dbl(kv.GetValueOrDefault("total"));
                         p.HasTarget = p.Total != null;
@@ -493,6 +615,12 @@ public static class AppDetectors
                     case AppKind.Vasp:
                         if (ParseVasp(kv) is not { } v) return;
                         p.Vasp = v.Mode; p.Current = v.Current; p.Total = v.Total; p.HasTarget = v.Total != null;
+                        if (p.EndMarker == true && v.Mode != VaspMode.Neb)
+                        {
+                            p.FinalEnergy = Text.Dbl(kv.GetValueOrDefault("sigma0"));
+                            p.FinalForce = Text.Dbl(kv.GetValueOrDefault("fmax"));
+                            p.Converged = v.Mode == VaspMode.Relax && kv.GetValueOrDefault("conv") == "1";
+                        }
                         if (v.Mode == VaspMode.Neb)
                         {
                             var images = Text.Int(kv.GetValueOrDefault("images"));
@@ -614,6 +742,33 @@ public static class AppDetectors
         };
     }
 
+    /// WPT loss.out 各列的名字：优先从 `# columns epoch loss ... lr` 表头映射，缺表头时按列数兜底（11 列 NEP、15 列 qNEP）。
+    public static string[] WptLossLabels(string? header, int n)
+    {
+        var map = new Dictionary<string, string>
+        {
+            ["epoch"] = "epoch", ["loss"] = "Loss", ["total"] = "Total", ["L1"] = "L1", ["L2"] = "L2",
+            ["rmse_energy_train"] = "Energy", ["rmse_force_train"] = "Force", ["rmse_virial_train"] = "Virial",
+            ["rmse_charge_train"] = "Charge", ["rmse_bec_train"] = "BEC",
+            ["rmse_energy_test"] = "E-test", ["rmse_force_test"] = "F-test", ["rmse_virial_test"] = "V-test",
+            ["rmse_charge_test"] = "Q-test", ["rmse_bec_test"] = "Z-test", ["lr"] = "lr",
+        };
+        if (header is { } h && h.StartsWith("# columns ", StringComparison.Ordinal))
+        {
+            var cols = Text.Words(h[10..]).Select(c => map.GetValueOrDefault(c, c)).ToArray();
+            if (cols.Length > 0) return cols;
+        }
+        string[] head = ["epoch", "Loss", "L1", "L2"];
+        return n switch
+        {
+            15 => [.. head, "Energy", "Force", "Virial", "Charge", "BEC", "E-test", "F-test", "V-test", "Q-test", "Z-test", "lr"],
+            14 => [.. head, "Energy", "Force", "Virial", "Charge", "BEC", "E-test", "F-test", "V-test", "Q-test", "Z-test"],
+            11 => [.. head, "Energy", "Force", "Virial", "E-test", "F-test", "V-test", "lr"],
+            >= 7 => [.. head, "Energy", "Force", "Virial", "E-test", "F-test", "V-test"],
+            _ => ["epoch", "Loss", "Energy", "Force", "Virial"],
+        };
+    }
+
     /// TorchNEP loss.out 的表头 → 每列的名字（含第一列 epoch）：`rmse_e(eV/atom)` → `E (eV/atom)`，`loss` → `Loss`。
     public static List<string> TorchnepLabels(string header)
     {
@@ -672,6 +827,59 @@ public static class AppDetectors
             values.Add(new AppProgress.Value(unit.Length == 0 ? name : $"{name} ({unit})", x));
         }
         return (ep, values);
+    }
+
+    /// HyFF：合并 metrics.jsonl（按 epoch）与训练日志（按 batch），同一 epoch 内也能看到实时进度与 loss。
+    public static (double Current, double? Total, List<AppProgress.Value> Losses, string? Batch)? ParseHyff(IReadOnlyDictionary<string, string> kv)
+    {
+        var stepParts = (kv.GetValueOrDefault("step") ?? "").Split('|');
+        var epFrac = stepParts.Length >= 1 ? stepParts[0].Split('/').Select(Text.Int).Where(v => v != null).Select(v => v!.Value).ToArray() : [];
+        var batchFrac = stepParts.Length >= 2 ? stepParts[1].Split('/').Select(Text.Int).Where(v => v != null).Select(v => v!.Value).ToArray() : [];
+        int? stepEp = epFrac.Length == 2 ? epFrac[0] : null;
+        int? stepTot = epFrac.Length == 2 ? epFrac[1] : null;
+        double? stepLoss = stepParts.Length >= 3 ? Text.Dbl(stepParts[2]) : null;
+
+        var epParts = (kv.GetValueOrDefault("ep") ?? "").Split('|');
+        var logEpPair = epParts.Length >= 1 ? epParts[0].Split('/').Select(Text.Int).Where(v => v != null).Select(v => v!.Value).ToArray() : [];
+        int? logEp = logEpPair.Length == 2 ? logEpPair[0] : null;
+        int? logTot = logEpPair.Length == 2 ? logEpPair[1] : null;
+        double? epLoss = epParts.Length >= 2 ? Text.Dbl(epParts[1]) : null;
+
+        double? total = Text.Dbl(kv.GetValueOrDefault("total")) is > 0 and var tt ? tt
+            : (stepTot ?? logTot) is > 0 and var lt ? lt : null;
+        var mep = Text.Dbl(kv.GetValueOrDefault("mep"));
+        int? maxLogEp = new[] { stepEp, logEp }.Where(v => v != null).Max();
+        bool staleMetrics = kv.GetValueOrDefault("log_newer") == "1" && mep != null && maxLogEp != null && (int)mep.Value > maxLogEp.Value;
+
+        double? logProgress = null;
+        bool atEp = kv.GetValueOrDefault("at_ep") == "1";
+        if (atEp && logEp is { } le1)
+            logProgress = le1;
+        else if (stepEp is { } se && batchFrac.Length == 2 && batchFrac[1] > 0)
+            logProgress = Math.Max(se - 1, 0) + Math.Min((double)batchFrac[0] / batchFrac[1], 1.0);
+        else if (logEp is { } le2)
+            logProgress = le2;
+
+        double? current = staleMetrics ? logProgress : new[] { mep, logProgress }.Where(v => v != null).Max();
+        if (current is not { } cur) return null;
+        if (total is { } t && cur > t * 1.000001) return null;
+
+        bool inNewEpoch = !atEp && stepLoss != null && (staleMetrics || (stepEp ?? 0) > (int)(mep ?? 0));
+        double? trainLoss = inNewEpoch ? stepLoss : (staleMetrics ? (epLoss ?? stepLoss) : (Text.Dbl(kv.GetValueOrDefault("tloss")) ?? epLoss ?? stepLoss));
+        double? valLoss = staleMetrics ? null : Text.Dbl(kv.GetValueOrDefault("vloss"));
+        var values = new List<AppProgress.Value>();
+        if (trainLoss is { } tl && double.IsFinite(tl))
+            values.Add(new AppProgress.Value(valLoss != null ? "Train" : "Loss", tl));
+        if (valLoss is { } vl && double.IsFinite(vl)) values.Add(new AppProgress.Value("Val", vl));
+        if (!staleMetrics)
+        {
+            if (Text.Dbl(kv.GetValueOrDefault("ve")) is { } ve && double.IsFinite(ve)) values.Add(new AppProgress.Value("MAE E", ve));
+            if (Text.Dbl(kv.GetValueOrDefault("vf")) is { } vf && double.IsFinite(vf)) values.Add(new AppProgress.Value("MAE F", vf));
+            if (Text.Dbl(kv.GetValueOrDefault("vs")) is { } vs && double.IsFinite(vs)) values.Add(new AppProgress.Value("MAE S", vs));
+        }
+        string? batch = !atEp && logProgress == cur && batchFrac.Length == 2 && batchFrac[0] > 0 && batchFrac[0] <= batchFrac[1]
+            ? $"{batchFrac[0]}/{batchFrac[1]}" : null;
+        return (cur, total, values, batch);
     }
 
     public static (double Current, double Total)? ParseLammps(IReadOnlyDictionary<string, string> kv)

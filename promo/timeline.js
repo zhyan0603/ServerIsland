@@ -1,4 +1,4 @@
-// ServerIsland v0.1 发布视频 · 共享时间轴
+// ServerIsland v0.6.0 发布视频 · 共享时间轴
 // 画面（index.html）和音乐（music.py）都读这一份：同一个节拍网格，卡点天然对齐。
 // music.py 会解析 TIMELINE_JSON_BEGIN / END 之间的 JSON。
 // TIMELINE_JSON_BEGIN

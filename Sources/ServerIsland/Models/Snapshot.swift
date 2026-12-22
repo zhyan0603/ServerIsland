@@ -66,6 +66,21 @@ struct RemoteJob: Identifiable, Equatable {
     var app: AppProgress?
     /// 预计剩余时间（由真实速度算出时才有）。
     var eta: TimeInterval?
+    var overrunSamples = 0
+    var overrun: Double? {
+        guard state == .running, array == nil, let app, app.hasTarget, !app.finished,
+              let eta, eta.isFinite, let limit, let elapsed, limit > elapsed,
+              eta - (limit - elapsed) > max(60, eta * 0.1) else { return nil }
+        return eta - (limit - elapsed)
+    }
+
+    mutating func trackRisk(previous: RemoteJob?) {
+        guard overrun != nil, let previous, previous.overrun != nil,
+              let r = app?.rate, let old = previous.app?.rate, old > 0,
+              abs(r / old - 1) <= 0.2, let step = app?.current, let last = previous.app?.current,
+              step > last else { overrunSamples = overrun == nil ? 0 : 1; return }
+        overrunSamples = previous.overrunSamples + 1
+    }
     /// 排队原因（原始值，不含括号）。
     var reason: String?
     /// 工作目录（作业：调度系统记录的；进程：当前目录）。写进历史记录，之后可以直接打开。
@@ -321,6 +336,9 @@ struct HistoryEntry: Codable, Identifiable, Equatable {
     var dir: String?
     /// 任务失败或超时后抓取的末尾错误输出（按需仅查一次，不轮询）。
     var errorTail: String?
+    var result: String?
+    var speed: String?
+    var gpus: Int?
 
     /// ServerIsland 没在运行时结束的任务，不知道结果（state 写这个值）。
     static let endedUnknown = "ENDED"

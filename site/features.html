@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ServerIsland Feature Tour</title>
-  <meta name="description" content="Everything ServerIsland can do: Slurm queues and job arrays, direct servers and GPUs, NEP / GPUMD / VASP / LAMMPS progress, custom rules, alerts, job details and safe cancelling.">
+  <meta name="description" content="Everything ServerIsland and AgentIsland can do: Slurm / PBS queues and job arrays, direct servers and GPUs, NEP / TorchNEP / MACE / DeePMD-kit / GPUMD / VASP / LAMMPS progress, AI coding agent usage and sessions, custom rules, alerts and safe cancelling.">
   <script>
     (function () {
       var l = null;
@@ -18,7 +18,7 @@
     })();
   </script>
   <link rel="icon" type="image/png" href="assets/favicon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261108a">
+  <link rel="stylesheet" href="css/style.css?v=20261213b">
 </head>
 <body data-title-zh="功能详解 — ServerIsland" data-title-en="Feature Tour — ServerIsland">
 
@@ -30,6 +30,7 @@
   <nav class="nav-links">
     <a href="index.html#features"><span lang="zh">功能</span><span lang="en">Features</span></a>
     <a href="index.html#apps"><span lang="zh">计算软件</span><span lang="en">Software</span></a>
+    <a href="index.html#agents">AgentIsland</a>
     <a href="index.html#display"><span lang="zh">桌面副屏</span><span lang="en">Display</span></a>
     <a class="current" href="manual.html"><span lang="zh">使用手册</span><span lang="en">Guide</span></a>
     <a href="index.html#opensource"><span lang="zh">开源</span><span lang="en">Open source</span></a>
@@ -61,6 +62,7 @@
     <a href="#direct"><span lang="zh">直连服务器与 GPU</span><span lang="en">Direct servers &amp; GPUs</span></a>
     <a href="#software"><span lang="zh">计算软件识别</span><span lang="en">Simulation software</span></a>
     <a class="sub" href="#rules"><span lang="zh">自定义规则</span><span lang="en">Custom rules</span></a>
+    <a href="#agents">AgentIsland</a>
     <a href="#alerts"><span lang="zh">提醒</span><span lang="en">Alerts</span></a>
     <a class="sub" href="#push"><span lang="zh">推送到手机</span><span lang="en">Phone push</span></a>
     <a href="#details"><span lang="zh">详情、日志、取消</span><span lang="en">Details &amp; cancel</span></a>
@@ -77,11 +79,13 @@
       <h2><span lang="zh">一览</span><span lang="en">At a glance</span></h2>
       <div class="feat-grid">
         <div class="feat"><b><span lang="zh">每台服务器一张卡片</span><span lang="en">One card per server</span></b><p><span lang="zh">运行 / 排队数量、CPU、内存、GPU、磁盘，空闲的机器自动合并成一行。</span><span lang="en">Running / pending counts, CPU, memory, GPUs and disks; idle servers fold into one line.</span></p></div>
-        <div class="feat"><b><span lang="zh">真实的计算进度</span><span lang="en">Real progress</span></b><p><span lang="zh">NEP、TorchNEP、MACE、DeePMD-kit、GPUMD、VASP、LAMMPS 自动识别，显示进度、速度、预计剩余时间和曲线。</span><span lang="en">NEP, TorchNEP, MACE, DeePMD-kit, GPUMD, VASP and LAMMPS are recognised automatically, with progress, speed, ETA and curves.</span></p></div>
+        <div class="feat"><b><span lang="zh">真实的计算进度</span><span lang="en">Real progress</span></b><p><span lang="zh">NEP、WPT、HyFF、TorchNEP、MACE、DeePMD-kit、GPUMD、VASP、LAMMPS 自动识别，显示进度、速度、预计剩余时间和曲线。</span><span lang="en">NEP, WPT, HyFF, TorchNEP, MACE, DeePMD-kit, GPUMD, VASP and LAMMPS are recognised automatically, with progress, speed, ETA and curves.</span></p></div>
         <div class="feat"><b><span lang="zh">听得见的提醒</span><span lang="en">Alerts you can hear</span></b><p><span lang="zh">完成和失败不同的提示音；没有作业记录的集群也能判断是正常结束还是提前退出。</span><span lang="en">Different sounds for success and failure; it can tell a clean finish from an early exit even without job accounting.</span></p></div>
         <div class="feat"><b><span lang="zh">安全，轻量</span><span lang="en">Safe and light</span></b><p><span lang="zh">服务器上什么都不装，每次刷新一个 SSH 通道；取消任务要三道确认；密码默认不保存。</span><span lang="en">Nothing installed on servers, one SSH channel per refresh, a three-step cancel, passwords not stored by default.</span></p></div>
         <div class="feat"><b><span lang="zh">离开电脑也知道</span><span lang="en">Away from your desk</span></b><p><span lang="zh">给重要的任务点个 ☆，结束或失败时推送到手机的企业微信 / 微信。</span><span lang="en">Star the jobs that matter and get a WeCom / WeChat message on your phone when they finish or fail.</span></p></div>
         <div class="feat"><b><span lang="zh">花了多少钱</span><span lang="en">What it cost</span></b><p><span lang="zh">按分区填单价，按调度系统分配的资源估算每个作业、每天、每月的费用。</span><span lang="en">Set a price per partition and see estimated costs per job, per day and per month from what the scheduler allocated.</span></p></div>
+        <div class="feat"><b>AgentIsland</b><p><span lang="zh">一键切换查看本机（CC Switch / 本地日志）与远端服务器的 AI 编程助手 Token 用量、模型费用与性能、实时会话和计划进度。</span><span lang="en">Switch modes to inspect local (CC Switch / logs) and remote AI coding agent usage, model cost &amp; speed, live sessions and task plans.</span></p></div>
+        <div class="feat"><b><span lang="zh">7 天历史与失败线索</span><span lang="en">7-day history &amp; failure clues</span></b><p><span lang="zh">跨服务器保留 7 天已完成与失败记录，汇总通过率、总用时与估算费用，失败任务可直接展开日志末尾。</span><span lang="en">Cross-server 7-day history with pass rate, total time and cost summaries, plus expandable failure log tails.</span></p></div>
       </div>
       <figure class="shot"><img data-shot="expanded" alt="Expanded panel with a Slurm cluster and a GPU workstation" loading="lazy"></figure>
     </section>
@@ -95,10 +99,10 @@
             <span lang="en"><b>Job arrays in one row</b>: dozens or hundreds of elements become a single segmented bar — green done, red failed, blue running, grey pending — and you can open each running element.</span></li>
         <li><span lang="zh"><b>排队原因说人话</b>：<code>Priority</code>、<code>AssocGrpBillingRunMinutes</code>、<code>DependencyNeverSatisfied</code> 这类原因翻译成一句话；永远不会开始、需要你动手的那种会标红。</span>
             <span lang="en"><b>Pending reasons in plain words</b>: <code>Priority</code>, <code>AssocGrpBillingRunMinutes</code>, <code>DependencyNeverSatisfied</code> and friends become one sentence; the ones that will never start without your help are flagged in red.</span></li>
-        <li><span lang="zh"><b>分区空闲资源</b>：点卡片上的 ▦，按需查询各分区还有多少空闲的 CPU、GPU 和节点，帮你决定往哪儿投。</span>
-            <span lang="en"><b>Free resources per partition</b>: click ▦ on the card to see free CPUs, GPUs and nodes per partition, on demand — handy for deciding where to submit.</span></li>
-        <li><span lang="zh"><b>最近 24 小时</b>：有 <code>sacct</code> 时用服务器上的完整记录（数组元素合并成一条），没有时用 ServerIsland 自己观察到的记录。</span>
-            <span lang="en"><b>Last 24 hours</b>: the full record from <code>sacct</code> when available (array elements merged), otherwise what ServerIsland saw itself.</span></li>
+        <li><span lang="zh"><b>分区空闲资源</b>：点卡片上的 ▦，按需查询各分区还有多少空闲的 CPU、GPU / DCU 和节点；有 GPU 集群支持按 GPU / CPU 排序，还可勾选"仅看有空闲"快速筛出可用分区。</span>
+            <span lang="en"><b>Free resources per partition</b>: click ▦ on the card to see free CPUs, GPUs / DCUs and nodes on demand — sortable by GPU / CPU on GPU clusters, with a "Free Only" toggle.</span></li>
+        <li><span lang="zh"><b>近 7 天历史与失败摘要</b>：有 <code>sacct</code> 时用服务器记录（数组合并），并在本机保留 7 天跨服务器历史（全部任务 → 历史），带成功率 / 用时 / 费用汇总，失败任务自动截取日志末尾供就地展开查看。</span>
+            <span lang="en"><b>7-day history &amp; failure snippets</b>: uses <code>sacct</code> when available (with arrays merged) and keeps 7 days of cross-server history locally (All Jobs → History), with pass-rate / duration / cost summaries and expandable failure log tails.</span></li>
         <li><span lang="zh"><b>PBS 也一样</b>：PBS Pro、OpenPBS 和 Torque 用 <code>qselect</code> + <code>qstat -f</code> 读取，数组作业、排队原因（来自 comment）、结束状态（<code>qstat -x</code>）、按住取消（<code>qdel</code>）都有；分区空闲资源只有 Slurm 才有。</span>
             <span lang="en"><b>PBS too</b>: PBS Pro, OpenPBS and Torque are read with <code>qselect</code> + <code>qstat -f</code> — arrays, pending reasons (from the comment), final states (<code>qstat -x</code>) and hold-to-cancel (<code>qdel</code>) all work; free partition resources are Slurm only.</span></li>
         <li><span lang="zh"><b>关注重要的任务</b>：任务行上悬停时点 ☆（或右键、详情页的星标），关注的任务排在最前面，重启后还在，结束后自动取消关注；数组作业按整个数组关注。提醒和手机推送都可以设成"只提醒关注的任务"。</span>
@@ -111,6 +115,7 @@
             <span lang="en"><b>Single-machine Slurm</b>: show jobs and directly started programs together; processes that belong to a job aren't listed twice.</span></li>
       </ul>
       <figure class="shot"><img data-shot="jobs-starred" alt="All jobs across servers, filtered to starred jobs" loading="lazy"></figure>
+      <figure class="shot"><img data-shot="jobs-history" alt="7-day cross-server job history with failure log preview" loading="lazy"></figure>
       <figure class="shot"><img data-shot="partitions" alt="Free resources per Slurm partition" loading="lazy"></figure>
     </section>
 
@@ -135,16 +140,21 @@
       <table>
         <tr><th><span lang="zh">软件</span><span lang="en">Software</span></th><th><span lang="zh">识别依据</span><span lang="en">Detected from</span></th><th><span lang="zh">显示</span><span lang="en">Shows</span></th></tr>
         <tr><td>NEP / GNEP</td><td><code>loss.out</code> + <code>nep.in</code> / <code>gnep.in</code></td><td><span lang="zh">代数 / epoch、各项 loss、速度、预计剩余；详情页有 loss 曲线（对数坐标，增量读取）</span><span lang="en">generation / epoch, losses, speed, ETA; a log-scale loss curve, read incrementally</span></td></tr>
+        <tr><td>WPT</td><td><code>nep.in</code> + <code>loss.out</code></td><td><span lang="zh">epoch、误差曲线</span><span lang="en">Epochs and error curves</span></td></tr>
+        <tr><td>HyFF</td><td><code>metrics.jsonl</code></td><td><span lang="zh">epoch、batch 进度、损失曲线</span><span lang="en">Epochs, batch progress and loss curves</span></td></tr>
         <tr><td>TorchNEP</td><td><span lang="zh">表头是 <code># epoch  loss  rmse_e…</code> 的 <code>loss.out</code>（目录本身或 <code>output/</code>）</span><span lang="en"><code>loss.out</code> with a <code># epoch  loss  rmse_e…</code> header (in the folder or <code>output/</code>)</span></td><td><span lang="zh">epoch、各项误差、速度、预计剩余；详情页有误差曲线</span><span lang="en">epochs, errors, speed, ETA; error curves on the details page</span></td></tr>
         <tr><td>MACE</td><td><code>logs/*.log</code><span lang="zh">（开头有 <code>MACE version</code>）</span><span lang="en"> (with <code>MACE version</code> near the top)</span></td><td><span lang="zh">epoch / <code>max_num_epochs</code>、验证集误差和曲线</span><span lang="en">epoch / <code>max_num_epochs</code>, validation errors and curves</span></td></tr>
         <tr><td>DeePMD-kit</td><td><code>lcurve.out</code> + <span lang="zh">日志 / <code>input.json</code></span><span lang="en">log / <code>input.json</code></span></td><td><span lang="zh">步数（目标来自日志里的 "Start to train N steps"，所以 <code>num_epochs</code> 也能用，其次是 <code>numb_steps</code>）、能量 / 力误差；详情页有 E / F / V 曲线。TensorFlow 和 PyTorch 后端都支持</span><span lang="en">steps (target from "Start to train N steps" in the log, so <code>num_epochs</code> works, else <code>numb_steps</code>), energy / force errors; E / F / V curves on the details page. TensorFlow and PyTorch backends</span></td></tr>
         <tr><td>GPUMD</td><td><code>run.in</code> + <code>neighbor.out</code> / <code>thermo.out</code></td><td><span lang="zh">步数（目标是 run.in 里所有 run 之和）、速度、近邻数</span><span lang="en">steps (target = sum of all runs in run.in), speed, neighbour counts</span></td></tr>
-        <tr><td>VASP</td><td><code>INCAR</code> + <code>OSZICAR</code> + <code>OUTCAR</code></td><td><span lang="zh">MD：离子步 / NSW 的百分比；结构优化：离子步，以及并排的能量曲线和最大力曲线（读 OUTCAR，虚线是 EDIFFG 目标）；单点：电子步。OUTCAR 里出现计时信息算正常结束</span><span lang="en">MD: ionic steps as a share of NSW; relaxation: ionic steps plus side-by-side energy and max-force curves (from OUTCAR, with the EDIFFG target as a dashed line); SCF: electronic steps. The timing block in OUTCAR marks a clean finish</span></td></tr>
+        <tr><td>VASP</td><td><code>INCAR</code> + <code>OSZICAR</code> + <code>OUTCAR</code></td><td><span lang="zh">MD：离子步 / NSW 的百分比；结构优化：离子步，以及并排的能量曲线和最大力曲线（读 OUTCAR，虚线是 EDIFFG 目标）；NEB（<code>IMAGES</code>）：能垒图与能垒收敛曲线；单点：电子步。OUTCAR 出现计时信息算正常结束</span><span lang="en">MD: ionic steps as a share of NSW; relaxation: ionic steps plus side-by-side energy and max-force curves (with the EDIFFG target line); NEB (<code>IMAGES</code>): energy barrier profile and barrier convergence curve; SCF: electronic steps. The OUTCAR timing block marks a clean finish</span></td></tr>
         <tr><td>LAMMPS</td><td><code>log.lammps</code></td><td><span lang="zh">最后一段 <code>run</code> 的步数和速度；出现 <code>Total wall time</code> 算正常结束。minimize 等少见写法不显示</span><span lang="en">steps and speed of the last <code>run</code>; <code>Total wall time</code> marks a clean finish. minimize and other unusual setups are skipped</span></td></tr>
       </table>
-      <p><span lang="zh">进度长时间没有变化（超过 10 分钟或 5 个刷新周期）时，任务行上会提示"⚠ 没有新输出"，方便发现卡住的任务。任务结束时会再读一次输出文件的最终状态，避免"最后一次采样还没到目标"被误判为失败。</span>
-         <span lang="en">If the output hasn't changed for a while (10 minutes or five refreshes), the row warns "⚠ no output" so stuck runs stand out. When a job ends, the output is read once more so a run that finished between two refreshes isn't reported as failed.</span></p>
-      <figure class="shot"><img data-shot="detail-nep" alt="NEP training detail with loss curve" loading="lazy"></figure>
+      <p><span lang="zh">进度长时间没有变化（超过 10 分钟或 5 个刷新周期）时，任务行上会提示"⚠ 没有新输出"；如果在 设置 → 通用 → 提醒 打开了"任务疑似卡住"，超过设定时长（30 分钟 – 4 小时可调）还会发提醒。任务结束时会再读一次输出文件的最终状态，避免"最后一次采样还没到目标"被误判为失败。</span>
+         <span lang="en">If the output hasn't changed for a while (10 minutes or five refreshes), the row warns "⚠ no output"; enable "Job appears stalled" under Settings → General → Alerts to get notified after a configurable threshold (30m – 4h). When a job ends, the output is read once more so a run that finished between refreshes isn't reported as failed.</span></p>
+      <div class="shot-pair natural">
+        <figure class="shot"><img data-shot="detail-nep" alt="NEP training detail with loss curve" loading="lazy"></figure>
+        <figure class="shot"><img data-shot="detail-neb" alt="VASP NEB energy barrier profile" loading="lazy"></figure>
+      </div>
 
       <h3 id="rules"><span lang="zh">自定义规则</span><span lang="en">Custom rules</span></h3>
       <p><span lang="zh">你自己的程序也能显示进度：在 设置 → 进度识别 里添加规则，填一个文件名（可以用 <code>*</code> 通配，取最新的一个）和一个关键字或正则。比如关键字 <code>epoch</code> 能匹配 "Epoch 37/100"、"epoch: 37"；写成 37/100 时会顺便取到目标值。目标值也可以写死，或者从另一个文件里读（比如配置文件里的 <code>max_epochs</code>）。再填一个"结束标记"，进程结束时就能判断是正常完成还是提前退出。</span>
@@ -156,6 +166,26 @@
          <span lang="en">Scripts can also report directly by writing one line of JSON to <code>~/.serverisland/progress/name.json</code> (<code>progress</code> or <code>current</code> / <code>total</code>, <code>message</code>, <code>jobid</code>, <code>status</code>); entries with a <code>jobid</code> are merged into that job.</span></p>
     </section>
 
+    <section id="agents">
+      <h2>AgentIsland</h2>
+      <p><span lang="zh">同一个刘海 / 桌面小章鱼里内置的第二种模式：把本机和远端服务器上的 AI 编程助手用量与实时会话集中到一处，点顶部 ⇆ 即可与 ServerIsland 互切，也可在通用设置里指定启动默认模式。</span>
+         <span lang="en">A second mode built into the same notch or desktop pet: brings together AI coding agent usage and live sessions across your computer and remote servers. Toggle with ⇆ in the header, or pick your default startup mode in General settings.</span></p>
+      <ul>
+        <li><span lang="zh"><b>多维用量统计</b>：今日 / 7 天 / 30 天 Token、输入 / 输出 / 缓存构成、7 天柱状图与 24 小时分时曲线、按模型与工具交叉筛选；切到<b>性能</b>视图还能看缓存命中率、生成速度（tok/s）与首字时间（TTFT）。</span>
+            <span lang="en"><b>Usage &amp; performance</b>: Today / 7d / 30d tokens, input / output / cache breakdown, 7-day and 24-hour charts, model &amp; tool cross-filtering, plus a <b>Performance</b> view for cache hit rate, tok/s and TTFT.</span></li>
+        <li><span lang="zh"><b>CC Switch 价格自动匹配</b>：本机装有 CC Switch 时只读读取其用量和模型定价表，自动兼容厂商前缀、日期及 <code>-preview</code> / 推理档位等后缀来估算本机与远端模型费用；没有 CC Switch 时只展示 Token 与性能。</span>
+            <span lang="en"><b>CC Switch pricing match</b>: when CC Switch is installed locally, reads its usage and pricing table (read-only) and matches provider prefixes, dates and preview/effort variants to estimate local and remote costs; without CC Switch, displays tokens and performance cleanly.</span></li>
+        <li><span lang="zh"><b>实时会话与计划清单</b>：支持 Claude Code、Codex、OpenCode、Antigravity、Kimi、DeepSeek、WorkBuddy，按状态 / 工具 / 来源筛选，展开查看任务计划进度，一键复制恢复命令或打开目录。</span>
+            <span lang="en"><b>Live sessions &amp; plan checklists</b>: supports Claude Code, Codex, OpenCode, Antigravity, Kimi, DeepSeek and WorkBuddy — filter by status, tool or source, expand task plans, copy resume commands or open folders in Terminal.</span></li>
+        <li><span lang="zh"><b>远端只读采集</b>：在单台服务器设置里开启"采集远端 AI Agent"，通过现有 SSH 通道汇总远端用量与会话，服务器上无需装钩子。</span>
+            <span lang="en"><b>Read-only remote collection</b>: enable "Collect Remote AI Agents" on any server to pull remote usage and sessions over SSH with zero server-side hooks.</span></li>
+      </ul>
+      <div class="shot-pair natural">
+        <figure class="shot"><img data-shot="agents" alt="AgentIsland usage panel" loading="lazy"></figure>
+        <figure class="shot"><img data-shot="agents-sessions" alt="AgentIsland sessions panel" loading="lazy"></figure>
+      </div>
+    </section>
+
     <section id="alerts">
       <h2><span lang="zh">提醒</span><span lang="en">Alerts</span></h2>
       <div class="feat-grid">
@@ -163,8 +193,8 @@
         <div class="feat"><b><span lang="zh">不靠猜</span><span lang="en">No guessing</span></b><p><span lang="zh">先问 <code>sacct</code>；没有作业记录就看计算软件的输出；都没有就只说"已离开队列"。</span><span lang="en"><code>sacct</code> first; without accounting, the software's own output; otherwise just "left the queue".</span></p></div>
         <div class="feat"><b><span lang="zh">数组作业</span><span lang="en">Job arrays</span></b><p><span lang="zh">全部结束时汇总一次（成功几个、失败几个）；可选第一个元素失败时立即提醒。</span><span lang="en">One summary when the whole array ends (how many succeeded / failed); optionally an early alert on the first failure.</span></p></div>
         <div class="feat"><b><span lang="zh">安静的时候</span><span lang="en">Quiet when you want</span></b><p><span lang="zh">每台服务器可以静音；短于 30 秒的进程不打扰；提示音可以调音量或关掉。</span><span lang="en">Mute per server; processes shorter than 30 s never alert; sounds have a volume and an off switch.</span></p></div>
-        <div class="feat"><b><span lang="zh">只提醒你关心的</span><span lang="en">Only what you care about</span></b><p><span lang="zh">可以只提醒关注的任务，开始运行、完成、失败、结果未知四类分别开关。</span><span lang="en">Alert for starred jobs only, and switch Started, Finished, Failed and Unknown on or off separately.</span></p></div>
-        <div class="feat"><b><span lang="zh">勿扰时段</span><span lang="en">Quiet hours</span></b><p><span lang="zh">比如 23:00–08:00 不响铃、不弹窗，系统通知照发但不出声。</span><span lang="en">For example 23:00–08:00: no sounds or pop-ups; system notifications still arrive silently.</span></p></div>
+        <div class="feat"><b><span lang="zh">只提醒你关心的</span><span lang="en">Only what you care about</span></b><p><span lang="zh">可以只提醒关注的任务，开始运行、完成、失败、结果未知与疑似卡住（30 分钟 – 4 小时可调）分别开关。</span><span lang="en">Alert for starred jobs only, with separate switches for Started, Finished, Failed, Unknown and Stalled (30m – 4h).</span></p></div>
+        <div class="feat"><b><span lang="zh">勿扰时段与 Agent 细粒度提醒</span><span lang="en">Quiet hours &amp; agent alerts</span></b><p><span lang="zh">勿扰时段不响铃不弹窗；Agent 桌面提醒可按"需要确认 / 回答完了 / 出错"分项勾选，悬停弹窗直达会话页。</span><span lang="en">Quiet hours silence sounds and pop-ups; agent desktop alerts toggle needs-you / done / error individually, and hovering jumps straight to Sessions.</span></p></div>
       </div>
       <figure class="shot"><img data-shot="toast-failed" alt="Failed alert" loading="lazy"></figure>
 
@@ -172,8 +202,8 @@
       <p><span lang="zh">在 设置 → 手机推送 里粘贴企业微信群机器人的 Webhook 地址，任务结束、失败时由电脑发一条消息到群里，手机上的企业微信（开了"微信插件"的话普通微信也行）就会收到。手机不连服务器、不耗电；电脑睡眠时不推送。</span>
          <span lang="en">Paste a WeCom group bot's webhook under Settings → Phone Push and your computer posts a message when jobs finish or fail; your phone gets it in WeCom (or in WeChat, with WeCom's WeChat plugin). The phone never connects to your servers and uses no battery for it; nothing is sent while the computer sleeps.</span></p>
       <ul>
-        <li><span lang="zh"><b>默认只推送关注的任务</b>：平时人在电脑前看刘海就够了，要离开、或者有重要的任务时点个 ☆。也可以推送全部任务，或者和刘海提醒一样；完成、失败、结果未知、开始运行、磁盘警告、Claude Code / Codex / OpenCode 的 Agent 提醒都能单独开关。</span>
-            <span lang="en"><b>Starred jobs only by default</b>: at your desk the island is enough; star the jobs you care about before you step away. You can also push all jobs or follow the island's alert settings, and switch finished, failed, unknown, started, disk warnings and Claude Code / Codex / OpenCode agent alerts on or off.</span></li>
+        <li><span lang="zh"><b>默认只推送关注的任务</b>：平时人在电脑前看刘海就够了，要离开、或者有重要的任务时点个 ☆。也可以推送全部任务，或者和刘海提醒一样；完成、失败、结果未知、开始运行、磁盘警告、以及 AI 编程助手的 Agent 提醒都能单独开关。</span>
+            <span lang="en"><b>Starred jobs only by default</b>: at your desk the island is enough; star the jobs you care about before you step away. You can also push all jobs or follow the island's alert settings, and switch finished, failed, unknown, started, disk warnings and AI agent alerts on or off.</span></li>
         <li><span lang="zh"><b>详细的消息</b>：作业号、分区、资源、用时和时间上限、起止时间、失败原因（如 <code>OUT_OF_MEMORY</code>、退出码）、计算软件进度、目录（只显示最后两层，不带用户名）、费用。也可以选"简洁"，只有标题和服务器。消息里没有用户名、主机地址和日志。</span>
             <span lang="en"><b>Detailed messages</b>: job ID, partition, resources, run time against the limit, start and end times, the failure reason (such as <code>OUT_OF_MEMORY</code> and the exit code), app progress, the folder (last two levels, no username) and the cost. "Brief" keeps just the title and server. Messages never include usernames, host addresses or logs.</span></li>
         <li><span lang="zh"><b>不刷屏</b>：10 秒内的多条提醒合并成一条，每分钟最多 15 条；勿扰时段不推送（可以让失败的照常推送）；静音的服务器不推送。</span>
@@ -219,7 +249,7 @@
         <tr><td><span lang="zh">轮询间隔 / 暂停</span><span lang="en">Interval / pause</span></td><td><span lang="zh">10 秒到 1 小时，或跟随全局；知道没任务时可以暂停，仍可手动刷新</span><span lang="en">10 s to 1 h or the global value; pause when you know nothing's running — manual refresh still works</span></td></tr>
         <tr><td><span lang="zh">连接后先执行</span><span lang="en">Run first</span></td><td><span lang="zh">每次查询前先执行，比如 <code>module load slurm</code>、<code>source env.sh</code></span><span lang="en">Runs before every query — <code>module load slurm</code>, <code>source env.sh</code>…</span></td></tr>
         <tr><td><span lang="zh">补全 PATH</span><span lang="en">Import PATH</span></td><td><span lang="zh">把 <code>~/.bashrc</code> 等文件里的 PATH 目录补上，装在家目录下的 Slurm / 软件也能找到</span><span lang="en">Adds PATH entries from <code>~/.bashrc</code> and friends, so tools installed in your home directory are found</span></td></tr>
-        <tr><td><span lang="zh">显示内容</span><span lang="en">What to show</span></td><td><span lang="zh">CPU、内存、GPU、磁盘、进度文件可以分别关掉</span><span lang="en">Turn CPU, memory, GPU, disk and progress files on or off</span></td></tr>
+        <tr><td><span lang="zh">显示内容</span><span lang="en">What to show</span></td><td><span lang="zh">CPU、内存、GPU、磁盘、进度文件、远端 AI Agent（只读汇总用量与会话）可以分别开关</span><span lang="en">Turn CPU, memory, GPU, disk, progress files and Remote AI Agents (read-only usage &amp; sessions) on or off</span></td></tr>
         <tr><td><span lang="zh">远程命令</span><span lang="en">Remote commands</span></td><td><span lang="zh">squeue、sacct、ps、nvidia-smi、df 的写法都能改，每条都能恢复默认</span><span lang="en">Every squeue / sacct / ps / nvidia-smi / df command is editable, with a reset</span></td></tr>
         <tr><td><span lang="zh">诊断</span><span lang="en">Diagnostics</span></td><td><span lang="zh">自动检测类型、检查命令在不在、测试连接并查看服务器的原始输出</span><span lang="en">Detect the type, check which commands exist, test the connection and see the raw output</span></td></tr>
       </table>
@@ -241,7 +271,7 @@
       <h2><span lang="zh">三个平台</span><span lang="en">Three platforms</span></h2>
       <table>
         <tr><th></th><th>macOS</th><th>Windows</th><th>Linux</th></tr>
-        <tr><td><span lang="zh">显示</span><span lang="en">Display</span></td><td><span lang="zh">贴着刘海的灵动岛</span><span lang="en">Island around the notch</span></td><td colspan="2"><span lang="zh">屏幕顶部的灵动岛，或桌面小章鱼（可拖动）；托盘图标</span><span lang="en">Island at the top of the screen or a draggable desktop pet; tray icon</span></td></tr>
+        <tr><td><span lang="zh">显示</span><span lang="en">Display</span></td><td><span lang="zh">贴着刘海的灵动岛，或可拖动的桌面小章鱼</span><span lang="en">Island around the notch, or a draggable desktop pet</span></td><td colspan="2"><span lang="zh">屏幕顶部的灵动岛，或桌面小章鱼（可拖动）；托盘图标</span><span lang="en">Island at the top of the screen or a draggable desktop pet; tray icon</span></td></tr>
         <tr><td>SSH</td><td><span lang="zh">系统 ssh，复用连接</span><span lang="en">System ssh, shared connection</span></td><td><span lang="zh">内置 SSH（读取 .ssh\config 和 known_hosts），也可以改用系统 ssh</span><span lang="en">Built-in SSH (reads .ssh\config and known_hosts), or the system ssh</span></td><td><span lang="zh">系统 ssh，复用连接</span><span lang="en">System ssh, shared connection</span></td></tr>
         <tr><td><span lang="zh">提醒</span><span lang="en">Alerts</span></td><td><span lang="zh">弹窗、提示音、系统通知、手机推送</span><span lang="en">Pop-up, sounds, notifications, phone push</span></td><td><span lang="zh">弹窗、提示音、手机推送</span><span lang="en">Pop-up, sounds, phone push</span></td><td><span lang="zh">弹窗、提示音、系统通知、手机推送</span><span lang="en">Pop-up, sounds, notifications, phone push</span></td></tr>
         <tr><td><span lang="zh">配置</span><span lang="en">Settings file</span></td><td colspan="3"><span lang="zh">同一种格式，可以互相拷贝</span><span lang="en">Same format everywhere — copy it across</span></td></tr>
@@ -275,9 +305,9 @@
   </span>
 </footer>
 
-<script src="js/config.js?v=20261108a"></script>
-<script src="js/tako.js?v=20261108a"></script>
-<script src="js/main.js?v=20261108a"></script>
+<script src="js/config.js?v=20261213b"></script>
+<script src="js/tako.js?v=20261213b"></script>
+<script src="js/main.js?v=20261213b"></script>
 <script async src="//busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script>
 </body>
 </html>

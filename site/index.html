@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ServerIsland — Your servers, in the notch</title>
-  <meta name="description" content="ServerIsland puts Slurm jobs, GPUs and the live progress of VASP, LAMMPS, GPUMD and NEP runs in your Mac's notch. Free and open source; nothing to install on the server.">
+  <meta name="description" content="ServerIsland puts Slurm / PBS jobs, GPUs, live simulation progress (VASP, LAMMPS, GPUMD, NEP, WPT, HyFF, TorchNEP, MACE, DeePMD-kit) and AgentIsland (AI coding agent usage and sessions) in your Mac's notch. Free and open source.">
   <meta property="og:title" content="ServerIsland — Your servers, in the notch">
-  <meta property="og:description" content="Slurm jobs, GPUs and VASP / LAMMPS / GPUMD / NEP progress in your Mac's notch. Free and open source.">
+  <meta property="og:description" content="Slurm / PBS jobs, GPUs, simulation progress and AgentIsland AI coding agent stats in your Mac's notch. Free and open source.">
   <meta property="og:image" content="assets/shots/en/expanded.png">
   <script>
     // 在页面显示之前选好语言，避免先闪一下另一种：用户手动选过的优先，否则跟随系统语言（中文 → 中文，其他 → 英文）
@@ -22,7 +22,7 @@
     })();
   </script>
   <link rel="icon" type="image/png" href="assets/favicon.png">
-  <link rel="stylesheet" href="css/style.css?v=20261108a">
+  <link rel="stylesheet" href="css/style.css?v=20261213b">
 </head>
 <body>
 
@@ -35,6 +35,7 @@
   <nav class="nav-links">
     <a href="#features"><span lang="zh">功能</span><span lang="en">Features</span></a>
     <a href="#apps"><span lang="zh">计算软件</span><span lang="en">Software</span></a>
+    <a href="#agents">AgentIsland</a>
     <a href="#video"><span lang="zh">视频</span><span lang="en">Video</span></a>
     <a href="#display"><span lang="zh">桌面副屏</span><span lang="en">Display</span></a>
     <a href="manual.html"><span lang="zh">使用手册</span><span lang="en">Guide</span></a>
@@ -62,8 +63,8 @@
       <span lang="en">Your servers, in the notch</span>
     </h1>
     <p class="lead">
-      <span lang="zh">Slurm 作业、GPU 占用、VASP / LAMMPS / GPUMD / NEP 的计算进度，<br>住在 Mac 刘海里，一眼看清。服务器上什么都不用装。</span>
-      <span lang="en">Slurm jobs, GPUs and the progress of VASP, LAMMPS, GPUMD and NEP runs —<br>living in your Mac's notch. Nothing to install on the server.</span>
+      <span lang="zh">Slurm / PBS 作业、GPU 占用、计算软件实时进度，还有同住刘海的 AgentIsland AI 助手面板，<br>一眼看清。服务器上什么都不用装。</span>
+      <span lang="en">Slurm &amp; PBS jobs, GPUs, live simulation progress — plus AgentIsland for your AI coding agents —<br>all in your Mac's notch. Nothing to install on the server.</span>
     </p>
     <div class="cta">
       <!-- 下载按钮：按访问者的系统推荐（js/main.js 的 PLATFORMS），▾ 打开全部平台。没有脚本时跳到下面的下载区。 -->
@@ -87,8 +88,8 @@
       <span lang="zh">也有 <a href="#download">Windows 和 Linux 版</a></span><span lang="en">Also on <a href="#download">Windows and Linux</a></span>
     </p>
     <p class="fine">
-      <span lang="zh">免费开源（GPL-3.0）· <span data-dl-req-zh>macOS 14 及以上</span> · v<span class="js-version">0.6.0</span></span>
-      <span lang="en">Free & open source (GPL-3.0) · <span data-dl-req-en>macOS 14+</span> · v<span class="js-version">0.6.0</span></span>
+      <span lang="zh">免费开源（GPL-3.0）· <span data-dl-req-zh>macOS 14 及以上</span> · v<span class="js-version">0.7.0</span></span>
+      <span lang="en">Free & open source (GPL-3.0) · <span data-dl-req-en>macOS 14+</span> · v<span class="js-version">0.7.0</span></span>
     </p>
   </div>
 
@@ -168,9 +169,9 @@
       <p><span lang="zh">鼠标移到刘海上就展开。集群和工作站分开显示，每张卡片上有自己的运行数、排队数、CPU / 内存 / GPU。没有任务的机器自动合并成一行，不占地方。</span>
          <span lang="en">Hover the notch to expand. Clusters and workstations each get a card with their own running / pending counts, CPU, memory and GPUs. Idle servers fold into a single line.</span></p>
       <ul class="ticks">
-        <li><span lang="zh">读取 ~/.ssh/config，跳板机、密钥都照常生效</span><span lang="en">Reads ~/.ssh/config — ProxyJump and keys just work</span></li>
-        <li><span lang="zh">动态口令集群：输入一次，连接一直保持</span><span lang="en">OTP clusters: log in once, stay connected</span></li>
-        <li><span lang="zh">每台机器可以单独暂停、静音、设轮询间隔</span><span lang="en">Pause, mute or set the interval per server</span></li>
+        <li><span lang="zh">读取 ~/.ssh/config，跳板机、密钥都照常生效；也能手动填写</span><span lang="en">Reads ~/.ssh/config — ProxyJump and keys just work, or enter hosts manually</span></li>
+        <li><span lang="zh">支持密码、密钥 + 密码、动态口令；登录后连接一直保持</span><span lang="en">Supports passwords, key + password and OTP — log in once, stay connected</span></li>
+        <li><span lang="zh">每台机器可单独暂停、静音、设间隔；macOS / Windows / Linux 均可选桌面小章鱼模式</span><span lang="en">Pause, mute or tune interval per server; desktop pet mode on macOS, Windows &amp; Linux</span></li>
       </ul>
     </div>
     <figure class="shot"><img data-shot="expanded" alt="ServerIsland expanded panel" loading="lazy"></figure>
@@ -179,9 +180,9 @@
   <div class="feature flip reveal">
     <div class="feature-text">
       <span class="eyebrow">02</span>
-      <h3><span lang="zh">Slurm：数组、排队原因、分区空闲</span><span lang="en">Slurm: arrays, pending reasons, free nodes</span></h3>
-      <p><span lang="zh">几十个元素的数组作业合并成一行，绿 / 红 / 蓝分段显示完成、失败、运行中。排队原因翻译成人话；需要你处理的（比如依赖永远无法满足）会标红。还能按需查看各分区还有多少空闲 CPU 和 GPU。</span>
-         <span lang="en">Job arrays collapse into one row with done / failed / running segments. Pending reasons are explained in plain words, and the ones that need you are flagged. Check free CPUs and GPUs per partition on demand.</span></p>
+      <h3><span lang="zh">Slurm / PBS：数组、排队原因、分区空闲</span><span lang="en">Slurm &amp; PBS: arrays, pending reasons, free nodes</span></h3>
+      <p><span lang="zh">几十个元素的数组作业合并成一行，绿 / 红 / 蓝分段显示完成、失败、运行中。排队原因翻译成人话；需要你处理的会标红。按需查看 Slurm 各分区空闲 CPU 和 GPU（支持按 GPU / CPU 排序和仅看有空闲），近 7 天跨服务器历史记录附带失败日志摘要。</span>
+         <span lang="en">Job arrays collapse into one row with done / failed / running segments. Pending reasons are explained in plain words, and the ones that need you are flagged. Check free CPUs and GPUs per Slurm partition on demand (sortable by GPU / CPU, with a Free Only filter), plus 7-day cross-server history with failure log snippets.</span></p>
     </div>
     <figure class="shot"><img data-shot="partitions" alt="Partitions page" loading="lazy"></figure>
   </div>
@@ -189,9 +190,9 @@
   <div class="feature reveal">
     <div class="feature-text">
       <span class="eyebrow">03</span>
-      <h3><span lang="zh">完成和失败，刘海会告诉你</span><span lang="en">The notch tells you when it's done</span></h3>
-      <p><span lang="zh">任务结束时刘海弹出提示，成功和失败是两种不同的提示音。没有开启作业记录的集群，也会按计算软件的输出判断是正常结束还是提前退出，不靠猜。</span>
-         <span lang="en">When a job ends, the notch pops up — with different sounds for success and failure. Even on clusters without job accounting, ServerIsland checks the software's own output to tell a clean finish from an early exit.</span></p>
+      <h3><span lang="zh">完成、失败或卡住，刘海和手机都会告诉你</span><span lang="en">Alerts in the notch — and on your phone</span></h3>
+      <p><span lang="zh">任务结束时刘海弹出提示，成功和失败是两种不同的提示音；进度长时间不动（阈值可调）也能发卡住提醒。没开作业记录的集群，也会按计算软件的输出判断正常结束还是提前退出。还能只提醒关注（⭐）的任务、设勿扰时段，或通过企业微信推送到手机。</span>
+         <span lang="en">When a job ends, the notch pops up with distinct sounds for success and failure — plus optional stalled-job alerts with a configurable threshold. Even without job accounting, it checks the software's own output. Alert for starred jobs only, set quiet hours, or push to your phone via WeCom.</span></p>
     </div>
     <figure class="shot stack">
       <img data-shot="toast" alt="Finished alert" loading="lazy">
@@ -202,9 +203,9 @@
   <div class="feature flip reveal">
     <div class="feature-text">
       <span class="eyebrow">04</span>
-      <h3><span lang="zh">点开就是详情和日志末尾</span><span lang="en">Details and log tail, one click away</span></h3>
-      <p><span lang="zh">作业信息、工作目录、实时刷新的日志末尾，一键复制路径或 tail -f 命令。取消任务默认关闭；打开后也要长按、二次确认，执行前还会在服务器上再核对一遍。</span>
-         <span lang="en">Job info, working directory and a live log tail; copy the path or a tail -f command in one click. Cancelling is off by default — and even when on, it takes a long press, a confirmation and a server-side re-check.</span></p>
+      <h3><span lang="zh">点开就是详情、曲线、日志和费用</span><span lang="en">Details, curves, logs and cost — one click away</span></h3>
+      <p><span lang="zh">作业信息、工作目录、实时刷新的日志末尾与训练 / 收敛曲线，一键复制路径、<code>tail -f</code> 或在终端打开目录；开启计费后按分区单价估算机时花费。取消任务默认关闭；打开后也要长按、二次确认，执行前还会在服务器上再核对一遍。</span>
+         <span lang="en">Job info, working directory, live log tail and training / convergence curves; copy the path, a <code>tail -f</code> command or open a terminal in one click, and optionally estimate compute costs per partition. Cancelling is off by default — and takes a long press, confirmation and a server-side re-check.</span></p>
     </div>
     <figure class="shot"><img data-shot="detail-confirm" alt="Job detail with cancel confirmation" loading="lazy"></figure>
   </div>
@@ -216,9 +217,14 @@
   <p class="section-lead reveal"><span lang="zh">按工作目录里的文件判断，只读文件末尾。格式和预期不一致时宁可不显示，也不给你一个错的进度。</span>
      <span lang="en">Detected from files in the working directory, reading only their tails. If anything doesn't match, it shows nothing rather than a wrong number.</span></p>
   <div class="app-grid reveal">
-    <div class="app-card"><b>NEP / GNEP</b><code>loss.out + nep.in</code><p><span lang="zh">代数、loss、预计剩余时间；详情页有 loss 曲线</span><span lang="en">Generation, losses, ETA — plus a loss curve</span></p></div>
+    <div class="app-card"><b>NEP / GNEP</b><code>loss.out + nep.in</code><p><span lang="zh">代数、loss、预计剩余时间；详情页有对数 loss 曲线</span><span lang="en">Generation, losses, ETA — plus a log-scale loss curve</span></p></div>
+    <div class="app-card"><b>WPT</b><code>nep.in + loss.out</code><p><span lang="zh">epoch、误差曲线</span><span lang="en">Epochs and error curves</span></p></div>
+    <div class="app-card"><b>HyFF</b><code>metrics.jsonl</code><p><span lang="zh">batch 进度、损失曲线</span><span lang="en">Batch progress and loss curves</span></p></div>
+    <div class="app-card"><b>TorchNEP</b><code>loss.out (# epoch…)</code><p><span lang="zh">epoch、各项误差、速度与剩余时间，附带误差曲线</span><span lang="en">Epochs, errors, speed and ETA with error curves</span></p></div>
+    <div class="app-card"><b>MACE</b><code>logs/*.log</code><p><span lang="zh">epoch / max_num_epochs、验证集误差和曲线</span><span lang="en">Epoch / max_num_epochs, validation errors and curves</span></p></div>
+    <div class="app-card"><b>DeePMD-kit</b><code>lcurve.out + input.json</code><p><span lang="zh">步数、能量 / 力误差与 E/F/V 曲线（TF / PyTorch）</span><span lang="en">Steps, E/F errors and curves (TF &amp; PyTorch)</span></p></div>
     <div class="app-card"><b>GPUMD</b><code>run.in + thermo.out</code><p><span lang="zh">步数和速度，目标是 run.in 里所有 run 之和</span><span lang="en">Steps and speed; target is the sum of all runs</span></p></div>
-    <div class="app-card"><b>VASP</b><code>INCAR + OSZICAR</code><p><span lang="zh">MD 显示百分比；结构优化显示离子步和能量曲线</span><span lang="en">MD as a percentage; relaxations show ionic steps and an energy curve</span></p></div>
+    <div class="app-card"><b>VASP</b><code>INCAR + OSZICAR + OUTCAR</code><p><span lang="zh">MD 百分比；优化能量与最大力曲线（含 EDIFFG）；NEB 能垒图</span><span lang="en">MD %; relaxation energy &amp; max-force (EDIFFG); NEB barrier</span></p></div>
     <div class="app-card"><b>LAMMPS</b><code>log.lammps</code><p><span lang="zh">最后一段 run 的步数；以 Total wall time 判断正常结束</span><span lang="en">Steps of the last run; "Total wall time" marks a clean finish</span></p></div>
     <div class="app-card custom"><b><span lang="zh">你自己的程序</span><span lang="en">Your own code</span></b><code>epoch 37/100</code><p><span lang="zh">写一条规则：文件 + 关键字，当场在真实目录上测试</span><span lang="en">Write a rule — file + keyword — and test it on a real directory</span></p></div>
   </div>
@@ -228,11 +234,28 @@
   </div>
 </section>
 
+<!-- AgentIsland -->
+<section class="section" id="agents">
+  <h2 class="reveal"><span lang="zh">也是你的 AgentIsland</span><span lang="en">And your AgentIsland</span></h2>
+  <p class="section-lead reveal"><span lang="zh">点一下顶部切换，从服务器切到 AI 编程助手：本机和远端服务器的 Token 用量、模型费用与性能、实时会话和计划进度，全在同一个刘海里。</span>
+     <span lang="en">Flip a switch at the top to jump from servers to AI coding agents: local and remote token usage, model cost and speed, live sessions and plan checklists — all in the same notch.</span></p>
+  <div class="feat-grid reveal" style="margin-bottom:28px">
+    <div class="feat"><b><span lang="zh">用量、费用与模型性能</span><span lang="en">Usage, cost &amp; model performance</span></b><p><span lang="zh">今日 / 7 天 / 30 天 Token、24 小时曲线、缓存命中率、TTFT 与吞吐速度；本机有 CC Switch 时自动读取并匹配各模型定价。</span><span lang="en">Today / 7d / 30d tokens, 24h chart, cache hit rate, TTFT and throughput; reads CC Switch locally and matches model pricing automatically.</span></p></div>
+    <div class="feat"><b><span lang="zh">多工具实时会话与计划</span><span lang="en">Live sessions &amp; plan checklists</span></b><p><span lang="zh">统一查看 Claude Code、Codex、OpenCode、Antigravity、Kimi、DeepSeek、WorkBuddy 的状态、任务计划，并一键复制恢复命令。</span><span lang="en">Track Claude Code, Codex, OpenCode, Antigravity, Kimi, DeepSeek and WorkBuddy status, task plans and copy resume commands in one click.</span></p></div>
+    <div class="feat"><b><span lang="zh">远端服务器只读采集</span><span lang="en">Read-only remote SSH collection</span></b><p><span lang="zh">在服务器设置里勾选"采集远端 AI Agent"，通过现有 SSH 通道汇总远端用量与会话，无需在服务器上装钩子。</span><span lang="en">Enable "Collect Remote AI Agents" per server to pull remote usage and sessions over SSH — no hooks needed on the server.</span></p></div>
+    <div class="feat"><b><span lang="zh">细粒度桌面提醒与直达会话</span><span lang="en">Granular alerts &amp; jump straight in</span></b><p><span lang="zh">需要确认、回答完成、出错三类提醒分别开关；Agent 弹窗时悬停展开直接进入会话页，还能选启动默认进哪个模式。</span><span lang="en">Toggle needs-you, done and error alerts separately; hover an agent pop-up to expand straight into Sessions, and choose your default startup mode.</span></p></div>
+  </div>
+  <div class="shot-pair natural reveal">
+    <figure class="shot"><img data-shot="agents" alt="AgentIsland usage dashboard" loading="lazy"><figcaption><span lang="zh">用量面板：今日 / 7 天 / 30 天、按模型与工具筛选、性能模式</span><span lang="en">Usage panel: Today / 7d / 30d, model &amp; tool filters, performance mode</span></figcaption></figure>
+    <figure class="shot"><img data-shot="agents-sessions" alt="AgentIsland live sessions" loading="lazy"><figcaption><span lang="zh">实时会话：待确认 / 工作中 / 出错状态、计划进度、一键复制恢复</span><span lang="en">Live sessions: needs-you / working / error status, plans, copy resume</span></figcaption></figure>
+  </div>
+</section>
+
 <!-- 视频 -->
 <section class="section" id="video">
   <h2 class="reveal"><span lang="zh">50 秒看完</span><span lang="en">The whole thing in 50 seconds</span></h2>
   <div class="video reveal">
-    <video class="js-promo" src="assets/promo-en.mp4" poster="assets/promo-poster-en.jpg" controls preload="none" playsinline></video>
+    <video class="js-promo" src="assets/promo-en.mp4?v=20261213b" poster="assets/promo-poster-en.jpg?v=20261213b" controls preload="none" playsinline></video>
   </div>
 </section>
 
@@ -248,7 +271,7 @@
       <ul>
         <li><span lang="zh">已刷好 ServerIsland 固件，电脑上装免费的 ServerIsland，插上 USB 就能用</span><span lang="en">Comes with the ServerIsland firmware — install the free ServerIsland app and plug it in</span></li>
         <li><span lang="zh">Mac / Windows：USB 或蓝牙；Linux：USB</span><span lang="en">Mac / Windows: USB or Bluetooth; Linux: USB</span></li>
-        <li><span lang="zh">服务器任务、资源、AI 用量（CC Switch）、Claude Code / Codex / OpenCode、提醒、日历、计时器</span><span lang="en">Server jobs and resources, AI usage (CC Switch), Claude Code / Codex / OpenCode, alerts, calendar, timers</span></li>
+        <li><span lang="zh">服务器任务、资源、费用、AI 用量（CC Switch + 远端）、Claude Code / Codex / OpenCode / Antigravity、提醒、日历、计时器</span><span lang="en">Server jobs, resources &amp; costs, AI usage (CC Switch + remote), Claude Code / Codex / OpenCode / Antigravity, alerts, calendar, timers</span></li>
         <li><span lang="zh">46 × 46 × 22.5 mm · 480 × 480 触摸屏 · 内置电池 · 扬声器 · 3 个按键</span><span lang="en">46 × 46 × 22.5 mm · 480 × 480 touch screen · built-in battery · speaker · 3 buttons</span></li>
       </ul>
       <div class="display-qr">
@@ -322,9 +345,9 @@
   <p class="section-lead"><span lang="zh">你的计算软件还不在列表里？你用的是 LSF 或 SGE？欢迎提 Issue 或直接发 Pull Request。</span>
      <span lang="en">Your simulation package isn't supported yet? Using LSF or SGE? Open an issue or send a pull request.</span></p>
   <div class="oss-grid">
-    <a class="oss-card js-github" href="#download"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><b>GitHub</b><span><span lang="zh">源码、Releases、点个 Star</span><span lang="en">Source, releases — and a star</span></a>
-    <a class="oss-card js-github" data-path="/issues" href="#download"><b>Issues</b><span><span lang="zh">报告问题、提需求</span><span lang="en">Bugs and feature requests</span></a>
-    <a class="oss-card js-github" data-path="/blob/main/CONTRIBUTING.md" href="#download"><b>Contributing</b><span><span lang="zh">新增一种计算软件的识别，从这里开始</span><span lang="en">Add a detector for your software — start here</span></a>
+    <a class="oss-card js-github" href="#download"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><b>GitHub</b><span><span lang="zh">源码、Releases、点个 Star</span><span lang="en">Source, releases — and a star</span></span></a>
+    <a class="oss-card js-github" data-path="/issues" href="#download"><b>Issues</b><span><span lang="zh">报告问题、提需求</span><span lang="en">Bugs and feature requests</span></span></a>
+    <a class="oss-card js-github" data-path="/blob/main/CONTRIBUTING.md" href="#download"><b>Contributing</b><span><span lang="zh">新增一种计算软件的识别，从这里开始</span><span lang="en">Add a detector for your software — start here</span></span></a>
   </div>
 </section>
 
@@ -338,9 +361,9 @@
   </span>
 </footer>
 
-<script src="js/config.js?v=20261108a"></script>
-<script src="js/tako.js?v=20261108a"></script>
-<script src="js/main.js?v=20261108a"></script>
+<script src="js/config.js?v=20261213b"></script>
+<script src="js/tako.js?v=20261213b"></script>
+<script src="js/main.js?v=20261213b"></script>
 <script async src="//busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script>
 </body>
 </html>

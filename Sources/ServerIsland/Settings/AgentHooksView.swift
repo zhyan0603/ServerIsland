@@ -13,6 +13,30 @@ struct AgentSettingsView: View {
                               help: L("会话需要确认、回答结束或出错时，按通用设置在电脑上显示弹窗、发系统通知或播放提示音。",
                                       "Use your General settings to show a pop-up, post a system notification, or play a sound when a session needs your OK, finishes, or fails."))
                 }
+                if store.settings.agentDesktopAlerts {
+                    LabeledContent {
+                        HStack(spacing: 14) {
+                            Toggle(L("需要你确认", "Needs you"), isOn: $store.settings.agentAlertAttention)
+                            Toggle(L("回答完了", "Done"), isOn: $store.settings.agentAlertDone)
+                            Toggle(L("出错", "Error"), isOn: $store.settings.agentAlertError)
+                        }
+                        .toggleStyle(.checkbox)
+                    } label: {
+                        HelpLabel(L("提醒这些事件", "Alert When"),
+                                  help: L("分别开关需要你确认、回答完了和出错三类桌面提醒。",
+                                          "Choose which agent events trigger desktop pop-ups, notifications, and sounds."))
+                    }
+                }
+                Toggle(L("今日 Token 达到近 7 天日均的两倍", "Daily tokens reach twice the 7-day average"), isOn: $store.settings.agentUsageAlerts)
+                Stepper(value: $store.settings.agentDailyBudget, in: 0...10000) {
+                    LabeledContent(L("每日费用提醒", "Daily cost alert"),
+                                   value: store.settings.agentDailyBudget > 0 ? "$\(store.settings.agentDailyBudget)" : L("关闭", "Off"))
+                }
+                Toggle(isOn: $store.settings.agentSessionAlerts) {
+                    HelpLabel(L("会话异常提醒", "Session alerts"),
+                              help: L("工作中的会话 5 分钟内增加 100 万 Token，或连续 20 分钟没有可见更新时提醒。",
+                                      "Alert when a working session adds 1M tokens in 5 minutes or has no visible updates for 20 minutes."))
+                }
             } header: { SettingsHeader(title: L("提醒", "Alerts"), symbol: "bell.fill", tint: .orange) }
             Section {
                 if let link { AgentSessionRows(monitor: link.agents) }

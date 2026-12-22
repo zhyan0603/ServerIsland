@@ -25,7 +25,7 @@
   <a href="https://github.com/zhyan0603/ServerIsland/graphs/contributors"><img src="https://img.shields.io/github/contributors/zhyan0603/ServerIsland?style=flat-square&color=brightgreen&label=Contributors" alt="Contributors"></a>
 </p>
 
-<p style="text-align: justify;"><strong>ServerIsland</strong> puts your remote computations in the MacBook notch — and, on Windows and Linux, at the top of your screen or on your desktop. It watches Slurm and PBS clusters and plain Linux servers over SSH and shows your jobs, GPUs and the <em>live progress</em> of VASP, LAMMPS, GPUMD and NEP runs in a Dynamic-Island-style panel — with nothing installed on the server. It is built for people who spend their days in computational materials science, chemistry and physics, and are tired of typing <code>squeue</code> and <code>tail -f</code> every twenty minutes.</p>
+<p style="text-align: justify;"><strong>ServerIsland</strong> puts your remote computations in the MacBook notch — or on your desktop as a draggable Tako pet across macOS, Windows and Linux. It watches Slurm and PBS clusters and plain Linux servers over SSH and shows your jobs, GPUs and the <em>live progress</em> of VASP, LAMMPS, GPUMD, NEP and more in a Dynamic-Island-style panel, plus a built-in <strong>AgentIsland</strong> mode for local and remote AI coding agent usage and live sessions — with nothing installed on the server. It is built for people who spend their days in computational materials science, chemistry and physics, and are tired of typing <code>squeue</code> and <code>tail -f</code> every twenty minutes.</p>
 
 <p align="center">
   <a href="https://zhyan0603.github.io/ServerIsland/"><img src="./docs/hero-en.png" width="100%" alt="ServerIsland: the collapsed notch, a 'NEP training finished' alert, and the expanded panel with one card per server"></a>
@@ -34,11 +34,12 @@
 
 ## Features
 
-- **Every Server at a Glance**: Hover the notch to see one card per server — running / pending counts, CPU, memory and GPUs. Idle servers fold into a single line.
-- **Real Progress, Not Just "RUNNING"**: Detects NEP, TorchNEP, MACE, DeePMD-kit, GPUMD, VASP and LAMMPS from the job's working directory and shows progress, speed and ETA, plus loss curves and, for VASP relaxations, energy and max-force curves.
-- **Slurm and PBS Done Right**: Job arrays as one segmented bar, pending reasons in plain words, free CPUs / GPUs / DCUs per Slurm partition, and 7 days of history with each job's folder. PBS Pro, OpenPBS and Torque work too.
+- **Every Server at a Glance**: Hover the notch to see one card per server — running / pending counts, CPU, memory and GPUs. Idle servers fold into a single line, and both Notch / Island and Desktop Pet modes are supported.
+- **Built-in AgentIsland**: Flip a switch in the header to view local (CC Switch / local logs) and remote (read-only SSH) AI coding agent token usage, 24h / 7d / 30d trends, model cost and performance, plus live sessions and plan checklists for Claude Code, Codex, OpenCode, Antigravity and more.
+- **Real Progress, Not Just "RUNNING"**: Detects NEP, WPT, HyFF, TorchNEP, MACE, DeePMD-kit, GPUMD, VASP and LAMMPS from the job's working directory and shows progress, speed and ETA, plus loss curves, VASP relaxation energy / max-force curves and NEB barrier profiles.
+- **Slurm and PBS Done Right**: Job arrays as one segmented bar, pending reasons in plain words, free CPUs / GPUs / DCUs per Slurm partition (sortable by GPU / CPU with a Free Only filter), and 7 days of cross-server history with working folders and failure log previews. PBS Pro, OpenPBS and Torque work too.
 - **Only What You Care About**: Limit a server to jobs and processes under certain folders, e.g. `~/projects/LLZO`.
-- **Alerts You Can Hear**: A notch pop-up with distinct sounds for success and failure — it can tell a clean finish from an early exit even without Slurm accounting. Star the jobs that matter, alert for starred jobs only, and set quiet hours.
+- **Alerts You Can Hear**: A notch pop-up with distinct sounds for success and failure, plus configurable stalled-job alerts (30m – 4h) — it can tell a clean finish from an early exit even without Slurm accounting. Alert for starred jobs only, set quiet hours, and toggle Agent desktop alerts per event (hover to jump straight to Sessions).
 - **On Your Phone, Too**: Paste a WeCom group bot's webhook and starred jobs (or all of them) send a detailed message to WeCom / WeChat when they finish or fail — sent by your computer, so your phone never connects to the servers.
 - **What It Cost**: Set a price per partition and see estimated costs per job, per day and per month from what the scheduler allocated.
 - **Your Own Programs, Too**: Write a custom rule (a file name + a keyword or regex) and test it against a real directory right from Settings.
@@ -52,11 +53,13 @@
 | Software | Detected from | What you see |
 |---|---|---|
 | **NEP / GNEP** | `loss.out` + `nep.in` / `gnep.in` | generation, losses, speed, ETA, loss curve |
+| **WPT** | `nep.in` + `loss.out` | Epochs and error curves |
+| **HyFF** | `metrics.jsonl` + training logs | Epochs, batch progress and loss curves |
 | **TorchNEP** | `loss.out` with a `# epoch  loss …` header | epochs, errors, speed, ETA, error curves |
 | **MACE** | `logs/*.log` | epoch / `max_num_epochs`, validation errors and curves |
 | **DeePMD-kit** | `lcurve.out` + log / `input.json` | steps, energy / force errors, E / F / V curves (TensorFlow and PyTorch) |
 | **GPUMD** | `run.in` + `neighbor.out` / `thermo.out` | steps, speed, ETA |
-| **VASP** | `INCAR` + `OSZICAR` | MD as a percentage · relaxation as ionic steps with an energy curve · SCF as electronic steps |
+| **VASP** | `INCAR` + `OSZICAR` + `OUTCAR` | MD as a percentage · relaxation ionic steps, energy & max-force curves (EDIFFG) · NEB barrier profile · SCF electronic steps |
 | **LAMMPS** | `log.lammps` | steps of the last `run`; `Total wall time` marks a clean finish |
 | **Anything else** | a custom rule | any *current / total* your program writes, e.g. `epoch 37/100` |
 
@@ -64,7 +67,7 @@ Detection only reads file tails. If anything doesn't look as expected, ServerIsl
 
 ## Desk Display
 
-Want your jobs on your desk? The **ServerIsland Display** is a 2.16-inch AMOLED touch screen that comes with its firmware installed — plug it in over USB and it pairs with ServerIsland on your computer: job progress, server resources, AI usage and Claude Code / Codex / OpenCode status at a glance, with a chime when something needs you. USB and Bluetooth on Mac / Windows, USB on Linux; still nothing to install on your servers.
+Want your jobs on your desk? The **ServerIsland Display** is a 2.16-inch AMOLED touch screen that comes with its firmware installed — plug it in over USB and it pairs with ServerIsland on your computer: job progress, server resources, costs, AI usage and Claude Code / Codex / OpenCode / Antigravity status at a glance, with a chime when something needs you. USB and Bluetooth on Mac / Windows, USB on Linux; still nothing to install on your servers.
 
 <table>
   <tr>
@@ -95,7 +98,7 @@ Download the package for your platform from **[Releases](https://github.com/zhya
 - **Windows**: unzip anywhere and double-click `ServerIsland.exe`. If you see "Windows protected your PC", click **More info → Run anyway**.
 - **Linux**: `tar xzf ServerIsland-*.tar.gz && ./ServerIsland`. On GNOME, install the AppIndicator extension so the tray icon shows up.
 
-On Windows and Linux there's no notch: ServerIsland hangs from the top center of the screen, or lives on your desktop as Tako the pet (*Settings → General → Display Style*), with a tray icon either way.
+macOS, Windows and Linux all support switching between the Notch / Island and the draggable Desktop Pet Tako (*Settings → General → Display Style*) — handy on external displays or non-notch screens, with a menu-bar / tray icon either way.
 
 ## Usage
 
@@ -105,7 +108,7 @@ On Windows and Linux there's no notch: ServerIsland hangs from the top center of
 
 Want to look around first? Start the demo with fake servers: `open /Applications/ServerIsland.app --args --demo` on macOS, `ServerIsland.exe --demo` on Windows, `./ServerIsland --demo` on Linux.
 
-The **[User Guide](https://zhyan0603.github.io/ServerIsland/manual.html)** covers logins with passwords / one-time codes, alerts, phone push, cost estimates, the desk display, custom progress rules and troubleshooting; the **[Feature Tour](https://zhyan0603.github.io/ServerIsland/features.html)** explains everything ServerIsland does.
+The **[User Guide](https://zhyan0603.github.io/ServerIsland/manual.html)** covers logins with passwords / one-time codes, alerts, AgentIsland, phone push, cost estimates, the desk display, custom progress rules and troubleshooting; the **[Feature Tour](https://zhyan0603.github.io/ServerIsland/features.html)** explains everything ServerIsland does.
 
 <details>
 <summary><b>Report progress from your own scripts</b></summary>
@@ -141,6 +144,10 @@ On macOS and Linux, ServerIsland uses the system `ssh` with a shared connection 
   <tr>
     <td width="50%" align="center"><img src="./docs/screenshots/en/expanded.png" alt="The expanded panel with one card per server"><br><sub><b>Every server at a glance</b> — one card per server; idle ones fold into a line</sub></td>
     <td width="50%" align="center"><img src="./docs/screenshots/en/alerts.png" alt="A finished alert and a failed alert"><br><sub><b>Alerts</b> — one sound when a job finishes, another when it fails</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="./docs/screenshots/en/agents.png" alt="AgentIsland usage dashboard with today, 7d and model breakdown"><br><sub><b>AgentIsland usage</b> — local &amp; remote tokens, model cost, cache hit &amp; speed</sub></td>
+    <td width="50%" align="center"><img src="./docs/screenshots/en/agents-sessions.png" alt="AgentIsland live sessions and task plans"><br><sub><b>AgentIsland sessions</b> — live status across tools, plan checklists &amp; copy resume</sub></td>
   </tr>
   <tr>
     <td width="50%" align="center"><img src="./docs/screenshots/en/detail-nep.png" alt="NEP training detail with a live loss curve"><br><sub><b>NEP training</b> — progress, ETA, a live loss curve and the log tail</sub></td>

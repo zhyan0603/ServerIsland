@@ -227,10 +227,12 @@ enum PreviewRenderer {
         }
         UpdateChecker.shared.setPreviewState(.idle)
         settingsShot("settings-host", .host(store.settings.hosts[0].id), dark: true)
-        // 整页（自查用：页面下方的目录过滤、日志保留等）
+        // 整页（自查用：页面下方的目录过滤、日志保留、状态栏自定义等）
+        store.settings.displayMode = .statusBar
         store.settings.quietHours = true
         store.settings.alertStalled = true
-        settingsShot("settings-general-full", .general, dark: true, height: 2050)
+        settingsShot("settings-general-full", .general, dark: true, height: 2250)
+        store.settings.displayMode = .island
         store.settings.alertStalled = false
         store.settings.quietHours = false
         // 副屏页（打开"外接副屏"后才出现；没有连接时板子设置那组不显示）

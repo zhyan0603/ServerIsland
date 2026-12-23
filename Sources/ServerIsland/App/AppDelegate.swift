@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import QuartzCore
 import SwiftUI
 import UserNotifications
 
@@ -12,6 +14,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var island: IslandController!
     private var settings: SettingsWindowController!
     private var statusItem: NSStatusItem!
+    private var cancellables: Set<AnyCancellable> = []
+    private var dayObserver: NSObjectProtocol?
+    private var statusWindowTimer: Timer?
+    private var pulseLayer: CALayer?
+    private var pulsePhase = 0   // 0: 正常, 1: "+N 完成" 播报, 2: 新数字薄荷绿高亮
+    private var pulseDelta = 0
+    private var pulsePhase1Work: DispatchWorkItem?
+    private var pulseEndWork: DispatchWorkItem?
 
     init(demo: Bool) {
         self.demo = demo
@@ -128,10 +138,205 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
+
+        updateStatusItem()
+        syncStatusWindowTimer()
+        store.$settings
+            .map { ($0.displayMode, $0.statusBarItems, $0.statusBarWindow, $0.language, $0.hosts.map { ($0.id, $0.enabled) }) }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.syncStatusWindowTimer()
+                    self?.updateStatusItem()
+                }
+            }
+            .store(in: &cancellables)
+        engine.$snapshots
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateStatusItem() }
+            }
+            .store(in: &cancellables)
+        engine.$historyVersion
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateStatusItem() }
+            }
+            .store(in: &cancellables)
+        engine.$completionPulse
+            .compactMap { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] pulse in
+                MainActor.assumeIsolated { self?.playStatusBarCompletionAnimation(delta: pulse.count) }
+            }
+            .store(in: &cancellables)
+        dayObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateStatusItem() }
+        }
+    }
+
+    private func syncStatusWindowTimer() {
+        let needsTimer = store.settings.displayMode == .statusBar && store.settings.statusBarItems.contains(.completed)
+        if needsTimer {
+            if statusWindowTimer == nil {
+                statusWindowTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updateStatusItem() }
+                }
+            }
+        } else {
+            statusWindowTimer?.invalidate()
+            statusWindowTimer = nil
+        }
+    }
+
+    nonisolated static func statusBarTitle(items: [StatusBarItem],
+                                           completed: Int, running: Int, pending: Int,
+                                           hasProblem: Bool) -> String {
+        let parts = items.map { item -> String in
+            switch item {
+            case .completed: return "✓\(completed)"
+            case .running:   return "▸\(running)"
+            case .pending:   return "◷\(pending)"
+            }
+        }
+        guard !parts.isEmpty else { return hasProblem ? " !" : "" }
+        let prefix = hasProblem ? " ! " : " "
+        return prefix + parts.joined(separator: "  ")
+    }
+
+    nonisolated static func statusBarSummary(window: StatusBarWindow, completed: Int, running: Int, pending: Int) -> String {
+        let donePart = window == .today
+            ? L("今日已完成 \(completed)", "\(completed) done today")
+            : L("\(window.shortLabel)已完成 \(completed)", "\(completed) done (\(window.shortLabel))")
+        return L("\(donePart) · 运行 \(running) · 排队 \(pending)",
+                 "\(donePart) · \(running) running · \(pending) pending")
+    }
+
+    nonisolated static func statusBarTooltip(window: StatusBarWindow, completed: Int, running: Int, pending: Int) -> String {
+        "ServerIsland — " + statusBarSummary(window: window, completed: completed, running: running, pending: pending)
+    }
+
+    private static let mintStatusColor = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return dark
+            ? NSColor(red: 0.20, green: 0.85, blue: 0.60, alpha: 1)
+            : NSColor(red: 0.02, green: 0.50, blue: 0.34, alpha: 1)
+    }
+
+    private func playStatusBarCompletionAnimation(delta: Int) {
+        guard store.settings.displayMode == .statusBar else { return }
+        pulseDelta = pulsePhase == 1 ? pulseDelta + delta : delta
+        pulsePhase = 1
+        pulsePhase1Work?.cancel()
+        pulseEndWork?.cancel()
+        updateStatusItem()
+
+        // 在状态栏按钮底层加一层柔和的薄荷绿呼吸胶囊光晕
+        if let button = statusItem?.button {
+            button.wantsLayer = true
+            let layer = pulseLayer ?? {
+                let l = CALayer()
+                l.cornerRadius = 5
+                l.opacity = 0
+                button.layer?.insertSublayer(l, at: 0)
+                pulseLayer = l
+                return l
+            }()
+            layer.frame = button.bounds.insetBy(dx: 1, dy: 2)
+            layer.backgroundColor = Self.mintStatusColor.cgColor
+            layer.removeAnimation(forKey: "siPulse")
+            let anim = CAKeyframeAnimation(keyPath: "opacity")
+            anim.values = [0.0, 0.34, 0.14, 0.28, 0.0]
+            anim.keyTimes = [0.0, 0.18, 0.45, 0.72, 1.0]
+            anim.duration = 2.2
+            anim.isRemovedOnCompletion = true
+            layer.add(anim, forKey: "siPulse")
+        }
+
+        let phase1 = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pulsePhase = 2
+            self.updateStatusItem()
+            if let button = self.statusItem?.button {
+                self.pulseLayer?.frame = button.bounds.insetBy(dx: 1, dy: 2)
+            }
+        }
+        pulsePhase1Work = phase1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3, execute: phase1)
+
+        let end = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pulsePhase = 0
+            self.pulseDelta = 0
+            self.pulseLayer?.removeAnimation(forKey: "siPulse")
+            self.updateStatusItem()
+        }
+        pulseEndWork = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: end)
+    }
+
+    private func clearStatusBarPulse() {
+        pulsePhase1Work?.cancel(); pulsePhase1Work = nil
+        pulseEndWork?.cancel(); pulseEndWork = nil
+        pulsePhase = 0
+        pulseDelta = 0
+        pulseLayer?.removeAnimation(forKey: "siPulse")
+    }
+
+    private func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        guard store.settings.displayMode == .statusBar else {
+            clearStatusBarPulse()
+            button.attributedTitle = NSAttributedString()
+            button.title = ""
+            button.imagePosition = .imageOnly
+            button.toolTip = nil
+            return
+        }
+        let window = store.settings.statusBarWindow
+        let completed = engine.completedCount(in: window)
+        let running = engine.totalRunning
+        let pending = engine.totalPending
+        button.imagePosition = .imageLeading
+        if pulsePhase == 1 {
+            let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            let text = L(" ✓+\(pulseDelta) 完成", " ✓+\(pulseDelta) done")
+            button.attributedTitle = NSAttributedString(string: text, attributes: [
+                .font: font,
+                .foregroundColor: Self.mintStatusColor,
+            ])
+        } else {
+            let text = Self.statusBarTitle(items: store.settings.statusBarItems,
+                                           completed: completed, running: running, pending: pending,
+                                           hasProblem: engine.hasProblem)
+            if text.isEmpty {
+                button.attributedTitle = NSAttributedString()
+                button.title = ""
+                button.imagePosition = .imageOnly
+            } else {
+                let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: pulsePhase == 2 ? .semibold : .medium)
+                var attrs: [NSAttributedString.Key: Any] = [.font: font]
+                if pulsePhase == 2 { attrs[.foregroundColor] = Self.mintStatusColor }
+                button.attributedTitle = NSAttributedString(string: text, attributes: attrs)
+            }
+        }
+        if pulsePhase != 0 {
+            pulseLayer?.frame = button.bounds.insetBy(dx: 1, dy: 2)
+        }
+        button.toolTip = Self.statusBarTooltip(window: window, completed: completed, running: running, pending: pending)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        if store.settings.displayMode == .statusBar {
+            let window = store.settings.statusBarWindow
+            let completed = engine.completedCount(in: window)
+            let running = engine.totalRunning
+            let pending = engine.totalPending
+            let summary = "✓ " + Self.statusBarSummary(window: window, completed: completed, running: running, pending: pending)
+            menu.addItem(NSMenuItem(title: summary, action: nil, keyEquivalent: ""))
+            menu.addItem(.separator())
+        }
         let hosts = engine.orderedHosts
         if hosts.isEmpty {
             menu.addItem(withTitle: L("还没有添加服务器", "No servers yet"), action: nil, keyEquivalent: "")
@@ -178,6 +383,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
         menu.addItem(item(L("立即刷新", "Refresh Now"), #selector(refresh), "r"))
+        let modeItem = NSMenuItem(title: L("显示方式", "Display Mode"), action: nil, keyEquivalent: "")
+        let modeMenu = NSMenu()
+        for dm in DisplayMode.allCases {
+            let i = NSMenuItem(title: dm.label, action: #selector(setDisplayMode(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = dm
+            i.state = store.settings.displayMode == dm ? .on : .off
+            modeMenu.addItem(i)
+        }
+        modeItem.submenu = modeMenu
+        menu.addItem(modeItem)
         menu.addItem(item(L("打开 AgentIsland", "Open AgentIsland"), #selector(openAgentIsland), ""))
         menu.addItem(item(L("Agent 设置…", "Agent Settings…"), #selector(openAgents), ""))
         menu.addItem(item(L("设置…", "Settings…"), #selector(openSettings), ","))
@@ -213,6 +429,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func openSettings() { settings.show() }
+    @objc private func setDisplayMode(_ sender: NSMenuItem) {
+        guard let mode = sender.representedObject as? DisplayMode else { return }
+        store.settings.displayMode = mode
+    }
     @objc private func openAgentIsland() { island.openAgentMode() }
     @objc private func openAgents() { SettingsView.open(.agents) { settings.show() } }
     @objc private func quit() { NSApp.terminate(nil) }

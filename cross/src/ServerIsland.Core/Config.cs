@@ -31,6 +31,8 @@ public sealed class DisplayModeConverter : JsonConverter<DisplayMode>
         if (reader.TokenType == JsonTokenType.String &&
             Enum.TryParse<DisplayMode>(reader.GetString(), ignoreCase: true, out var mode))
             return mode;
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var n) && Enum.IsDefined(typeof(DisplayMode), n))
+            return (DisplayMode)n;
         return DisplayMode.Island;
     }
 
@@ -442,7 +444,7 @@ public static class Json
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        Converters = { new DisplayModeConverter(), new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 

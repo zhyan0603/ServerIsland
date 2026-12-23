@@ -146,8 +146,22 @@ enum SelfTestMonitor {
         check(back?.hosts.count == 4 && back?.defaultInterval == 300 && back?.displayMode == .island, "导入导出：导出的文件可以读回")
         let petSettings = (try? ConfigTransfer.exportData(cur)).flatMap { try? ConfigTransfer.read($0) }
         let oldSettings = try? ConfigTransfer.read(Data(#"{"hosts":[]}"#.utf8))
+        let barSettings = try? ConfigTransfer.read(Data(#"{"hosts":[],"displayMode":"statusBar","statusBarItems":["pending","completed"],"statusBarWindow":"h3","statusBarPopupOnError":false}"#.utf8))
+        let legacyBar = try? ConfigTransfer.read(Data(#"{"hosts":[],"displayMode":"statusBar","statusBarMetric":"runningPending"}"#.utf8))
         check(petSettings?.displayMode == .pet && petSettings?.macPetPosition == cur.macPetPosition
-              && oldSettings?.displayMode == .island, "显示方式：保存桌宠和位置，旧配置默认使用灵动岛")
+              && oldSettings?.displayMode == .island
+              && barSettings?.displayMode == .statusBar
+              && barSettings?.statusBarItems == [.pending, .completed]
+              && legacyBar?.statusBarItems == [.running, .pending]
+              && barSettings?.statusBarWindow == .h3
+              && barSettings?.statusBarPopupOnError == false,
+              "显示方式：保存桌宠/状态栏与自定义顺序，兼容旧配置")
+        check(AppDelegate.statusBarTitle(items: [.completed, .pending], completed: 3, running: 2, pending: 1, hasProblem: false) == " ✓3  ◷1"
+              && AppDelegate.statusBarTitle(items: [.pending, .completed], completed: 3, running: 2, pending: 1, hasProblem: false) == " ◷1  ✓3"
+              && AppDelegate.statusBarTitle(items: [.running, .pending, .completed], completed: 3, running: 2, pending: 1, hasProblem: false) == " ▸2  ◷1  ✓3"
+              && AppDelegate.statusBarTitle(items: [], completed: 3, running: 0, pending: 0, hasProblem: false) == ""
+              && AppDelegate.statusBarTitle(items: [.completed, .pending], completed: 0, running: 0, pending: 1, hasProblem: true) == " ! ✓0  ◷1",
+              "状态栏显示：自定义项顺序、空列表与异常前缀")
         check((try? ConfigTransfer.read(Data(#"{"name":"x"}"#.utf8))) == nil && (try? ConfigTransfer.read(Data("not json".utf8))) == nil,
               "导入导出：不是设置文件时拒绝")
         let replaced = ConfigTransfer.apply(current: cur, imported: imp, mode: .replace)
@@ -893,6 +907,30 @@ enum SelfTestMonitor {
             results.items.append((events.isEmpty && store.host(w.id)?.watched.count == 1, "流程：监听段缺失时不报结束、不取消监听"))
             await ingest(w, [("procs", 0, []), ("watch", 0, [])])
             results.items.append((events.count == 1 && store.host(w.id)?.watched.isEmpty == true, "流程：监听的进程确实不在了才报结束"))
+
+            // 状态栏统计：按自定义时间范围统计已启用服务器正常完成的任务
+            do {
+                let s = ConfigStore(persist: false)
+                let h1 = HostConfig(alias: "h1", kind: .slurm)
+                var h2 = HostConfig(alias: "h2", kind: .direct); h2.enabled = false
+                s.settings.hosts = [h1, h2]
+                let eng = MonitorEngine(store: s, demo: false)
+                var cal = Calendar(identifier: .gregorian)
+                cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+                let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 12, minute: 0))!
+                eng.history.record(h1.id, HistoryEntry(id: "1", name: "ok_30m", state: "COMPLETED", endedAt: now.addingTimeInterval(-1800)))
+                eng.history.record(h1.id, HistoryEntry(id: "2", name: "ok_2h", state: "COMPLETED", endedAt: now.addingTimeInterval(-2 * 3600)))
+                eng.history.record(h1.id, HistoryEntry(id: "3", name: "ok_5h", state: "COMPLETED", endedAt: now.addingTimeInterval(-5 * 3600)))
+                eng.history.record(h1.id, HistoryEntry(id: "4", name: "fail_10m", state: "FAILED", endedAt: now.addingTimeInterval(-600)))
+                eng.history.record(h1.id, HistoryEntry(id: "5", name: "old_20h", state: "COMPLETED", endedAt: now.addingTimeInterval(-20 * 3600)))
+                eng.history.record(h2.id, HistoryEntry(id: "6", name: "disabled_10m", state: "COMPLETED", endedAt: now.addingTimeInterval(-600)))
+                results.items.append((eng.completedCount(in: .h1, now: now, calendar: cal) == 1
+                                      && eng.completedCount(in: .h3, now: now, calendar: cal) == 2
+                                      && eng.completedCount(in: .today, now: now, calendar: cal) == 3
+                                      && eng.completedCount(in: .h24, now: now, calendar: cal) == 4
+                                      && eng.historyVersion >= 6,
+                                      "状态栏统计：按 1h / 3h / 今日 / 24h 窗口计入已启用服务器正常完成的任务"))
+            }
 
             // 数组总数随运行中任务保存，重启后用它检查 accounting 的覆盖范围。
             let a = host(.slurm)

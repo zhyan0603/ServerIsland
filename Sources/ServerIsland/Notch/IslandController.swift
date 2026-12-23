@@ -29,6 +29,9 @@ final class IslandController {
     private var collapseWork: DispatchWorkItem?
     private var cancellables: Set<AnyCancellable> = []
     private var menuTracking = false
+    /// 状态栏模式下因异常临时弹出灵动岛面板。
+    private var statusBarPopupActive = false
+    private var knownProblemHosts: Set<UUID> = []
 
     init(engine: MonitorEngine, store: ConfigStore, openSettings: @escaping () -> Void) {
         self.engine = engine
@@ -70,15 +73,17 @@ final class IslandController {
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                if self?.vm.floating == true { self?.placePet() }
-                self?.reposition()
+                guard let self, self.store.settings.displayMode != .statusBar || self.statusBarPopupActive else { return }
+                if self.vm.floating { self.placePet() }
+                self.reposition()
             }
         })
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.panel?.orderFrontRegardless()
-                if self?.vm.floating == true { self?.pet?.orderFrontRegardless() }
+                guard let self, self.store.settings.displayMode != .statusBar || self.statusBarPopupActive else { return }
+                self.panel?.orderFrontRegardless()
+                if self.vm.floating { self.pet?.orderFrontRegardless() }
             }
         })
         // 菜单（轮询间隔等）打开期间，鼠标会移到形状外，此时不要收起面板。
@@ -101,17 +106,72 @@ final class IslandController {
         store.$settings.map(\.displayMode).removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { [weak self] mode in
             MainActor.assumeIsolated { self?.applyDisplayMode(mode) }
         }.store(in: &cancellables)
-        // 事件提示出现时，刘海区域变大，也要能悬停展开。
-        engine.$currentEvent.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.handleMouse() }
+        // 事件提示出现时，刘海区域变大，也要能悬停展开；状态栏模式下异常事件可自动弹出。
+        engine.$currentEvent.sink { [weak self] event in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.handleStatusBarEvent(event)
+                self.handleMouse()
+            }
+        }.store(in: &cancellables)
+        engine.$snapshots.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleStatusBarProblems() }
         }.store(in: &cancellables)
     }
 
     /// 取消固定后，如果鼠标已经不在面板上就收起。
     func unpinned() { handleMouse() }
 
+    private func currentProblemHosts() -> Set<UUID> {
+        Set(engine.orderedHosts.filter { $0.1.health.isProblem }.map { $0.0.id })
+    }
+
+    private func hideStatusBarPopup() {
+        statusBarPopupActive = false
+        panel?.ignoresMouseEvents = true
+        panel?.orderOut(nil)
+    }
+
+    private func handleStatusBarEvent(_ event: IslandEvent?) {
+        guard store.settings.displayMode == .statusBar else { return }
+        if let event, store.settings.statusBarPopupOnError, event.kind == .failed || event.kind == .warning {
+            statusBarPopupActive = true
+            reposition()
+            panel?.orderFrontRegardless()
+        } else if event == nil, statusBarPopupActive, !vm.hovering {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.store.settings.displayMode == .statusBar,
+                      self.statusBarPopupActive, !self.vm.hovering, self.engine.currentEvent == nil else { return }
+                self.hideStatusBarPopup()
+            }
+        }
+    }
+
+    private func handleStatusBarProblems() {
+        let now = currentProblemHosts()
+        let added = now.subtracting(knownProblemHosts)
+        knownProblemHosts = now
+        guard !added.isEmpty, store.settings.displayMode == .statusBar, store.settings.statusBarPopupOnError else { return }
+        statusBarPopupActive = true
+        reposition()
+        panel?.orderFrontRegardless()
+        vm.pinned = true
+        setHovering(true)
+    }
+
     private func applyDisplayMode(_ mode: DisplayMode) {
         setHovering(false)
+        vm.statusBarMode = mode == .statusBar
+        statusBarPopupActive = false
+        knownProblemHosts = currentProblemHosts()
+        if mode == .statusBar {
+            vm.floating = false
+            pet?.orderOut(nil)
+            pet = nil
+            panel?.ignoresMouseEvents = true
+            panel?.orderOut(nil)
+            return
+        }
         vm.floating = mode == .pet
         panel?.level = vm.floating ? .floating : .statusBar + 8
         if vm.floating {
@@ -222,6 +282,7 @@ final class IslandController {
     }
 
     private func handleMouse() {
+        guard store.settings.displayMode != .statusBar || statusBarPopupActive else { return }
         let p = NSEvent.mouseLocation
         let petRect = vm.floating ? pet?.frame : nil
         if petView?.isDragging == true { return }
@@ -239,7 +300,8 @@ final class IslandController {
                 DispatchQueue.main.asyncAfter(deadline: .now() + (vm.page == .list ? 0.25 : 0.7), execute: work)
             }
         } else {
-            let mode = IslandLayout.mode(hovering: false, engine: engine, style: store.settings.collapsedStyle,
+            let mode = IslandLayout.mode(hovering: false, engine: engine,
+                                         style: vm.statusBarMode ? .never : store.settings.collapsedStyle,
                                          agentMode: IslandLayout.prefersAgentMode(engine: engine, settings: store.settings))
             var rect = petRect ?? shapeRect(for: mode)
             if petRect != nil && engine.currentEvent != nil {
@@ -267,6 +329,10 @@ final class IslandController {
     }
 
     func openAgentMode() {
+        if store.settings.displayMode == .statusBar {
+            store.settings.displayMode = .island
+            applyDisplayMode(.island)
+        }
         vm.page = .list
         vm.isAgentMode = true
         vm.pinned = true
@@ -297,6 +363,12 @@ final class IslandController {
         if on {
             engine.dismissEvent()
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        } else if store.settings.displayMode == .statusBar && statusBarPopupActive && engine.currentEvent == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.store.settings.displayMode == .statusBar,
+                      self.statusBarPopupActive, !self.vm.hovering, self.engine.currentEvent == nil else { return }
+                self.hideStatusBarPopup()
+            }
         }
     }
 }

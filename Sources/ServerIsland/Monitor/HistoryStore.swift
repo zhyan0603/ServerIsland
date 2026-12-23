@@ -32,6 +32,7 @@ final class HistoryStore {
     private let activeURL: URL
     /// false：演示模式、自检、--diagnose 等临时引擎，只在内存里记，不碰真实的文件。
     private let persist: Bool
+    var onChange: (() -> Void)?
 
     init(directory: URL? = nil, persist: Bool = true) {
         self.persist = persist
@@ -60,6 +61,7 @@ final class HistoryStore {
         entries[host] = Array(list.prefix(Self.maxPerHost))
         prune()
         save()
+        onChange?()
     }
 
     func updateErrorTail(host: UUID, id: String, tail: String) {
@@ -80,6 +82,14 @@ final class HistoryStore {
     func clear() {
         entries = [:]
         save()
+        onChange?()
+    }
+
+    /// 统计指定服务器在某时刻之后正常完成的任务数（状态栏显示用）。
+    func completedCount(for hostIDs: [UUID], since cutoff: Date) -> Int {
+        hostIDs.reduce(0) { sum, id in
+            sum + (entries[id] ?? []).filter { $0.endedAt >= cutoff && $0.jobState == .completed }.count
+        }
     }
 
     var count: Int { entries.values.reduce(0) { $0 + $1.count } }

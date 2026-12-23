@@ -8,6 +8,7 @@ final class IslandViewModel: ObservableObject {
     }
     @Published var geometry = NotchGeometry.current()
     @Published var floating = false
+    @Published var statusBarMode = false
     @Published var anchorBottom = false
     @Published var isAgentMode = false
     @Published var agentTab: AgentIslandPage.Tab = .usage
@@ -55,7 +56,7 @@ struct IslandRootView: View {
 
     private var mode: IslandMode {
         IslandLayout.mode(hovering: vm.hovering, engine: engine,
-                          style: vm.floating ? .never : store.settings.collapsedStyle, agentMode: agentSummary)
+                          style: (vm.floating || vm.statusBarMode) ? .never : store.settings.collapsedStyle, agentMode: agentSummary)
     }
 
     var body: some View {

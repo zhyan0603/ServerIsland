@@ -82,9 +82,108 @@ enum KeepAlive: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// 收起状态下刘海两侧"小翅膀"的显示策略。
-enum DisplayMode: String, Codable {
-    case island, pet
+/// 显示方式：灵动岛、桌面小章鱼，或仅在顶部状态栏显示简洁计数。
+enum DisplayMode: String, Codable, CaseIterable, Identifiable {
+    case island, pet, statusBar
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .island: return L("灵动岛", "Island")
+        case .pet: return L("桌面小章鱼", "Desktop Pet")
+        case .statusBar: return L("状态栏", "Menu Bar")
+        }
+    }
+}
+
+/// 状态栏可显示的单个指标项（可自由增删并调整顺序）。
+enum StatusBarItem: String, Codable, CaseIterable, Identifiable {
+    case completed
+    case running
+    case pending
+
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .completed: return "✓"
+        case .running: return "▸"
+        case .pending: return "◷"
+        }
+    }
+    var label: String {
+        switch self {
+        case .completed: return L("已完成", "Done")
+        case .running: return L("运行中", "Running")
+        case .pending: return L("排队中", "Pending")
+        }
+    }
+    var sample: String {
+        switch self {
+        case .completed: return "✓3"
+        case .running: return "▸1"
+        case .pending: return "◷1"
+        }
+    }
+}
+
+/// 旧版状态栏指标组合（仅用于兼容旧配置迁移到 `statusBarItems`）。
+enum StatusBarMetric: String, Codable {
+    case completedUnfinished
+    case completedPending
+    case runningPending
+    case runningCompleted
+    case all
+
+    var items: [StatusBarItem] {
+        switch self {
+        case .completedUnfinished, .completedPending: return [.completed, .pending]
+        case .runningPending:      return [.running, .pending]
+        case .runningCompleted:    return [.running, .completed]
+        case .all:                 return [.running, .pending, .completed]
+        }
+    }
+}
+
+/// 状态栏"已完成"任务的统计时间范围。
+enum StatusBarWindow: String, Codable, CaseIterable, Identifiable {
+    case h1, h3, h6, h12, today, h24, d7
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .h1: return L("最近 1 小时", "Last 1 hour")
+        case .h3: return L("最近 3 小时", "Last 3 hours")
+        case .h6: return L("最近 6 小时", "Last 6 hours")
+        case .h12: return L("最近 12 小时", "Last 12 hours")
+        case .today: return L("今天", "Today")
+        case .h24: return L("最近 24 小时", "Last 24 hours")
+        case .d7: return L("最近 7 天", "Last 7 days")
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .h1: return L("近 1 小时", "1h")
+        case .h3: return L("近 3 小时", "3h")
+        case .h6: return L("近 6 小时", "6h")
+        case .h12: return L("近 12 小时", "12h")
+        case .today: return L("今日", "today")
+        case .h24: return L("近 24 小时", "24h")
+        case .d7: return L("近 7 天", "7d")
+        }
+    }
+
+    func cutoff(from now: Date = Date(), calendar: Calendar = .current) -> Date {
+        switch self {
+        case .h1: return now.addingTimeInterval(-3600)
+        case .h3: return now.addingTimeInterval(-3 * 3600)
+        case .h6: return now.addingTimeInterval(-6 * 3600)
+        case .h12: return now.addingTimeInterval(-12 * 3600)
+        case .today: return calendar.startOfDay(for: now)
+        case .h24: return now.addingTimeInterval(-24 * 3600)
+        case .d7: return now.addingTimeInterval(-7 * 24 * 3600)
+        }
+    }
 }
 
 /// 展开灵动岛时默认显示 ServerIsland 还是 AgentIsland。
@@ -339,6 +438,11 @@ struct AppSettings: Codable, Equatable {
     /// 灵动岛显示在哪块屏幕：""=自动（有刘海的屏幕 → 内建屏幕 → 主屏幕），"primary"=主屏幕，其它=屏幕名称。
     var islandScreen = ""
     var displayMode: DisplayMode = .island
+    var statusBarItems: [StatusBarItem] = [.completed, .pending]
+    var statusBarWindow: StatusBarWindow = .today
+    var statusBarPopupOnError = true
+
+    private enum LegacyStatusBarKey: String, CodingKey { case statusBarMetric }
     var islandStartMode: IslandStartMode = .auto
     var lastAgentMode = false
     /// 桌宠窗口在 macOS 桌面坐标中的位置。
@@ -412,6 +516,20 @@ struct AppSettings: Codable, Equatable {
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
         islandScreen = try c.decodeIfPresent(String.self, forKey: .islandScreen) ?? ""
         displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? .island
+        if let rawItems = try c.decodeIfPresent([String].self, forKey: .statusBarItems) {
+            var parsed: [StatusBarItem] = []
+            for raw in rawItems {
+                let item: StatusBarItem? = raw == "unfinished" ? .pending : StatusBarItem(rawValue: raw)
+                if let item, !parsed.contains(item) { parsed.append(item) }
+            }
+            statusBarItems = parsed
+        } else {
+            let legacy = try? decoder.container(keyedBy: LegacyStatusBarKey.self)
+                .decodeIfPresent(StatusBarMetric.self, forKey: .statusBarMetric)
+            statusBarItems = legacy?.items ?? [.completed, .pending]
+        }
+        statusBarWindow = try c.decodeIfPresent(StatusBarWindow.self, forKey: .statusBarWindow) ?? .today
+        statusBarPopupOnError = try c.decodeIfPresent(Bool.self, forKey: .statusBarPopupOnError) ?? true
         islandStartMode = try c.decodeIfPresent(IslandStartMode.self, forKey: .islandStartMode) ?? .auto
         lastAgentMode = try c.decodeIfPresent(Bool.self, forKey: .lastAgentMode) ?? false
         macPetPosition = try c.decodeIfPresent(CGPoint.self, forKey: .macPetPosition)

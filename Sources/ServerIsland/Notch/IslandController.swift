@@ -62,6 +62,11 @@ final class IslandController {
         self.panel = panel
         applyDisplayMode(store.settings.displayMode)
 
+        // 状态栏图标会随其他应用的开关和内容变化而移动，避免在每次鼠标移动时查询窗口列表。
+        Timer.publish(every: 3, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+            self?.updateWingPlacement()
+        }.store(in: &cancellables)
+
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleMouse() }
         } as Any)
@@ -263,9 +268,17 @@ final class IslandController {
         let g = NotchGeometry.current()
         vm.anchorBottom = false
         vm.geometry = g
+        updateWingPlacement()
         let size = IslandLayout.panelSize(g)
         panel.setFrame(NSRect(x: g.midX - size.width / 2, y: g.screenFrame.maxY - size.height,
                               width: size.width, height: size.height), display: true)
+    }
+
+    private func updateWingPlacement() {
+        guard store.settings.displayMode == .island, vm.geometry.hasNotch,
+              store.settings.collapsedStyle != .never else { return }
+        let left = vm.geometry.rightWingOverlapsStatusItem()
+        if left != vm.geometry.wingsOnLeft { vm.geometry.wingsOnLeft = left }
     }
 
     /// 当前形状在屏幕上的矩形。
@@ -277,7 +290,7 @@ final class IslandController {
                           y: vm.anchorBottom ? frame.minY : frame.maxY - spec.size.height,
                           width: spec.size.width, height: spec.size.height)
         }
-        return NSRect(x: g.midX - spec.size.width / 2, y: g.screenFrame.maxY - spec.size.height,
+        return NSRect(x: g.midX + spec.offsetX - spec.size.width / 2, y: g.screenFrame.maxY - spec.size.height,
                       width: spec.size.width, height: spec.size.height)
     }
 
@@ -311,7 +324,7 @@ final class IslandController {
             if petRect == nil && rect.width < 160 {
                 rect = rect.insetBy(dx: -(160 - rect.width) / 2, dy: 0)
             }
-            rect = rect.insetBy(dx: -2, dy: -2)
+            rect = rect.insetBy(dx: mode == .collapsed && vm.geometry.wingsOnLeft ? 0 : -2, dy: -2)
             if rect.contains(p) {
                 if expandWork == nil {
                     let work = DispatchWorkItem { [weak self] in
@@ -327,6 +340,8 @@ final class IslandController {
             }
         }
     }
+
+    func closeForWorkbench() { setHovering(false) }
 
     func openAgentMode() {
         if store.settings.displayMode == .statusBar {

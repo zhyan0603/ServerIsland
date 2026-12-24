@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// 展开面板里的二级页面。
-enum IslandPage: Equatable {
+enum IslandPage: Hashable {
     case list
     case job(host: UUID, job: String)
     case history(host: UUID)
@@ -18,11 +18,23 @@ enum IslandPage: Equatable {
 enum IslandPreview { static var active = false }
 
 struct MaybeScroll<Content: View>: View {
+    @Environment(\.inWorkbench) private var inWorkbench
     var showsIndicators = true
+    var workbenchGutter = true
     @ViewBuilder var content: Content
     var body: some View {
         if IslandPreview.active {
             VStack(spacing: 0) { content; Spacer(minLength: 0) }
+        } else if inWorkbench && workbenchGutter {
+            // 工作台右边距 26pt，仅把滚动区域扩展到留白里，保持正文与标题对齐。
+            GeometryReader { bounds in
+                ScrollView {
+                    content
+                        .frame(width: bounds.size.width)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(width: bounds.size.width + WorkbenchView.scrollGutter)
+            }
         } else {
             ScrollView(.vertical, showsIndicators: showsIndicators) { content }
         }
@@ -30,6 +42,7 @@ struct MaybeScroll<Content: View>: View {
 }
 
 struct PageHeader<Trailing: View>: View {
+    @Environment(\.inWorkbench) private var inWorkbench
     var title: String
     var subtitle: String
     var onBack: () -> Void
@@ -37,21 +50,25 @@ struct PageHeader<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            IslandIconButton(systemName: "chevron.left", help: L("返回", "Back"), action: onBack)
+            if !inWorkbench {
+                IslandIconButton(systemName: "chevron.left", help: L("返回", "Back"), action: onBack)
+            }
             VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(Theme.rounded(13.5, .semibold))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1).truncationMode(.middle)
+                if !inWorkbench {
+                    Text(title)
+                        .font(Theme.rounded(13.5, .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1).truncationMode(.middle)
+                }
                 Text(subtitle)
-                    .font(Theme.rounded(10.5))
-                    .foregroundStyle(Theme.tertiary)
+                    .font(Theme.rounded(inWorkbench ? 12 : 10.5))
+                    .foregroundStyle(inWorkbench ? Theme.secondary : Theme.tertiary)
                     .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 8)
             trailing
         }
-        .frame(height: 30)
+        .frame(height: inWorkbench ? 28 : 30)
     }
 }
 
@@ -107,7 +124,7 @@ struct SmallIconButton: View {
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(hovering ? Theme.text : tint)
                 .frame(width: 20, height: 20)
-                .background(Circle().fill(Color.white.opacity(hovering ? 0.12 : 0)))
+                .background(Circle().fill(hovering ? Theme.surfaceStrong : Color.clear))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
@@ -118,6 +135,7 @@ struct SmallIconButton: View {
 // MARK: - 任务详情
 
 struct JobDetailPage: View {
+    @Environment(\.inWorkbench) private var inWorkbench
     var host: HostConfig
     var job: RemoteJob
     var sampledAt: Date?
@@ -185,7 +203,7 @@ struct JobDetailPage: View {
                 if IslandPreview.active {
                     fields
                 } else {
-                    ScrollView { fields }
+                    MaybeScroll { fields }
                         .frame(maxHeight: curves.isEmpty ? 196 : 148)
                 }
                 let selected = expandedChart.flatMap { curves.indices.contains($0) ? $0 : nil }
@@ -418,7 +436,7 @@ struct JobDetailPage: View {
             }
             GeometryReader { geo in
             ScrollViewReader { proxy in
-                MaybeScroll {
+                MaybeScroll(workbenchGutter: false) {
                     VStack(alignment: .leading, spacing: 1) {
                         if let log = currentLog, !log.lines.isEmpty {
                             ForEach(Array(log.lines.enumerated()), id: \.offset) { i, line in
@@ -436,6 +454,7 @@ struct JobDetailPage: View {
                     }
                     .textSelection(.enabled)
                     .padding(8)
+                    .padding(.trailing, inWorkbench ? 12 : 0)
                 }
                 .onChange(of: currentLog?.lines.count ?? 0) { _, n in
                     if n > 0 { proxy.scrollTo(n - 1, anchor: .bottom) }
@@ -447,7 +466,7 @@ struct JobDetailPage: View {
             .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
             .clipped()
             }
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.04)))
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
         }
     }
@@ -457,7 +476,7 @@ struct JobDetailPage: View {
             Text(title).font(Theme.mono(9.5, .semibold))
                 .foregroundStyle(on ? Theme.text : Theme.tertiary)
                 .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(Capsule().fill(Color.white.opacity(on ? 0.14 : 0)))
+                .background(Capsule().fill(on ? Theme.surfaceStrong : Color.clear))
         }
         .buttonStyle(.plain)
     }
@@ -574,7 +593,147 @@ struct JobDetailPage: View {
 
 // MARK: - 历史记录
 
+private struct HistoryItem: Identifiable {
+    var host: HostConfig
+    var entry: HistoryEntry
+    var id: String { host.id.uuidString + "|" + entry.id }
+}
+
+// 工作台的跨机历史和单机历史共用列宽、状态和输出详情。
+private func workbenchHistorySummary(_ entries: [HistoryEntry]) -> some View {
+    let done = entries.filter { $0.jobState == .completed }.count
+    let failed = entries.filter { [.failed, .timeout].contains($0.jobState) }.count
+    let rate = done + failed == 0 ? "—" : Format.percent(Double(done) / Double(done + failed))
+    let elapsed = entries.compactMap(\.elapsed)
+    return HStack(spacing: 12) {
+        workbenchMetric("checkmark.circle.fill", L("已完成", "Completed"), "\(done)", Theme.mint)
+        workbenchMetric("xmark.circle.fill", L("失败 / 超时", "Failed / Timeout"), "\(failed)", Theme.coral)
+        workbenchMetric("chart.pie.fill", L("成功率", "Success Rate"), rate, Theme.blue)
+            .help(L("仅计入已完成、失败和超时的任务", "Includes completed, failed and timed-out jobs only"))
+        workbenchMetric("clock.fill", L("累计用时", "Total Runtime"),
+                        elapsed.isEmpty ? "—" : Format.duration(elapsed.reduce(0, +)), Theme.violet)
+    }
+}
+
+private struct WorkbenchHistoryTable: View {
+    let items: [HistoryItem]
+    let source: String
+    let currency: String
+    let cost: (HistoryItem) -> Double?
+    var selection: Binding<[String]>?
+    @State private var expanded: Set<String> = []
+
+    var body: some View {
+        let costs = items.compactMap(cost)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Text(L("历史记录", "History")).font(Theme.rounded(15.5, .semibold))
+                Text("\(items.count)").font(Theme.rounded(13, .medium)).foregroundStyle(Theme.secondary)
+                Spacer()
+                if !costs.isEmpty {
+                    Text(L("预估合计 ", "Est. total ") + Billing.money(costs.reduce(0, +), currency: currency))
+                        .font(Theme.rounded(13, .semibold).monospacedDigit()).foregroundStyle(Theme.amber)
+                        .help(L("仅汇总有计费记录的任务", "Only jobs with a recorded cost are included"))
+                }
+            }
+            Text(source).font(Theme.rounded(12)).foregroundStyle(Theme.secondary)
+                .padding(.top, 5).padding(.bottom, 12)
+            HStack(spacing: 12) {
+                Text(L("任务", "Job")).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, selection == nil ? 0 : 28)
+                Text(L("状态", "State")).frame(width: 94, alignment: .leading)
+                Text(L("用时", "Runtime")).frame(width: 82, alignment: .trailing)
+                if !costs.isEmpty { Text(L("预估费用", "Est. cost")).frame(width: 86, alignment: .trailing) }
+                Text(L("结束时间", "Ended")).frame(width: 100, alignment: .trailing)
+            }
+            .font(Theme.rounded(12, .medium)).foregroundStyle(Theme.secondary).padding(.vertical, 8)
+            if items.isEmpty {
+                Text(L("暂无匹配的历史记录", "No matching history")).font(Theme.rounded(14))
+                    .foregroundStyle(Theme.secondary).frame(maxWidth: .infinity).padding(.vertical, 44)
+            }
+            LazyVStack(spacing: 0) {
+                ForEach(items) { item in
+                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    row(item, billing: !costs.isEmpty)
+                }
+            }
+        }.workbenchPanel()
+    }
+
+    private func endTime(_ date: Date) -> String {
+        let d = Calendar.current.dateComponents([.month, .day, .hour, .minute], from: date)
+        return String(format: "%02d/%02d %02d:%02d", d.month ?? 0, d.day ?? 0, d.hour ?? 0, d.minute ?? 0)
+    }
+
+    private func row(_ item: HistoryItem, billing: Bool) -> some View {
+        let e = item.entry
+        let tint = e.state == HistoryEntry.endedUnknown ? Theme.secondary : Theme.color(for: e.jobState)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    if let selection {
+                        let on = selection.wrappedValue.contains(item.id)
+                        Button {
+                            if on { selection.wrappedValue.removeAll { $0 == item.id } }
+                            else { selection.wrappedValue = Array((selection.wrappedValue + [item.id]).suffix(2)) }
+                        } label: {
+                            Image(systemName: on ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 14)).foregroundStyle(on ? Theme.mint : Theme.tertiary)
+                                .frame(width: 20, height: 24)
+                        }.buttonStyle(.plain).help(L("选择两条记录对比", "Select two runs to compare"))
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(e.name).font(Theme.rounded(14, .semibold)).truncationMode(.middle).help(e.name)
+                        HStack(spacing: 7) {
+                            Text("#" + e.id).help(e.id)
+                            if selection != nil {
+                                Text(item.host.displayName).foregroundStyle(Theme.cyan)
+                                    .truncationMode(.middle).help(item.host.displayName)
+                            }
+                            if let x = e.exitCode, !x.isEmpty, x != "0:0" { Text("exit " + x).foregroundStyle(Theme.coral) }
+                        }.font(Theme.rounded(11.5, .medium)).foregroundStyle(Theme.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Text(e.stateLabel).font(Theme.rounded(12, .medium)).foregroundStyle(tint)
+                    .padding(.horizontal, 8).padding(.vertical, 4).background(tint.opacity(0.12), in: Capsule())
+                    .frame(width: 94, alignment: .leading)
+                Text(e.elapsed.map(Format.duration) ?? "—").frame(width: 82, alignment: .trailing)
+                if billing {
+                    Text(cost(item).map { Billing.money($0, currency: currency) } ?? "—")
+                        .frame(width: 86, alignment: .trailing)
+                }
+                Text(endTime(e.endedAt))
+                    .foregroundStyle(Theme.secondary).frame(width: 100, alignment: .trailing)
+                    .help(e.endedAt.formatted(date: .abbreviated, time: .standard))
+            }.font(Theme.rounded(12.5, .medium).monospacedDigit()).lineLimit(1)
+            VStack(alignment: .leading, spacing: 5) {
+                if let note = e.note { Text(note).font(Theme.rounded(12)).foregroundStyle(Theme.secondary) }
+                if let result = e.result {
+                    Text(result).font(Theme.rounded(12)).lineLimit(2).help(result).textSelection(.enabled)
+                }
+                if let dir = e.dir, !dir.isEmpty {
+                    HStack(spacing: 7) {
+                        Image(systemName: "folder").font(.system(size: 11))
+                        Text(dir).font(Theme.mono(11.5)).lineLimit(1).truncationMode(.head).help(dir)
+                        Spacer(minLength: 4)
+                        CopyButton(value: dir, help: L("复制目录", "Copy directory"))
+                        SmallIconButton(systemName: "terminal", help: L("在终端中打开目录", "Open directory in Terminal")) {
+                            SSHRunner.openShellInTerminal(host: item.host, directory: dir)
+                        }
+                    }.foregroundStyle(Theme.secondary)
+                }
+                if let tail = e.errorTail, !tail.isEmpty {
+                    HistoryErrorTailBox(tail: tail, expanded: expanded.contains(item.id)) {
+                        if expanded.contains(item.id) { expanded.remove(item.id) } else { expanded.insert(item.id) }
+                    }
+                }
+            }.padding(.leading, selection == nil ? 0 : 28)
+        }.padding(.vertical, 10)
+    }
+}
+
 struct HistoryPage: View {
+    @Environment(\.inWorkbench) private var inWorkbench
     var host: HostConfig
     @ObservedObject var engine: MonitorEngine
     var onBack: () -> Void
@@ -586,6 +745,34 @@ struct HistoryPage: View {
     @State private var expandedErrors: Set<String> = []
 
     var body: some View {
+        Group {
+            if inWorkbench {
+                if let entries {
+                    VStack(spacing: 16) {
+                        workbenchHistorySummary(entries)
+                        MaybeScroll {
+                            WorkbenchHistoryTable(items: entries.map { HistoryItem(host: host, entry: $0) },
+                                                  source: host.displayName + " · " + sourceText,
+                                                  currency: engine.store.settings.currency,
+                                                  cost: { billing ? cost($0.entry) : nil })
+                                .padding(.bottom, 10)
+                        }
+                    }
+                } else {
+                    ProgressView(sourceText).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else { compactHistory }
+        }
+        .onAppear { if let preloaded { entries = preloaded; fromServer = true } }
+        .task {
+            guard preloaded == nil else { return }
+            let r = await engine.fetchHistory(host: host)
+            fromServer = r.fromServer
+            entries = r.entries
+        }
+    }
+
+    private var compactHistory: some View {
         VStack(alignment: .leading, spacing: 10) {
             PageHeader(title: L("历史记录", "History"), subtitle: host.displayName + " · " + sourceText, onBack: onBack) {
                 if let e = entries {
@@ -618,13 +805,6 @@ struct HistoryPage: View {
                 }
             }
             .frame(maxHeight: .infinity)
-        }
-        .onAppear { if let preloaded { entries = preloaded; fromServer = true } }
-        .task {
-            guard preloaded == nil else { return }
-            let r = await engine.fetchHistory(host: host)
-            fromServer = r.fromServer
-            entries = r.entries
         }
     }
 
@@ -756,7 +936,7 @@ struct ProcessPickerPage: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(on ? Theme.mint : Theme.tertiary)
                     .frame(width: 20, height: 20)
-                    .background(Circle().fill((on ? Theme.mint : Color.white).opacity(on ? 0.16 : 0.05)))
+                    .background(Circle().fill(on ? Theme.mint.opacity(0.16) : Theme.surface))
                 Text(p.name).font(Theme.rounded(12, .medium)).foregroundStyle(Theme.text).lineLimit(1)
                 Text("pid \(p.id)").font(Theme.mono(9.5)).foregroundStyle(Theme.tertiary)
                 Spacer(minLength: 6)
@@ -802,7 +982,7 @@ struct ArrayOverview: View {
             ArrayBar(array: array, height: 7)
             Text(L("运行中的元素 · 点击查看日志", "Running elements · click for log"))
                 .font(Theme.rounded(10.5, .semibold)).foregroundStyle(Theme.secondary)
-            MaybeScroll(showsIndicators: false) {
+            MaybeScroll(showsIndicators: false, workbenchGutter: false) {
                 VStack(spacing: 4) {
                     if array.running.isEmpty {
                         Text(L("暂时没有正在运行的元素", "No running elements right now")).font(Theme.rounded(11)).foregroundStyle(Theme.tertiary).padding(.top, 20)
@@ -830,7 +1010,7 @@ struct ArrayOverview: View {
             .frame(maxHeight: .infinity)
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.03)))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface))
     }
 
     private func stat(_ label: String, _ v: Int, _ c: Color) -> some View {
@@ -942,6 +1122,7 @@ struct JobsFilter: Equatable {
 }
 
 private struct HistoryErrorTailBox: View {
+    @Environment(\.inWorkbench) private var inWorkbench
     var tail: String
     var expanded: Bool
     var onToggle: () -> Void
@@ -951,7 +1132,7 @@ private struct HistoryErrorTailBox: View {
         let collapsible = lines.count > 2 || tail.count > 85
         HStack(alignment: .top, spacing: 6) {
             Text(tail)
-                .font(Theme.mono(9.5))
+                .font(Theme.mono(inWorkbench ? 11.5 : 9.5))
                 .foregroundStyle(Theme.text.opacity(0.86))
                 .lineLimit(expanded ? 12 : 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -980,11 +1161,13 @@ private struct HistoryErrorTailBox: View {
 /// 所有服务器的任务集中在一页：按服务器分组（顺序同设置），每组里关注的任务在前。
 /// 只用轮询已经拿到的快照，不额外连接服务器。
 struct AllJobsPage: View {
+    @Environment(\.inWorkbench) private var inWorkbench
     @ObservedObject var engine: MonitorEngine
     @ObservedObject var store: ConfigStore
     @Binding var filter: JobsFilter
     var onBack: () -> Void
     var onOpen: (HostConfig, RemoteJob) -> Void
+    var onOpenHost: ((UUID) -> Void)?
     @State private var showHistory: Bool
     @State private var compare: [String] = []
     @State private var historyOutcome: HistoryOutcome = .all
@@ -993,7 +1176,8 @@ struct AllJobsPage: View {
 
     init(engine: MonitorEngine, store: ConfigStore, filter: Binding<JobsFilter>,
          onBack: @escaping () -> Void, onOpen: @escaping (HostConfig, RemoteJob) -> Void,
-         initialShowHistory: Bool = false) {
+         initialShowHistory: Bool = false, onOpenHost: ((UUID) -> Void)? = nil) {
+        self.onOpenHost = onOpenHost
         self.engine = engine
         self.store = store
         self._filter = filter
@@ -1020,12 +1204,6 @@ struct AllJobsPage: View {
         var id: UUID { host.id }
     }
 
-    private struct HistoryItem: Identifiable {
-        var host: HostConfig
-        var entry: HistoryEntry
-        var id: String { host.id.uuidString + "|" + entry.id }
-    }
-
     var body: some View {
         let hosts = engine.orderedHosts
         let groups: [Group] = hosts.compactMap { host, snap in
@@ -1034,8 +1212,11 @@ struct AllJobsPage: View {
                 .filter { filter.matches($0, starred: engine.isStarred(host.id, $0.id), hostName: host.displayName) }
             return jobs.isEmpty ? nil : Group(host: host, snap: snap, jobs: jobs)
         }
-        let historyItems = matchedHistory(hosts: hosts.map(\.0))
+        let historyItems = showHistory ? matchedHistory(hosts: hosts.map(\.0)) : []
         let compact = filter.focus || filter.timeline
+        let workbenchJobs = inWorkbench && !compact && !showHistory
+        let workbenchHistory = inWorkbench && !compact && showHistory
+        let workbenchFocus = inWorkbench && filter.focus
         let focus = (compact ? engine.focusItems(timeline: filter.timeline) : []).filter { item in
             (filter.host == nil || item.host.id == filter.host) && (filter.query.isEmpty ||
                 [item.host.displayName, item.job?.name ?? "", item.job?.id ?? "", item.job?.workdir ?? "", item.text]
@@ -1058,10 +1239,29 @@ struct AllJobsPage: View {
             : L("\(hosts.count) 台服务器 · 运行 \(engine.totalRunning) · 排队 \(engine.totalPending)",
                 "\(hosts.count) servers · \(engine.totalRunning) running · \(engine.totalPending) pending")
         VStack(alignment: .leading, spacing: 10) {
-            PageHeader(title: L("全部任务", "All Jobs"), subtitle: filter.timeline ? L("预计完成时间 · 本地时间", "Estimated finish · Local time") : subtitle, onBack: onBack) { searchField }
+            if workbenchJobs {
+                WorkbenchJobFilters(hosts: hosts.filter { filter.host == nil || filter.host == $0.0.id },
+                                    engine: engine, query: filter.query,
+                                    status: $filter.status, starredOnly: $filter.starredOnly)
+                    .padding(.bottom, 4)
+            } else if workbenchHistory {
+                workbenchHistorySummary(historyItems.map(\.entry)).padding(.bottom, 4)
+            } else if workbenchFocus {
+                let tasks = visible.filter { $0.job != nil }.count
+                HStack(spacing: 12) {
+                    workbenchMetric("exclamationmark.triangle.fill", L("需要关注", "Alerts"), "\(visible.count)", Theme.amber)
+                    workbenchMetric("list.bullet.rectangle", L("任务提醒", "Job Alerts"), "\(tasks)", Theme.coral)
+                    workbenchMetric("internaldrive.fill", L("磁盘提醒", "Disk Alerts"), "\(visible.count - tasks)", Theme.violet)
+                    workbenchMetric("server.rack", L("涉及服务器", "Servers"), "\(Set(visible.map(\.host.id)).count)", Theme.blue)
+                }.padding(.bottom, 4)
+            } else {
+                PageHeader(title: L("全部任务", "All Jobs"), subtitle: filter.timeline ? L("预计完成时间 · 本地时间", "Estimated finish · Local time") : subtitle, onBack: onBack) { searchField }
+            }
             HStack(spacing: 6) {
-                modeToggle
-                Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1, height: 14).padding(.horizontal, 1)
+                if !workbenchFocus {
+                    modeToggle
+                    Rectangle().fill(Theme.hairline).frame(width: 1, height: 14).padding(.horizontal, 1)
+                }
                 if filter.timeline {
                     chip(filter.calendarView ? L("日历", "Calendar") : L("日程", "Agenda"), icon: filter.calendarView ? "calendar" : "list.bullet", selected: true, tint: Theme.cyan) {
                         filter.calendarView.toggle()
@@ -1076,29 +1276,56 @@ struct AllJobsPage: View {
                         }
                     }
                 } else if compact {
-                    Text(L("需要关注", "Needs attention"))
-                        .font(Theme.rounded(10.5, .medium)).foregroundStyle(Theme.secondary)
+                    Text(workbenchFocus ? L("当前提醒", "Current Alerts") : L("需要关注", "Needs attention"))
+                        .font(Theme.rounded(workbenchFocus ? 15 : 10.5, .semibold))
+                        .foregroundStyle(workbenchFocus ? Theme.text : Theme.secondary)
                 } else if showHistory {
                     ForEach(HistoryOutcome.allCases, id: \.self) { f in
                         chip(f.label, selected: historyOutcome == f, tint: f == .failed ? Theme.coral : Theme.text) {
                             historyOutcome = f
                         }
                     }
+                } else if workbenchJobs {
+                    Text(L("\(count) 条", "\(count) rows"))
+                        .font(Theme.rounded(12, .medium).monospacedDigit()).foregroundStyle(Theme.secondary)
+                    if filter.status != .all || filter.starredOnly {
+                        chip(L("清除筛选", "Reset"), icon: "xmark.circle", selected: true) {
+                            filter.status = .all
+                            filter.starredOnly = false
+                        }
+                    }
                 } else {
                     ForEach(JobsFilter.Status.allCases, id: \.self) { f in
                         chip(f.label, selected: filter.status == f) { filter.status = f }
                     }
-                    Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1, height: 14).padding(.horizontal, 1)
+                    Rectangle().fill(Theme.hairline).frame(width: 1, height: 14).padding(.horizontal, 1)
                     chip(L("关注", "Starred") + (starredCount > 0 ? " \(starredCount)" : ""), icon: filter.starredOnly ? "star.fill" : "star",
                          selected: filter.starredOnly, tint: Theme.amber) { filter.starredOnly.toggle() }
                         .help(L("只看关注的任务", "Show starred jobs only"))
                 }
                 Spacer(minLength: 4)
                 HostFilterMenu(hosts: hosts.map(\.0), selected: $filter.host)
-                Text(L("\(count) 项", "\(count) items")).font(Theme.rounded(10.5).monospacedDigit()).foregroundStyle(Theme.tertiary)
-                    .fixedSize()
+                if workbenchJobs || workbenchHistory || workbenchFocus {
+                    searchField
+                } else {
+                    Text(L("\(count) 项", "\(count) items")).font(Theme.rounded(10.5).monospacedDigit()).foregroundStyle(Theme.tertiary)
+                        .fixedSize()
+                }
             }
-            if compact {
+            if workbenchFocus {
+                attentionList(visible)
+            } else if workbenchHistory {
+                MaybeScroll {
+                    VStack(spacing: 14) {
+                        let chosen = historyItems.filter { compare.contains($0.id) }
+                        if chosen.count == 2 { comparison(chosen) }
+                        WorkbenchHistoryTable(items: historyItems, source: L("近 7 天 · 本机记录", "Last 7 days · Local records"),
+                                              currency: store.settings.currency, cost: { item in
+                            engine.billingActive(item.host) ? engine.costs.cost(host: item.host.id, id: item.entry.id) : nil
+                        }, selection: $compare)
+                    }.padding(.bottom, 10)
+                }
+            } else if compact {
                 if filter.timeline && filter.calendarView {
                     finishCalendar(days, byDay, selected)
                 }
@@ -1134,7 +1361,14 @@ struct AllJobsPage: View {
                     .padding(.horizontal, 6)
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
-                .clipped()
+            } else if inWorkbench {
+                MaybeScroll {
+                    LazyVStack(spacing: 14) {
+                        if groups.isEmpty { empty }
+                        ForEach(groups) { group in workbenchGroup(group) }
+                    }
+                    .padding(.bottom, 10)
+                }
             } else {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     MaybeScroll(showsIndicators: false) {
@@ -1160,6 +1394,22 @@ struct AllJobsPage: View {
                 .clipped()
             }
         }
+    }
+
+    private func workbenchGroup(_ group: Group) -> some View {
+        var snapshot = group.snap
+        snapshot.jobs = group.jobs
+        let host = group.host
+        let starred = Set(store.settings.starredJobs.filter { $0.hostID == host.id }.map(\.jobID))
+        return VStack(spacing: 6) {
+            groupHeader(Group(host: host, snap: snapshot, jobs: group.jobs))
+            TimelineView(.periodic(from: .now, by: 1)) { time in
+                WorkbenchJobs(host: host, snap: snapshot, now: time.date, starred: starred,
+                              onStar: { engine.toggleStar(hostID: host.id, job: $0) },
+                              onOpen: { onOpen(host, $0) })
+            }
+        }
+        .workbenchPanel()
     }
 
     private func selectMode(history: Bool = false, timeline: Bool = false) {
@@ -1201,6 +1451,79 @@ struct AllJobsPage: View {
         }
     }
 
+    private func attentionList(_ items: [MonitorEngine.FocusItem]) -> some View {
+        let filtered = filter.host != nil || !filter.query.isEmpty
+        return MaybeScroll {
+            VStack(spacing: 16) {
+                if items.isEmpty {
+                    VStack(spacing: 10) {
+                        PetView(mood: .idle, size: 38)
+                        Text(filtered ? L("没有匹配的提醒", "No matching alerts") : L("暂无需要关注的项目", "Nothing needs attention"))
+                            .font(Theme.rounded(15, .semibold))
+                        if filtered {
+                            Button(L("清除筛选", "Clear Filters")) { filter.host = nil; filter.query = "" }
+                                .buttonStyle(.plain).foregroundStyle(Theme.cyan)
+                        } else {
+                            Text(L("任务长时间无输出、预计超时或磁盘使用率过高时，提醒会显示在这里。",
+                                   "Alerts appear here for stalled jobs, likely time overruns and high disk usage."))
+                                .font(Theme.rounded(12.5)).foregroundStyle(Theme.secondary)
+                        }
+                    }.frame(maxWidth: .infinity).padding(.vertical, 52).workbenchPanel()
+                }
+                ForEach([false, true], id: \.self) { disk in
+                    let rows = items.filter { ($0.job == nil) == disk }
+                    if !rows.isEmpty {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 8) {
+                                Text(disk ? L("磁盘使用率", "Disk Usage") : L("任务进度与时限", "Job Progress and Time Limits"))
+                                    .font(Theme.rounded(15, .semibold))
+                                Text("\(rows.count)").foregroundStyle(Theme.secondary)
+                                Spacer()
+                                if disk {
+                                    Text(L("提醒阈值 ", "Alert threshold ") + Format.percent(store.settings.diskWarnThreshold))
+                                        .font(Theme.rounded(12)).foregroundStyle(Theme.secondary)
+                                }
+                            }.padding(.bottom, 12)
+                            ForEach(rows) { item in
+                                Rectangle().fill(Theme.hairline).frame(height: 1)
+                                attentionRow(item)
+                            }
+                        }.workbenchPanel()
+                    }
+                }
+            }.padding(.bottom, 10)
+        }
+    }
+
+    private func attentionRow(_ item: MonitorEngine.FocusItem) -> some View {
+        let disk = item.job == nil
+        let color = disk ? Theme.violet : Theme.amber
+        return Button {
+            if let job = item.job { onOpen(item.host, job) }
+            else { onOpenHost?(item.host.id) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: disk ? "internaldrive.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 14)).foregroundStyle(color).frame(width: 32, height: 32)
+                    .background(color.opacity(0.12), in: Circle())
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(item.job?.name ?? item.host.displayName).font(Theme.rounded(14, .semibold)).help(item.job?.name ?? item.host.displayName)
+                        .lineLimit(1).truncationMode(.middle)
+                    if let job = item.job {
+                        Text(item.host.displayName + " · #" + job.id).lineLimit(1).truncationMode(.middle)
+                            .font(Theme.rounded(12)).foregroundStyle(Theme.secondary)
+                    } else if let date = engine.snapshots[item.host.id]?.lastUpdate {
+                        Text(L("更新于 ", "Updated ") + Format.relative(date)).font(Theme.rounded(12)).foregroundStyle(Theme.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Text(item.text).font(Theme.rounded(13, .semibold).monospacedDigit()).foregroundStyle(Theme.amber)
+                    .lineLimit(1).truncationMode(.middle).help(item.text)
+                    .padding(.horizontal, 10).padding(.vertical, 5).background(Theme.amber.opacity(0.1), in: Capsule())
+                Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Theme.tertiary)
+            }.padding(.vertical, 13).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
     private func focusRow(_ item: MonitorEngine.FocusItem) -> some View {
         Button {
             if let job = item.job { onOpen(item.host, job) }
@@ -1237,8 +1560,8 @@ struct AllJobsPage: View {
                     Text(item.entry.result ?? item.entry.stateLabel).fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.font(Theme.rounded(11).monospacedDigit()).foregroundStyle(Theme.secondary)
-            .padding(10).background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+        }.font(Theme.rounded(inWorkbench ? 13 : 11).monospacedDigit()).foregroundStyle(Theme.secondary)
+            .padding(inWorkbench ? 16 : 10).background(Theme.card, in: RoundedRectangle(cornerRadius: inWorkbench ? 16 : 10))
     }
 
     private var modeToggle: some View {
@@ -1248,16 +1571,16 @@ struct AllJobsPage: View {
             modePill(L("时间线", "ETA"), selected: filter.timeline) { selectMode(timeline: true) }
         }
         .padding(2)
-        .background(Color.white.opacity(0.05), in: Capsule())
+        .background(Theme.surface, in: Capsule())
     }
 
     private func modePill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button { withAnimation(.easeInOut(duration: 0.14)) { action() } } label: {
             Text(title)
-                .font(Theme.rounded(10.5, selected ? .semibold : .medium))
+                .font(Theme.rounded(inWorkbench ? 12 : 10.5, selected ? .semibold : .medium))
                 .foregroundStyle(selected ? Theme.text : Theme.tertiary)
                 .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(selected ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
+                .background(selected ? Theme.surfaceStrong : Color.clear, in: Capsule())
                 .fixedSize()
         }
         .buttonStyle(.plain)
@@ -1422,32 +1745,33 @@ struct AllJobsPage: View {
                     .font(Theme.rounded(11.5)).foregroundStyle(filter.query.isEmpty ? Theme.tertiary : Theme.text)
                     .frame(width: 170, alignment: .leading)
             } else {
-                TextField(L("搜索名称 / 作业号 / 目录", "Search name / ID / folder"), text: $filter.query)
+                TextField(inWorkbench ? (filter.focus ? L("搜索提醒", "Search alerts") : L("搜索任务", "Search jobs")) : L("搜索名称 / 作业号 / 目录", "Search name / ID / folder"), text: $filter.query)
                     .textFieldStyle(.plain)
                     .font(Theme.rounded(11.5))
                     .foregroundStyle(Theme.text)
                     .focused($searching)
-                    .frame(width: 170)
+                    .frame(minWidth: inWorkbench ? 80 : 170, idealWidth: 170, maxWidth: 170)
             }
             if !filter.query.isEmpty {
                 Button { filter.query = "" } label: {
                     Image(systemName: "xmark.circle.fill").font(.system(size: 10)).foregroundStyle(Theme.tertiary)
                 }.buttonStyle(.plain)
+                .help(L("清除搜索", "Clear search"))
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
-        .background(Capsule().fill(Color.white.opacity(searching ? 0.12 : 0.07)))
+        .background(Capsule().fill(searching ? Theme.surfaceStrong : Theme.surface))
     }
 
     private func chip(_ title: String, icon: String? = nil, selected: Bool, tint: Color = Theme.text, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
                 if let icon { Image(systemName: icon).font(.system(size: 9, weight: .bold)) }
-                Text(title).font(Theme.rounded(10.5, .semibold).monospacedDigit())
+                Text(title).font(Theme.rounded(inWorkbench ? 12 : 10.5, .semibold).monospacedDigit())
             }
             .foregroundStyle(selected ? tint : Theme.tertiary)
             .padding(.horizontal, 10).padding(.vertical, 3.5)
-            .background(Capsule().fill(selected ? (tint == Theme.text ? Color.white.opacity(0.14) : tint.opacity(0.18)) : Color.white.opacity(0.04)))
+            .background(Capsule().fill(selected ? (tint == Theme.text ? Theme.surfaceStrong : tint.opacity(0.18)) : Theme.surface))
             .fixedSize()
         }
         .buttonStyle(.plain)
@@ -1457,10 +1781,11 @@ struct AllJobsPage: View {
     private func groupHeader(_ g: Group) -> some View {
         HStack(spacing: 7) {
             StatusDot(color: g.host.paused ? Theme.tertiary : Theme.color(for: g.snap.health), size: 5.5)
-            Text(g.host.displayName).font(Theme.rounded(11, .semibold)).foregroundStyle(Theme.secondary).lineLimit(1)
+            Text(g.host.displayName).font(Theme.rounded(inWorkbench ? 15 : 11, .semibold))
+                .foregroundStyle(inWorkbench ? Theme.text : Theme.secondary).lineLimit(1)
             KindBadge(kind: g.host.kind)
             if g.snap.runningCount + g.snap.pendingCount > 0 {
-                JobCountChips(running: g.snap.runningCount, pending: g.snap.pendingCount, dimmed: g.host.paused)
+                JobCountChips(running: g.snap.runningCount, pending: g.snap.pendingCount, dimmed: g.host.paused || g.snap.health.isProblem)
             }
             Spacer(minLength: 6)
             if let t = g.snap.lastUpdate {
@@ -1498,6 +1823,7 @@ struct AllJobsPage: View {
 
 /// 全部任务页右上的服务器筛选菜单。
 struct HostFilterMenu: View {
+    @Environment(\.inWorkbench) private var inWorkbench
     var hosts: [HostConfig]
     @Binding var selected: UUID?
 
@@ -1527,13 +1853,13 @@ struct HostFilterMenu: View {
         HStack(spacing: 4) {
             Image(systemName: "server.rack").font(.system(size: 9, weight: .semibold))
             Text(hosts.first { $0.id == selected }?.displayName ?? L("全部服务器", "All Servers"))
-                .font(Theme.rounded(10.5, .semibold)).lineLimit(1).truncationMode(.middle)
+                .font(Theme.rounded(inWorkbench ? 12 : 10.5, .semibold)).lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: 120)
             Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
         }
         .foregroundStyle(selected == nil ? Theme.tertiary : Theme.cyan)
         .padding(.horizontal, 9).frame(height: 21)
-        .background(Capsule().fill(selected == nil ? Color.white.opacity(0.04) : Theme.cyan.opacity(0.16)))
+        .background(Capsule().fill(selected == nil ? Theme.surface : Theme.cyan.opacity(0.16)))
         .fixedSize()
     }
 }
@@ -1580,7 +1906,7 @@ struct PartitionsPage: View {
                                 sortPill("CPU", selected: sortByCPU) { sortByCPU = true }
                             }
                             .padding(2)
-                            .background(Color.white.opacity(0.05), in: Capsule())
+                            .background(Theme.surface, in: Capsule())
                             .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
                             .help(L("切换排序依据：按空闲 \(gpuLabel) 或空闲 CPU", "Sort by idle \(gpuLabel)s or idle CPUs"))
                         }
@@ -1591,7 +1917,7 @@ struct PartitionsPage: View {
                                 .font(Theme.rounded(10, freeOnly ? .semibold : .medium))
                                 .foregroundStyle(freeOnly ? Theme.mint : Theme.secondary)
                                 .padding(.horizontal, 8).padding(.vertical, 3.5)
-                                .background(freeOnly ? Theme.mint.opacity(0.18) : Color.white.opacity(0.05), in: Capsule())
+                                .background(freeOnly ? Theme.mint.opacity(0.18) : Theme.surface, in: Capsule())
                                 .overlay(Capsule().strokeBorder(freeOnly ? Theme.mint.opacity(0.45) : Theme.hairline, lineWidth: 0.75))
                                 .contentShape(Capsule())
                         }
@@ -1660,7 +1986,7 @@ struct PartitionsPage: View {
                 .font(Theme.rounded(10, selected ? .semibold : .medium))
                 .foregroundStyle(selected ? Theme.text : Theme.secondary)
                 .padding(.horizontal, 7).padding(.vertical, 2.5)
-                .background(selected ? Color.white.opacity(0.11) : Color.clear, in: Capsule())
+                .background(selected ? Theme.surfaceStrong : Color.clear, in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

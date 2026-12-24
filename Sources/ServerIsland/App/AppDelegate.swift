@@ -5,7 +5,7 @@ import SwiftUI
 import UserNotifications
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private let demo: Bool
     private var store: ConfigStore!
     private var engine: MonitorEngine!
@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var updateTimer: Timer?
     private var island: IslandController!
     private var settings: SettingsWindowController!
+    private var workbench: WorkbenchWindow?
     private var statusItem: NSStatusItem!
     private var cancellables: Set<AnyCancellable> = []
     private var dayObserver: NSObjectProtocol?
@@ -38,6 +39,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine = MonitorEngine(store: store, demo: demo)
         settings = SettingsWindowController(store: store, engine: engine)
         island = IslandController(engine: engine, store: store) { [weak self] in self?.settings.show() }
+        island.vm.openWorkbench = { [weak self] in
+            guard let self else { return }
+            let agent = self.island.vm.isAgentMode
+            self.island.closeForWorkbench()
+            self.showWorkbench(agent: agent)
+        }
         engine.onEvent = { [weak self] e in self?.postNotification(e) }
         engine.displayLink = DisplayLink(engine: engine, store: store)
         engine.displayLink?.setAgentIslandActive(true)
@@ -78,6 +85,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    // 设置和工作台可以并排打开。两个窗口都关了才回到纯菜单栏模式。
+    func windowWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSWindow else { return }
+        if closing === workbench {
+            closing.contentView = nil
+            workbench = nil
+        }
+        if !NSApp.windows.contains(where: { $0 !== closing && $0.delegate === self && ($0.isVisible || $0.isMiniaturized) }) {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         store.saveNow()
@@ -328,6 +347,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        menu.addItem(item(L("打开工作台", "Open Workbench"), #selector(openWorkbench), ""))
+        menu.addItem(.separator())
         if store.settings.displayMode == .statusBar {
             let window = store.settings.statusBarWindow
             let completed = engine.completedCount(in: window)
@@ -429,6 +450,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func openSettings() { settings.show() }
+    @objc private func openWorkbench() { showWorkbench(agent: nil) }
+
+    private func showWorkbench(agent: Bool?) {
+        if workbench == nil {
+            let window = WorkbenchWindow(engine: engine, store: store)
+            window.vm.openSettings = { [weak self] in self?.settings.show() }
+            window.delegate = self
+            workbench = window
+        }
+        workbench?.show(agent: agent)
+    }
     @objc private func setDisplayMode(_ sender: NSMenuItem) {
         guard let mode = sender.representedObject as? DisplayMode else { return }
         store.settings.displayMode = mode

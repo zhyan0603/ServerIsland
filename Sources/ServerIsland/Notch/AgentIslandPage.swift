@@ -7,6 +7,10 @@ struct AgentIslandPage: View {
 
     @ObservedObject var engine: MonitorEngine
     var externalTab: Binding<Tab>? = nil
+    private let workbench: Bool
+    private let sessionQuery: String
+    @State private var maximized: Tab?
+    @State private var beforeSearch: Tab?
     @State private var localSnapshot: [String: Any]?
     @State private var loading = true
     @State private var localTab: Tab
@@ -25,9 +29,12 @@ struct AgentIslandPage: View {
     @State private var sessionSource: UsageSource = .all
     @State private var sessionTool: String?
 
-    init(engine: MonitorEngine, initialTab: Tab = .usage, initialShowPerf: Bool = false, externalTab: Binding<Tab>? = nil) {
+    init(engine: MonitorEngine, initialTab: Tab = .usage, initialShowPerf: Bool = false, externalTab: Binding<Tab>? = nil,
+         workbench: Bool = false, sessionQuery: String = "") {
         self.engine = engine
         self.externalTab = externalTab
+        self.workbench = workbench
+        self.sessionQuery = sessionQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         _localTab = State(initialValue: initialTab)
         _modelView = State(initialValue: initialShowPerf ? .perf : .usage)
     }
@@ -75,9 +82,6 @@ struct AgentIslandPage: View {
 
     var body: some View {
         let sessions = Self.sessions(for: engine)
-        let waitingSessions = sessions.filter { $0.state == .attention }
-        let errorSessions = sessions.filter { $0.state == .error }
-        let workingSessions = sessions.filter { $0.state == .working }
         let remotes = engine.remoteAgentHosts
         let localData: [String: Any]? = engine.demo || IslandPreview.active ? DemoData.agentUsage : localSnapshot
         let activeSource: UsageSource = {
@@ -101,30 +105,52 @@ struct AgentIslandPage: View {
             .sorted { DisplayLink.toolName($0) < DisplayLink.toolName($1) }
         let activeSessionTool = sessionTool.flatMap { availableSessionTools.contains($0) ? $0 : nil }
 
-        VStack(alignment: .leading, spacing: 0) {
-            header(data: data, remotes: remotes, activeSource: activeSource,
-                   activeSessionSource: activeSessionSource, sessions: sessions,
-                   waitingCount: waitingSessions.count, errorCount: errorSessions.count,
-                   workingCount: workingSessions.count, canMonth: canMonth,
-                   effectiveRange: effectiveRange, sessionTools: availableSessionTools,
-                   activeSessionTool: activeSessionTool)
-                .frame(height: 40)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
-
-            if tab == .sessions {
-                sessionsBody(sessions, remotes: remotes, activeSessionSource: activeSessionSource,
-                             activeSessionTool: activeSessionTool)
-            } else {
-                if let data {
-                    usageBody(data, local: localData, remotes: remotes, activeSource: activeSource,
-                              effectiveRange: effectiveRange)
-                } else {
-                    emptyUsageView(hasRemotes: !remotes.isEmpty)
+        let matching = matchingSessions(sessions, remotes: remotes, source: activeSessionSource, tool: activeSessionTool)
+        // 用量和会话共享一次读取。小窗口给会话留出一整行，空数据不占半屏。
+        let panels: [Tab] = workbench ? maximized.map { [$0] } ?? [.usage, .sessions] : [tab]
+        let gutter = workbench ? WorkbenchView.scrollGutter : 0
+        GeometryReader { size in
+            let usageHeight = data == nil ? 134 : min(380, size.size.height * 0.65)
+            VStack(spacing: 14) {
+                ForEach(panels, id: \.self) { panel in
+                    VStack(alignment: .leading, spacing: 0) {
+                        header(panel: panel, data: data, remotes: remotes, activeSource: activeSource,
+                               activeSessionSource: activeSessionSource, sessions: sessions,
+                               matching: matching, canMonth: canMonth,
+                               effectiveRange: effectiveRange, sessionTools: availableSessionTools,
+                               activeSessionTool: activeSessionTool)
+                            .frame(height: workbench ? 46 : 40)
+                        Rectangle().fill(Theme.hairline).frame(height: 1)
+                        if panel == .sessions {
+                            sessionsBody(matching, hasSessions: !sessions.isEmpty,
+                                         hasFilters: activeSessionSource != .all || activeSessionTool != nil)
+                        } else if let data {
+                            usageBody(data, local: localData, remotes: remotes, activeSource: activeSource,
+                                      effectiveRange: effectiveRange, width: size.size.width,
+                                      compact: panels.count == 2 && usageHeight < 365)
+                        } else {
+                            emptyUsageView(hasRemotes: !remotes.isEmpty)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .frame(height: panel == .usage && panels.count == 2 ? usageHeight : nil)
+                    .padding(.trailing, gutter)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .padding(.trailing, -gutter)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.cardBorder, lineWidth: workbench ? 1 : 0))
+                    .shadow(color: Theme.cardShadow, radius: workbench ? 8 : 0, y: workbench ? 2 : 0)
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        .onChange(of: sessionQuery.isEmpty) { _, empty in
+            if empty {
+                maximized = beforeSearch
+            } else {
+                beforeSearch = maximized
+                maximized = .sessions
+            }
+        }
         .task(id: engine.agentRefreshNonce) {
             guard !engine.demo, !IslandPreview.active else { return }
             let nonce = engine.agentRefreshNonce
@@ -184,26 +210,39 @@ struct AgentIslandPage: View {
 
     // MARK: - 顶部栏
 
-    private func header(data: [String: Any]?,
+    @ViewBuilder
+    private func header(panel: Tab, data: [String: Any]?,
                         remotes: [(id: UUID, name: String, data: RemoteAgentData)],
                         activeSource: UsageSource,
                         activeSessionSource: UsageSource,
                         sessions: [AgentSession],
-                        waitingCount: Int, errorCount: Int, workingCount: Int,
+                        matching: [AgentSession],
                         canMonth: Bool, effectiveRange: UsageRange,
                         sessionTools: [String], activeSessionTool: String?) -> some View {
-        HStack(spacing: 8) {
-            tabSwitcher(sessionCount: sessions.count, waiting: waitingCount)
-
-            Spacer(minLength: 4)
-
-            if tab == .usage {
+        let waitingCount = matching.filter { $0.state == .attention }.count
+        let errorCount = matching.filter { $0.state == .error }.count
+        let workingCount = matching.filter { $0.state == .working }.count
+        let title = Group {
+            if workbench {
+                Text(panel == .usage ? L("Token 用量", "Token Usage") : L("会话", "Sessions"))
+                    .font(Theme.rounded(15, .semibold)).foregroundStyle(Theme.text)
+                if panel == .sessions {
+                    Text("\(matching.count)").font(Theme.rounded(12, .semibold).monospacedDigit())
+                        .foregroundStyle(Theme.secondary)
+                }
+            } else {
+                tabSwitcher(sessionCount: sessions.count, waiting: sessions.filter { $0.state == .attention }.count)
+            }
+        }
+        let controls = Group {
+            if panel == .usage {
                 if data != nil {
                     rangeSwitcher(canMonth: canMonth, active: effectiveRange)
                 }
                 if !remotes.isEmpty {
-                    sourceSwitcher(remotes: remotes, active: activeSource, sessions: sessions) { next in
-                        selectedSource = next
+                    ViewThatFits(in: .horizontal) {
+                        sourceSwitcher(remotes: remotes, active: activeSource, sessions: sessions, inline: 2)
+                        sourceSwitcher(remotes: remotes, active: activeSource, sessions: sessions, inline: 0)
                     }
                 }
             } else {
@@ -218,15 +257,36 @@ struct AgentIslandPage: View {
                         }
                     }
                 }
-                if sessionTools.count > 1 || activeSessionTool != nil {
-                    sessionToolMenu(tools: sessionTools, active: activeSessionTool)
-                }
-                if !remotes.isEmpty {
-                    sessionSourceMenu(remotes: remotes, active: activeSessionSource)
+                if sessionTools.count > 1 || activeSessionTool != nil || !remotes.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        ForEach([false, true], id: \.self) { compact in
+                            HStack(spacing: 8) {
+                                if sessionTools.count > 1 || activeSessionTool != nil {
+                                    sessionToolMenu(tools: sessionTools, active: activeSessionTool, compact: compact)
+                                }
+                                if !remotes.isEmpty {
+                                    sessionSourceMenu(remotes: remotes, active: activeSessionSource, compact: compact)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+        HStack(spacing: 8) {
+            title.fixedSize()
+            Spacer(minLength: 4)
+            controls
+            if workbench { expandButton(panel) }
+        }
         .padding(.horizontal, 14)
+    }
+
+    private func expandButton(_ panel: Tab) -> some View {
+        IslandIconButton(systemName: maximized == nil ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left",
+                         help: maximized == nil ? L("放大此区域", "Expand Section") : L("显示用量与会话", "Show Both Sections")) {
+            maximized = maximized == nil ? panel : nil
+        }
     }
 
     private func rangeSwitcher(canMonth: Bool, active: UsageRange) -> some View {
@@ -241,17 +301,17 @@ struct AgentIslandPage: View {
                         .font(Theme.rounded(10.5, selected ? .semibold : .medium).monospacedDigit())
                         .foregroundStyle(selected ? Theme.text : Theme.secondary)
                         .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(selected ? Color.white.opacity(0.11) : Color.clear, in: Capsule())
+                        .background(selected ? Theme.surfaceStrong : Color.clear, in: Capsule())
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .help(item == .month && !engine.remoteAgentHosts.isEmpty
+                .help(item == .month && selectedSource == .all && !engine.remoteAgentHosts.isEmpty
                       ? L("本机 30 天 + 远端近 7 天", "Local 30d + remote 7d")
-                      : item.label)
+                      : L("按此时段汇总用量，趋势图单独切换", "Usage totals for this period. The chart has its own time scale."))
             }
         }
         .padding(2)
-        .background(Color.white.opacity(0.05), in: Capsule())
+        .background(Theme.surface, in: Capsule())
         .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
     }
 
@@ -270,7 +330,7 @@ struct AgentIslandPage: View {
             }
         }
         .padding(2.5)
-        .background(Color.white.opacity(0.05), in: Capsule())
+        .background(Theme.surface, in: Capsule())
         .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
     }
 
@@ -297,7 +357,7 @@ struct AgentIslandPage: View {
             }
             .fixedSize()
             .padding(.horizontal, 8.5).padding(.vertical, 3.5)
-            .background(selected ? Color.white.opacity(0.11) : Color.clear, in: Capsule())
+            .background(selected ? Theme.surfaceStrong : Color.clear, in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -328,32 +388,33 @@ struct AgentIslandPage: View {
     private func sourceSwitcher(remotes: [(id: UUID, name: String, data: RemoteAgentData)],
                                 active: UsageSource,
                                 sessions: [AgentSession],
-                                onSelect: @escaping (UsageSource) -> Void) -> some View {
+                                inline: Int) -> some View {
         HStack(spacing: 4) {
-            sourcePill(title: L("全部", "All"), icon: nil, dot: nil, selected: active == .all) { onSelect(.all) }
+            sourcePill(title: L("全部", "All"), icon: nil, dot: nil, selected: active == .all) { selectedSource = .all }
             let localDot = sourceStatusDot(for: .local, sessions: sessions, remotes: remotes)
             sourcePill(title: L("本机", "Local"), icon: "laptopcomputer", dot: localDot?.color,
-                       help: localDot?.help, selected: active == .local) { onSelect(.local) }
-            ForEach(remotes.prefix(2), id: \.id) { host in
+                       help: localDot?.help, selected: active == .local) { selectedSource = .local }
+            ForEach(remotes.prefix(inline), id: \.id) { host in
                 let hDot = sourceStatusDot(for: .host(host.id), sessions: sessions, remotes: remotes)
                 sourcePill(title: host.name, icon: "server.rack", dot: hDot?.color,
                            help: hDot?.help, selected: active == .host(host.id)) {
-                    onSelect(.host(host.id))
+                    selectedSource = .host(host.id)
                 }
             }
-            if remotes.count > 2 {
+            if remotes.count > inline {
                 let extraSelected = { () -> String? in
-                    if case .host(let id) = active, let match = remotes.dropFirst(2).first(where: { $0.id == id }) {
+                    if case .host(let id) = active, let match = remotes.dropFirst(inline).first(where: { $0.id == id }) {
                         return match.name
                     }
                     return nil
                 }()
-                let extraDots = remotes.dropFirst(2).compactMap { sourceStatusDot(for: .host($0.id), sessions: sessions, remotes: remotes) }
+                let extraDots = remotes.dropFirst(inline).compactMap { sourceStatusDot(for: .host($0.id), sessions: sessions, remotes: remotes) }
                 let extraDotColor: Color? = extraDots.contains(where: { $0.color == Theme.amber }) ? Theme.amber
                     : (extraDots.contains(where: { $0.color == Theme.coral }) ? Theme.coral : extraDots.first?.color)
                 let labelView = HStack(spacing: 3.5) {
                     Image(systemName: "server.rack").font(.system(size: 8.5, weight: .semibold))
-                    Text(extraSelected ?? L("+\(remotes.count - 2) 台", "+\(remotes.count - 2)")).lineLimit(1)
+                    Text(extraSelected ?? L("+\(remotes.count - inline) 台", "+\(remotes.count - inline)"))
+                        .lineLimit(1).truncationMode(.middle).frame(maxWidth: 72)
                     if let extraDotColor {
                         Circle().fill(extraDotColor).frame(width: 4.5, height: 4.5)
                     }
@@ -362,15 +423,15 @@ struct AgentIslandPage: View {
                 .font(Theme.rounded(10.5, extraSelected != nil ? .semibold : .medium))
                 .foregroundStyle(extraSelected != nil ? Theme.text : Theme.secondary)
                 .padding(.horizontal, 8).padding(.vertical, 3.5)
-                .background(extraSelected != nil ? Theme.cyan.opacity(0.20) : Color.white.opacity(0.045), in: Capsule())
-                .overlay(Capsule().strokeBorder(extraSelected != nil ? Theme.cyan.opacity(0.48) : Color.white.opacity(0.06), lineWidth: 0.75))
+                .background(extraSelected != nil ? Theme.cyan.opacity(0.20) : Theme.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(extraSelected != nil ? Theme.cyan.opacity(0.48) : Theme.hairline, lineWidth: 0.75))
 
                 if IslandPreview.active {
                     labelView
                 } else {
                     Menu {
-                        ForEach(remotes.dropFirst(2), id: \.id) { host in
-                            Button { onSelect(.host(host.id)) } label: {
+                        ForEach(remotes.dropFirst(inline), id: \.id) { host in
+                            Button { selectedSource = .host(host.id) } label: {
                                 Label(host.name, systemImage: active == .host(host.id) ? "checkmark" : "")
                             }
                         }
@@ -379,25 +440,26 @@ struct AgentIslandPage: View {
                     .buttonStyle(.plain)
                     .menuIndicator(.hidden)
                     .fixedSize()
+                    .help(extraSelected ?? L("其他服务器", "Other servers"))
                 }
             }
         }
     }
 
-    private func sessionToolMenu(tools: [String], active: String?) -> some View {
+    private func sessionToolMenu(tools: [String], active: String?, compact: Bool) -> some View {
         let raw = active.map { DisplayLink.toolName($0) } ?? L("全部工具", "All Tools")
         let title = raw.count > 12 ? String(raw.prefix(11)) + "…" : raw
         let labelView = HStack(spacing: 3.5) {
             Image(systemName: "wrench.and.screwdriver").font(.system(size: 8, weight: .semibold))
-            Text(title).lineLimit(1)
+            if !compact { Text(title).lineLimit(1) }
             Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
         }
         .fixedSize()
         .font(Theme.rounded(10.5, active != nil ? .semibold : .medium))
         .foregroundStyle(active != nil ? Theme.cyan : Theme.secondary)
         .padding(.horizontal, 8).padding(.vertical, 3.5)
-        .background(active != nil ? Theme.cyan.opacity(0.18) : Color.white.opacity(0.045), in: Capsule())
-        .overlay(Capsule().strokeBorder(active != nil ? Theme.cyan.opacity(0.45) : Color.white.opacity(0.06), lineWidth: 0.75))
+        .background(active != nil ? Theme.cyan.opacity(0.18) : Theme.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(active != nil ? Theme.cyan.opacity(0.45) : Theme.hairline, lineWidth: 0.75))
 
         return Group {
             if IslandPreview.active {
@@ -420,10 +482,12 @@ struct AgentIslandPage: View {
                 .fixedSize()
             }
         }
+        .accessibilityLabel(L("会话工具 · ", "Session tool · ") + raw)
+        .help(L("会话工具 · ", "Session tool · ") + raw)
     }
 
     private func sessionSourceMenu(remotes: [(id: UUID, name: String, data: RemoteAgentData)],
-                                   active: UsageSource) -> some View {
+                                   active: UsageSource, compact: Bool) -> some View {
         let rawTitle: String = {
             switch active {
             case .all: return L("全部来源", "All Sources")
@@ -434,15 +498,15 @@ struct AgentIslandPage: View {
         let title = rawTitle.count > 12 ? String(rawTitle.prefix(11)) + "…" : rawTitle
         let labelView = HStack(spacing: 3.5) {
             Image(systemName: active == .local ? "laptopcomputer" : "server.rack").font(.system(size: 8.5, weight: .semibold))
-            Text(title).lineLimit(1)
+            if !compact { Text(title).lineLimit(1) }
             Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
         }
         .fixedSize()
         .font(Theme.rounded(10.5, active != .all ? .semibold : .medium))
         .foregroundStyle(active != .all ? Theme.cyan : Theme.secondary)
         .padding(.horizontal, 8).padding(.vertical, 3.5)
-        .background(active != .all ? Theme.cyan.opacity(0.18) : Color.white.opacity(0.045), in: Capsule())
-        .overlay(Capsule().strokeBorder(active != .all ? Theme.cyan.opacity(0.45) : Color.white.opacity(0.06), lineWidth: 0.75))
+        .background(active != .all ? Theme.cyan.opacity(0.18) : Theme.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(active != .all ? Theme.cyan.opacity(0.45) : Theme.hairline, lineWidth: 0.75))
 
         return Group {
             if IslandPreview.active {
@@ -468,6 +532,8 @@ struct AgentIslandPage: View {
                 .fixedSize()
             }
         }
+        .accessibilityLabel(L("会话来源 · ", "Session source · ") + rawTitle)
+        .help(L("会话来源 · ", "Session source · ") + rawTitle)
     }
 
     private func sessionFilterPill(title: String, badge: Int, tint: Color, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -485,8 +551,8 @@ struct AgentIslandPage: View {
             .font(Theme.rounded(10.5, selected ? .semibold : .medium))
             .foregroundStyle(selected ? Theme.text : Theme.secondary)
             .padding(.horizontal, 8).padding(.vertical, 3.5)
-            .background(selected ? tint.opacity(0.20) : Color.white.opacity(0.045), in: Capsule())
-            .overlay(Capsule().strokeBorder(selected ? tint.opacity(0.48) : Color.white.opacity(0.06), lineWidth: 0.75))
+            .background(selected ? tint.opacity(0.20) : Theme.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? tint.opacity(0.48) : Theme.hairline, lineWidth: 0.75))
         }
         .buttonStyle(.plain)
     }
@@ -500,7 +566,8 @@ struct AgentIslandPage: View {
                 if let icon {
                     Image(systemName: icon).font(.system(size: 8.5, weight: .semibold))
                 }
-                Text(title).lineLimit(1).frame(maxWidth: 84)
+                Text(title).lineLimit(1).truncationMode(.middle).frame(maxWidth: 84)
+                    .fixedSize(horizontal: true, vertical: false)
                 if let dot {
                     Circle().fill(dot).frame(width: 4.5, height: 4.5)
                 }
@@ -508,11 +575,11 @@ struct AgentIslandPage: View {
             .font(Theme.rounded(10.5, selected ? .semibold : .medium))
             .foregroundStyle(selected ? Theme.text : Theme.secondary)
             .padding(.horizontal, 8).padding(.vertical, 3.5)
-            .background(selected ? Theme.cyan.opacity(0.20) : Color.white.opacity(0.045), in: Capsule())
-            .overlay(Capsule().strokeBorder(selected ? Theme.cyan.opacity(0.48) : Color.white.opacity(0.06), lineWidth: 0.75))
+            .background(selected ? Theme.cyan.opacity(0.20) : Theme.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? Theme.cyan.opacity(0.48) : Theme.hairline, lineWidth: 0.75))
         }
         .buttonStyle(.plain)
-        .help(help ?? "")
+        .help(help.map { title + " · " + $0 } ?? (icon == nil ? L("合并本机和远端用量", "Combined local and remote usage") : title))
     }
 
     // MARK: - 用量视图（双列铺满，支持溢出滚动）
@@ -538,9 +605,12 @@ struct AgentIslandPage: View {
                            local: [String: Any]?,
                            remotes: [(id: UUID, name: String, data: RemoteAgentData)],
                            activeSource: UsageSource,
-                           effectiveRange: UsageRange) -> some View {
+                           effectiveRange: UsageRange, width: CGFloat, compact: Bool) -> some View {
         let view = resolvedUsage(from: data, range: effectiveRange, toolFilter: selectedTool, modelFilter: selectedModel)
-        let padV: CGFloat = 12
+        let padV: CGFloat = compact ? 8 : 12
+        let gap: CGFloat = compact ? 6 : 10
+        let roomy = workbench && width >= 800 && !compact
+        let bars: CGFloat = compact ? 48 : (roomy ? 76 : 68)
         let hasCostData = view.hasCost || view.cost > 0
         let known = view.models.reduce(Int64(0)) { sum, row in
             sum + ((row["covered"] as? Int64) ?? (row["cost"] != nil ? row["tokens"] as? Int64 ?? 0 : 0))
@@ -554,13 +624,13 @@ struct AgentIslandPage: View {
             (view.activeModel == nil || view.activeModel == row["model"] as? String)
         }
 
-        return MaybeScroll(showsIndicators: false) {
+        return MaybeScroll(showsIndicators: workbench) {
             HStack(alignment: .top, spacing: 0) {
                 // 左列：Token 圆环（+ 昨日对比 / 工具或模型筛选标签）+ 4 项指标卡 + 构成图例 + 近 7 天 / 今日 24h 柱状图
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: gap) {
                     HStack(alignment: .center, spacing: 10) {
                         VStack(spacing: 4) {
-                            tokenRing(view.mix, tokens: view.tokens, range: effectiveRange, size: 88)
+                            tokenRing(view.mix, tokens: view.tokens, range: effectiveRange, size: roomy ? 100 : 88)
                             if view.activeTool != nil || view.activeModel != nil {
                                 VStack(spacing: 2.5) {
                                     if let activeTool = view.activeTool {
@@ -635,6 +705,7 @@ struct AgentIslandPage: View {
                             }
                         }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                     tokenLegend(view.mix)
                     Rectangle().fill(Theme.hairline).frame(height: 1)
                     if showHours || view.days.count == 7 {
@@ -660,9 +731,9 @@ struct AgentIslandPage: View {
                                 .font(Theme.rounded(11.5, .semibold).monospacedDigit()).foregroundStyle(Theme.cyan)
                         }
                         if showHours {
-                            chart24h(view.hours, barHeight: 68)
+                            chart24h(view.hours, barHeight: bars)
                         } else {
-                            chart(view.days, rows: rows, barHeight: 68)
+                            chart(view.days, rows: rows, barHeight: bars)
                         }
                     }
                 }
@@ -671,22 +742,24 @@ struct AgentIslandPage: View {
                         Text(L("本机 30 天 · 远端 7 天", "Local 30d · remote 7d")).font(Theme.rounded(10)).foregroundStyle(Theme.secondary)
                     }
                     if view.partialCost && hasCostData && view.tokens > 0 {
-                        Text(L("计价覆盖 ", "Priced ") + Format.percent(min(1, Double(known) / Double(view.tokens))) + " Token")
+                        Text(L("计价覆盖 ", "Pricing covers ") + Format.percent(min(1, Double(known) / Double(view.tokens))) + L(" Token", " of tokens"))
                             .font(Theme.rounded(10)).foregroundStyle(Theme.amber)
+                            .help(L("仅统计有单价的模型，实际费用可能更高", "The estimate only covers models with known prices"))
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, padV)
-                .frame(width: 284, alignment: .topLeading)
+                .frame(width: workbench ? min(480, max(284, width * 0.42)) : 284, alignment: .topLeading)
 
                 Rectangle().fill(Theme.hairline).frame(width: 1)
 
                 // 右列：按模型 + 按工具 / 按来源
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: gap) {
                     if let day = selectedDay, !showHours, !rows.isEmpty {
                         dayBreakdown(day, rows: rows.filter { $0["day"] as? Int == day })
                     } else {
-                    modelSection(view.models, total: view.modelTotal, rangeLabel: rangeShort, activeTool: view.activeTool)
+                    modelSection(view.models, total: view.modelTotal, rangeLabel: rangeShort,
+                                     activeTool: view.activeTool, wide: workbench && width >= 800, compact: compact)
                     if !view.tools.isEmpty || (!remotes.isEmpty && activeSource == .all) {
                         Rectangle().fill(Theme.hairline).frame(height: 1)
                         let sources = sourceTotals(local: local, remotes: remotes, range: effectiveRange)
@@ -695,7 +768,7 @@ struct AgentIslandPage: View {
                             sourcesSection(sources, total: view.overallTotal, rangeLabel: rangeShort, hasSwitch: true)
                         } else {
                             toolsSection(view.tools, total: view.overallTotal, rangeLabel: rangeShort,
-                                         canSwitchSource: !remotes.isEmpty && activeSource == .all)
+                                         canSwitchSource: !remotes.isEmpty && activeSource == .all, compact: compact)
                         }
                     }
                     }
@@ -717,6 +790,7 @@ struct AgentIslandPage: View {
                     .font(Theme.rounded(9.5, chartMode == .days7 ? .semibold : .medium))
                     .foregroundStyle(chartMode == .days7 ? Theme.cyan : Theme.tertiary)
             }.buttonStyle(.plain)
+            .help(L("近 7 天每日 Token 用量", "Daily token usage over the last 7 days"))
             Text("·").font(Theme.rounded(9.5)).foregroundStyle(Theme.tertiary)
             Button {
                 withAnimation(.easeInOut(duration: 0.14)) { chartMode = .hours24 }
@@ -725,6 +799,7 @@ struct AgentIslandPage: View {
                     .font(Theme.rounded(9.5, chartMode == .hours24 ? .semibold : .medium))
                     .foregroundStyle(chartMode == .hours24 ? Theme.cyan : Theme.tertiary)
             }.buttonStyle(.plain)
+            .help(L("今日每小时 Token 用量", "Hourly token usage today"))
         }
         .padding(.trailing, 4)
     }
@@ -738,6 +813,7 @@ struct AgentIslandPage: View {
                     .font(Theme.rounded(9.5, modelView == .usage ? .semibold : .medium))
                     .foregroundStyle(modelView == .usage ? Theme.cyan : Theme.tertiary)
             }.buttonStyle(.plain)
+            .help(L("按模型查看 Token 占比、请求数和费用", "Token share, requests and cost by model"))
             Text("·").font(Theme.rounded(9.5)).foregroundStyle(Theme.tertiary)
             Button {
                 withAnimation(.easeInOut(duration: 0.14)) { modelView = .perf }
@@ -746,6 +822,7 @@ struct AgentIslandPage: View {
                     .font(Theme.rounded(9.5, modelView == .perf ? .semibold : .medium))
                     .foregroundStyle(modelView == .perf ? Theme.cyan : Theme.tertiary)
             }.buttonStyle(.plain)
+            .help(L("按模型查看缓存命中率与请求性能", "Cache hit rate and request performance by model"))
         }
         .fixedSize()
     }
@@ -956,13 +1033,14 @@ struct AgentIslandPage: View {
     }
 
     @ViewBuilder
-    private func modelSection(_ models: [[String: Any]], total: Int64, rangeLabel: String, activeTool: String?) -> some View {
+    private func modelSection(_ models: [[String: Any]], total: Int64, rangeLabel: String, activeTool: String?,
+                              wide: Bool, compact: Bool) -> some View {
         let limit = 5
         let visible = showAllModels ? models : Array(models.prefix(limit))
         let hiddenCount = max(0, models.count - limit)
         let hasAnyCost = visible.contains { ($0["cost"] as? Double) != nil }
         let hasTiming = models.contains { ($0["tps"] as? Int ?? 0) > 0 || ($0["ttft"] as? Int ?? 0) > 0 }
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: compact ? 3 : 5) {
             HStack(spacing: 6) {
                 Text("\(activeTool.map { "\(DisplayLink.toolName($0)) · " } ?? "")\(L("\(rangeLabel)按模型", "By Model · \(rangeLabel)"))")
                     .font(Theme.rounded(11.5, .semibold)).foregroundStyle(Theme.text).lineLimit(1)
@@ -997,11 +1075,13 @@ struct AgentIslandPage: View {
                                  isHeader: true,
                                  col2Color: Theme.tertiary,
                                  col3Color: Theme.tertiary,
-                                 selected: false)
+                                 selected: false, wide: wide)
+                        .padding(.horizontal, 4)
                 } else {
                     modelRow(L("模型", "Model"), tokens: "Token", share: L("占比", "Share"),
                              calls: L("请求", "Calls"), costText: hasAnyCost ? L("费用", "Cost") : nil,
-                             showCostCol: hasAnyCost, ratio: nil, selected: false)
+                             showCostCol: hasAnyCost, ratio: nil, selected: false, wide: wide)
+                        .padding(.horizontal, 4)
                 }
                 ForEach(visible.indices, id: \.self) { index in
                     let entry = visible[index]
@@ -1033,7 +1113,7 @@ struct AgentIslandPage: View {
                                 let c2Color: Color = hasTiming ? (tps > 0 ? Theme.cyan : Theme.tertiary) : Theme.cyan
                                 let c3Color: Color = hasTiming ? (ttft > 0 ? Theme.secondary : Theme.tertiary) : (err > 0 ? Theme.coral : Theme.secondary)
                                 modelPerfRow(displayName, col1: cacheStr, col2: col2, col3: col3,
-                                             isHeader: false, col2Color: c2Color, col3Color: c3Color, selected: isSelected)
+                                             isHeader: false, col2Color: c2Color, col3Color: c3Color, selected: isSelected, wide: wide)
                             } else {
                                 let c = entry["cost"] as? Double
                                 let ratio = Double(count) / Double(max(1, total))
@@ -1051,7 +1131,7 @@ struct AgentIslandPage: View {
                                          costText: costLabel,
                                          showCostCol: hasAnyCost,
                                          ratio: ratio,
-                                         selected: isSelected)
+                                         selected: isSelected, wide: wide)
                             }
                         }
                         .padding(.horizontal, 4).padding(.vertical, 1.5)
@@ -1100,8 +1180,8 @@ struct AgentIslandPage: View {
     }
 
     private func toolsSection(_ tools: [(app: String, tokens: Int64, window: [String: Any]?)],
-                              total: Int64, rangeLabel: String, canSwitchSource: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+                              total: Int64, rangeLabel: String, canSwitchSource: Bool, compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 3 : 6) {
             HStack {
                 Text(L("\(rangeLabel)按工具", "By Tool · \(rangeLabel)"))
                     .font(Theme.rounded(11.5, .semibold)).foregroundStyle(Theme.text)
@@ -1212,12 +1292,14 @@ struct AgentIslandPage: View {
                     .font(Theme.rounded(9.5, breakdown == .byTool ? .semibold : .medium))
                     .foregroundStyle(breakdown == .byTool ? Theme.cyan : Theme.tertiary)
             }.buttonStyle(.plain)
+            .help(L("按工具统计 Token 用量", "Token usage by tool"))
             Text("·").font(Theme.rounded(9.5)).foregroundStyle(Theme.tertiary)
             Button { breakdown = .bySource } label: {
                 Text(L("来源", "Source"))
                     .font(Theme.rounded(9.5, breakdown == .bySource ? .semibold : .medium))
                     .foregroundStyle(breakdown == .bySource ? Theme.cyan : Theme.tertiary)
             }.buttonStyle(.plain)
+            .help(L("按本机和各台服务器统计 Token 用量", "Token usage by computer"))
         }
     }
 
@@ -1225,21 +1307,15 @@ struct AgentIslandPage: View {
 
     @State private var showCompleted = false
 
-    private func sessionsBody(_ sessions: [AgentSession],
-                              remotes: [(id: UUID, name: String, data: RemoteAgentData)],
-                              activeSessionSource: UsageSource,
-                              activeSessionTool: String?) -> some View {
-        let filtered = sessions.filter { s in
-            switch sessionStatus {
-            case .all: break
-            case .attention: if s.state != .attention { return false }
-            case .error: if s.state != .error { return false }
-            case .working: if s.state != .working { return false }
-            }
-            if let activeSessionTool, AIUsage.canonicalTool(s.tool) != activeSessionTool {
-                return false
-            }
-            switch activeSessionSource {
+    // 数字和状态筛选共用搜索、工具、来源范围，避免筛选后徽标仍显示全局数量。
+    private func matchingSessions(_ sessions: [AgentSession],
+                                  remotes: [(id: UUID, name: String, data: RemoteAgentData)],
+                                  source: UsageSource, tool: String?) -> [AgentSession] {
+        sessions.filter { s in
+            if !sessionQuery.isEmpty && ![s.title, s.message, s.plan.now, s.model, s.cwd, s.hostName, DisplayLink.toolName(s.tool)]
+                .contains(where: { $0.localizedCaseInsensitiveContains(sessionQuery) }) { return false }
+            if let tool, AIUsage.canonicalTool(s.tool) != tool { return false }
+            switch source {
             case .all: return true
             case .local: return s.hostName.isEmpty
             case .host(let id):
@@ -1248,16 +1324,27 @@ struct AgentIslandPage: View {
                 return hostName != nil && s.hostName == hostName
             }
         }
+    }
+
+    private func sessionsBody(_ matching: [AgentSession], hasSessions: Bool, hasFilters: Bool) -> some View {
+        let filtered = matching.filter { s in
+            switch sessionStatus {
+            case .all: return true
+            case .attention: return s.state == .attention
+            case .error: return s.state == .error
+            case .working: return s.state == .working
+            }
+        }
         let completed = filtered.filter { $0.state == .done }.count
-        let fold = filtered.count > 4 && completed > 0
+        let fold = !workbench && filtered.count > 4 && completed > 0
         return MaybeScroll(showsIndicators: true) {
             VStack(alignment: .leading, spacing: 0) {
                 if filtered.isEmpty {
                     VStack(spacing: 8) {
                         PetView(mood: .idle, role: .agent, size: 31)
-                        Text(sessions.isEmpty ? L("暂无会话", "No sessions yet") : L("没有匹配的会话", "No matching sessions"))
+                        Text(!hasSessions ? L("暂无会话", "No sessions yet") : L("没有匹配的会话", "No matching sessions"))
                             .foregroundStyle(Theme.secondary)
-                        if !sessions.isEmpty && (sessionStatus != .all || activeSessionSource != .all || activeSessionTool != nil) {
+                        if hasSessions && (sessionStatus != .all || hasFilters) {
                             Button {
                                 sessionStatus = .all
                                 sessionSource = .all
@@ -1274,7 +1361,7 @@ struct AgentIslandPage: View {
                     }
                     .font(Theme.rounded(12, .medium))
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 48)
+                    .padding(.vertical, workbench ? 16 : 48)
                 } else {
                     ForEach(filtered.filter { !fold || $0.state != .done }, id: \.sessionKey) { session in
                         sessionRow(session)
@@ -1298,7 +1385,6 @@ struct AgentIslandPage: View {
             .padding(.horizontal, 14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .clipped()
     }
 
     private func sessionRow(_ session: AgentSession) -> some View {
@@ -1313,12 +1399,12 @@ struct AgentIslandPage: View {
 
         return HStack(alignment: .top, spacing: 9) {
             RoundedRectangle(cornerRadius: 1.5).fill(info.color).frame(width: 3).padding(.vertical, 2)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: workbench ? 5 : 4) {
                 HStack(spacing: 6) {
                     if !session.hostName.isEmpty {
                         HStack(spacing: 3) {
                             Image(systemName: "server.rack").font(.system(size: 8.5, weight: .semibold))
-                            Text(session.hostName)
+                            Text(session.hostName).lineLimit(1).truncationMode(.middle).help(session.hostName)
                         }
                         .font(Theme.rounded(9.5, .semibold))
                         .foregroundStyle(Theme.cyan)
@@ -1334,33 +1420,34 @@ struct AgentIslandPage: View {
                         .font(Theme.rounded(9.5, .medium))
                         .foregroundStyle(Theme.secondary)
                         .padding(.horizontal, 5.5).padding(.vertical, 1.5)
-                        .background(Color.white.opacity(0.06), in: Capsule())
+                        .background(Theme.surface, in: Capsule())
                         .help(session.cwd)
                     }
                     Spacer(minLength: 4)
                     Text(Format.relative(session.changedAt)).foregroundStyle(Theme.tertiary).fixedSize()
+                        .help(L("最后活动 ", "Last activity ") + session.changedAt.formatted(date: .abbreviated, time: .standard))
                     Text("·").foregroundStyle(Theme.tertiary)
                     Text(info.label).foregroundStyle(info.color).fixedSize()
                 }
                 .font(Theme.rounded(10.5, .medium))
 
                 HStack(alignment: .center, spacing: 6) {
-                    Text(title).font(Theme.rounded(12.5, .semibold)).foregroundStyle(Theme.text)
-                        .lineLimit(1).help(title)
+                    Text(title).font(Theme.rounded(workbench ? 14 : 12.5, .semibold)).foregroundStyle(Theme.text)
+                        .lineLimit(workbench && maximized == .sessions ? 2 : 1).help(title)
                     Spacer(minLength: 4)
                     if !session.model.isEmpty {
                         Text(shortModel(session.model))
                             .font(Theme.mono(9.5))
                             .foregroundStyle(Theme.tertiary)
                             .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Color.white.opacity(0.05), in: Capsule())
+                            .background(Theme.surface, in: Capsule())
                             .help(session.model)
                     }
                     if session.tokens > 0 {
                         Text(Format.tokens(session.tokens))
                             .font(Theme.rounded(9.5, .semibold).monospacedDigit())
                             .foregroundStyle(Theme.secondary)
-                            .help(L("本次会话累计 Token", "Total tokens in this session"))
+                            .help(L("本次会话累计 \(session.tokens.formatted()) Token", "\(session.tokens.formatted()) tokens in this session"))
                     }
                     if let resume {
                         CopyButton(value: resume, help: L("复制恢复命令：\(resume)", "Copy resume command: \(resume)"))
@@ -1381,19 +1468,19 @@ struct AgentIslandPage: View {
                 }
 
                 if !detail.isEmpty, detail != title {
-                    Text(detail).font(Theme.rounded(11)).foregroundStyle(Theme.secondary)
-                        .lineLimit(2).help(detail)
+                    Text(detail).font(Theme.rounded(workbench ? 12 : 11)).foregroundStyle(Theme.secondary)
+                        .lineLimit(workbench && maximized == .sessions ? 3 : 2).help(detail)
                 }
                 if hasPlan {
                     let planItems = session.plan.items.filter { $0.status != "deleted" }
                     let canExpand = !planItems.isEmpty
-                    let isExpanded = expandedPlans.contains(session.id)
+                    let isExpanded = expandedPlans.contains(session.sessionKey)
                     VStack(alignment: .leading, spacing: 5) {
                         Button {
                             guard canExpand else { return }
                             withAnimation(.easeInOut(duration: 0.16)) {
-                                if isExpanded { expandedPlans.remove(session.id) }
-                                else { expandedPlans.insert(session.id) }
+                                if isExpanded { expandedPlans.remove(session.sessionKey) }
+                                else { expandedPlans.insert(session.sessionKey) }
                             }
                         } label: {
                             HStack(spacing: 7) {
@@ -1410,6 +1497,7 @@ struct AgentIslandPage: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!canExpand)
+                        .help(isExpanded ? L("收起计划步骤", "Hide plan steps") : L("查看计划步骤", "Show plan steps"))
                         if canExpand && isExpanded {
                             planChecklist(planItems)
                         }
@@ -1418,7 +1506,7 @@ struct AgentIslandPage: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 9)
+        .padding(.vertical, workbench ? 10 : 9)
         .background {
             if session.state == .attention {
                 RoundedRectangle(cornerRadius: 9).fill(Theme.amber.opacity(0.06))
@@ -1543,7 +1631,7 @@ struct AgentIslandPage: View {
                         .padding(.leading, 8.5)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .help("\(allLabels[index]) · \(Format.tokens(value)) Token")
+                .help("\(allLabels[index]) · \(value.formatted()) Token")
             }
         }
     }
@@ -1573,8 +1661,8 @@ struct AgentIslandPage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8.5)
         .padding(.vertical, 6)
-        .background(Color.white.opacity(0.042), in: RoundedRectangle(cornerRadius: 8.5))
-        .overlay(RoundedRectangle(cornerRadius: 8.5).strokeBorder(Color.white.opacity(0.055), lineWidth: 0.75))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8.5))
+        .overlay(RoundedRectangle(cornerRadius: 8.5).strokeBorder(Theme.hairline, lineWidth: 0.75))
     }
 
     private func planChecklist(_ items: [AgentPlan.Item]) -> some View {
@@ -1608,12 +1696,12 @@ struct AgentIslandPage: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.05), lineWidth: 0.75))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.hairline, lineWidth: 0.75))
     }
 
     private func modelRow(_ name: String, tokens: String, share: String, calls: String,
-                          costText: String?, showCostCol: Bool, ratio: Double?, selected: Bool) -> some View {
+                          costText: String?, showCostCol: Bool, ratio: Double?, selected: Bool, wide: Bool) -> some View {
         let baseColor = ratio == nil ? Theme.tertiary : (selected ? Theme.cyan : Theme.text)
         return HStack(spacing: 4) {
             Text(name).lineLimit(1).truncationMode(.middle)
@@ -1621,44 +1709,44 @@ struct AgentIslandPage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(tokens).lineLimit(1).monospacedDigit()
                 .foregroundStyle(ratio == nil ? Theme.tertiary : (selected ? Theme.text : Theme.text))
-                .frame(width: 44, alignment: .trailing)
+                .frame(width: wide ? 62 : 44, alignment: .trailing)
             Group {
                 if let ratio {
                     HStack(spacing: 4) {
                         meter(ratio, fill: AnyShapeStyle(Theme.progress))
-                            .frame(width: 16)
+                            .frame(width: wide ? 62 : 16)
                         Text(share).lineLimit(1).monospacedDigit().foregroundStyle(baseColor).frame(width: 36, alignment: .trailing)
                     }
                 } else {
                     Text(share).lineLimit(1).monospacedDigit().foregroundStyle(Theme.tertiary)
                 }
             }
-            .frame(width: 56, height: 18, alignment: .trailing)
-            Text(calls).lineLimit(1).monospacedDigit().foregroundStyle(baseColor).frame(width: 30, alignment: .trailing)
+            .frame(width: wide ? 102 : 56, height: 18, alignment: .trailing)
+            Text(calls).lineLimit(1).monospacedDigit().foregroundStyle(baseColor).frame(width: wide ? 50 : 30, alignment: .trailing)
             if showCostCol {
                 Text(costText ?? "")
                     .lineLimit(1)
                     .monospacedDigit()
                     .foregroundStyle(ratio == nil ? Theme.tertiary : (costText == "—" ? Theme.tertiary : Theme.amber))
-                    .frame(width: 38, alignment: .trailing)
+                    .frame(width: wide ? 62 : 38, alignment: .trailing)
             }
         }
-        .font(Theme.rounded(10.5, selected ? .semibold : .medium))
+        .font(Theme.rounded(wide ? 11.5 : 10.5, selected ? .semibold : .medium))
     }
 
     private func modelPerfRow(_ name: String, col1: String, col2: String, col3: String,
-                              isHeader: Bool, col2Color: Color, col3Color: Color, selected: Bool) -> some View {
+                              isHeader: Bool, col2Color: Color, col3Color: Color, selected: Bool, wide: Bool) -> some View {
         let nameColor = isHeader ? Theme.tertiary : (selected ? Theme.cyan : Theme.text)
         let cacheColor = isHeader ? Theme.tertiary : (col1 == "—" ? Theme.tertiary : Theme.mint)
         return HStack(spacing: 4) {
             Text(name).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(nameColor)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text(col1).lineLimit(1).monospacedDigit().foregroundStyle(cacheColor).frame(width: 46, alignment: .trailing)
-            Text(col2).lineLimit(1).monospacedDigit().foregroundStyle(col2Color).frame(width: 54, alignment: .trailing)
-            Text(col3).lineLimit(1).monospacedDigit().foregroundStyle(col3Color).frame(width: 48, alignment: .trailing)
+            Text(col1).lineLimit(1).monospacedDigit().foregroundStyle(cacheColor).frame(width: wide ? 82 : 46, alignment: .trailing)
+            Text(col2).lineLimit(1).monospacedDigit().foregroundStyle(col2Color).frame(width: wide ? 92 : 54, alignment: .trailing)
+            Text(col3).lineLimit(1).monospacedDigit().foregroundStyle(col3Color).frame(width: wide ? 84 : 48, alignment: .trailing)
         }
-        .font(Theme.rounded(10.5, selected ? .semibold : .medium))
+        .font(Theme.rounded(wide ? 11.5 : 10.5, selected ? .semibold : .medium))
     }
 
     private func daySummary(_ rows: [[String: Any]]) -> String {
@@ -1768,7 +1856,7 @@ struct AgentIslandPage: View {
                 ForEach(0..<min(24, hours.count), id: \.self) { h in
                     let fill: AnyShapeStyle = h == currentHour ? AnyShapeStyle(nowFill) : AnyShapeStyle(pastFill)
                     ZStack(alignment: .bottom) {
-                        RoundedRectangle(cornerRadius: 2).fill(h <= currentHour ? Theme.track : Color.white.opacity(0.025))
+                        RoundedRectangle(cornerRadius: 2).fill(h <= currentHour ? Theme.track : Theme.surface)
                         if hours[h] > 0 {
                             RoundedRectangle(cornerRadius: 2).fill(fill)
                                 .frame(height: max(3, barHeight * Double(hours[h]) / Double(peak)))

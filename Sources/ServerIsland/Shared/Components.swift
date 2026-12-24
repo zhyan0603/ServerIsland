@@ -24,7 +24,7 @@ struct SlimBar: View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.track)
-                if let f = fraction {
+                if let f = fraction, f > 0 {
                     Capsule()
                         .fill(fill)
                         .frame(width: max(height, geo.size.width * f))
@@ -116,6 +116,7 @@ struct GPUCells: View {
             Text(L("\(gpus.count - busy)/\(gpus.count) 空闲", "\(gpus.count - busy)/\(gpus.count) idle"))
                 .font(Theme.rounded(10, .medium).monospacedDigit())
                 .foregroundStyle(Theme.secondary)
+                .help(L("空闲标准为利用率 ≤ 5% 且显存占用 ≤ 10%", "Idle means utilization ≤ 5% and VRAM usage ≤ 10%"))
         }
     }
 }
@@ -147,7 +148,7 @@ struct JobCountChips: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 1.5)
-        .background(Capsule().fill(Color.white.opacity(0.06)))
+        .background(Capsule().fill(Theme.surface))
         .opacity(dimmed ? 0.5 : 1)
         .fixedSize()
         .help(L("这台服务器：\(running) 个运行中 · \(pending) 个排队中\n数组作业按元素计数，所以可能比列表的行数多",
@@ -204,7 +205,7 @@ struct IslandIconButton: View {
                 .rotationEffect(.degrees(spinning ? 360 : 0))
                 .animation(spinning ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: spinning)
                 .frame(width: 24, height: 24)
-                .background(Circle().fill(active ? activeTint.opacity(0.18) : Color.white.opacity(hovering ? 0.14 : 0.07)))
+                .background(Circle().fill(active ? activeTint.opacity(0.18) : (hovering ? Theme.surfaceStrong : Theme.surface)))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
@@ -272,7 +273,7 @@ struct CopyButton: View {
             .foregroundStyle(copied ? Theme.mint : (hovering ? Theme.text : Theme.tertiary))
             .padding(.horizontal, label == nil ? 0 : 7)
             .frame(minWidth: 20, minHeight: 20)
-            .background(Capsule().fill(Color.white.opacity(hovering ? 0.10 : (label == nil ? 0 : 0.05))))
+            .background(Capsule().fill(hovering ? Theme.surfaceStrong : (label == nil ? Color.clear : Theme.surface)))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }

@@ -9,6 +9,36 @@ enum SelfTestMonitor {
               && IslandLayout.prefersAgentMode(running: 0, states: [.attention])
               && !IslandLayout.prefersAgentMode(running: 0, states: [.done, .error]),
               "刘海默认页：有服务器任务时优先服务器，空闲时显示正在工作或待处理的 Agent")
+        let left = NotchGeometry(notchWidth: 180, notchHeight: 32, hasNotch: true, screenFrame: .zero, wingsOnLeft: true)
+        let collapsed = IslandLayout.spec(mode: .collapsed, geometry: left, contentHeight: 0)
+        check(collapsed.offsetX + collapsed.size.width / 2 == left.notchWidth / 2
+              && IslandLayout.spec(mode: .expanded, geometry: left, contentHeight: 0).offsetX == 0,
+              "刘海让位：收起时右边界与硬件刘海对齐，展开时仍居中")
+        do {
+            let decoded = try? JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+            var light = AppSettings(); light.workbenchTheme = .light
+            let rt = (try? JSONEncoder().encode(light)).flatMap { try? JSONDecoder().decode(AppSettings.self, from: $0) }
+            check(decoded?.workbenchTheme == .system && rt?.workbenchTheme == .light,
+                  "工作台外观：缺省跟随系统，浅色/深色可正常持久化")
+            MainActor.assumeIsolated {
+                let vm = IslandViewModel()
+                let hid = UUID()
+                check(!vm.canWorkbenchGoBack, "工作台返回：概览页不显示返回")
+                vm.workbenchHost = hid
+                check(vm.canWorkbenchGoBack && vm.workbenchGoBack() && vm.workbenchHost == nil,
+                      "工作台返回：单机页可一键退回概览")
+                vm.workbenchHost = hid
+                vm.page = .job(host: hid, job: "100")
+                check(vm.workbenchGoBack() && vm.page == .list && vm.workbenchHost == hid
+                      && vm.workbenchGoBack() && vm.workbenchHost == nil,
+                      "工作台返回：单机→任务详情逐级返回")
+                vm.jobsFilter = JobsFilter(timeline: true)
+                vm.returnPage = .jobs
+                vm.page = .job(host: hid, job: "101")
+                check(vm.workbenchGoBack() && vm.page == .jobs && vm.jobsFilter.timeline,
+                      "工作台返回：预计完成进入任务详情后返回原页面")
+            }
+        }
         // —— 队列查询失败：沿用上一份任务列表，不当成任务结束 ——
         do {
             var risk = RemoteJob(id: "1", name: "md", state: .running, source: .slurm, elapsed: 900, limit: 1200,

@@ -208,7 +208,8 @@ public static class Kit
         }
         int busy = gpus.Count(g => g.Utilization > 5 || g.MemoryFraction > 0.1);
         return H(6, T("GPU", 9.5, FontWeight.SemiBold, Hue.Tertiary), cells,
-                 T(L($"{gpus.Count - busy}/{gpus.Count} 空闲", $"{gpus.Count - busy}/{gpus.Count} idle"), 10, FontWeight.Medium, Hue.Secondary));
+                 T(L($"{gpus.Count - busy}/{gpus.Count} 空闲", $"{gpus.Count - busy}/{gpus.Count} idle"), 10, FontWeight.Medium, Hue.Secondary)
+                     .Tip(L("空闲标准为利用率 ≤ 5% 且显存占用 ≤ 10%", "Idle means utilization ≤ 5% and VRAM usage ≤ 10%")));
     }
 
     /// GPU 数量少（1–2 张）时的详细指标：利用率条 + 显存 + 温度。
@@ -388,7 +389,7 @@ public sealed class SlimBar : Control
         var h = BarHeight;
         var r = h / 2;
         ctx.DrawRectangle(Hue.Track.B(), null, new RoundedRect(new Rect(0, 0, w, h), r));
-        if (Fraction is { } f)
+        if (Fraction is { } f && f > 0)
         {
             var fw = Math.Max(h, w * Math.Clamp(f, 0, 1));
             ctx.DrawRectangle(Fill, null, new RoundedRect(new Rect(0, 0, fw, h), r));

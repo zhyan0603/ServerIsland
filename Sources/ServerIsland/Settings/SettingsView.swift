@@ -24,14 +24,13 @@ final class SettingsWindowController {
             w.contentView = NSHostingView(rootView: SettingsView(store: store, engine: engine))
             w.center()
             window = w
-            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
-                MainActor.assumeIsolated { _ = NSApp.setActivationPolicy(.accessory) }
-            }
+            w.delegate = NSApp.delegate as? AppDelegate
         }
         // 菜单栏 App 打开窗口时需要临时激活。主菜单按当前语言重建一次（编辑菜单让输入框能用 ⌘V 等快捷键）。
         NSApp.mainMenu = AppDelegate.makeMainMenu()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         window?.makeKeyAndOrderFront(nil)
     }
 }

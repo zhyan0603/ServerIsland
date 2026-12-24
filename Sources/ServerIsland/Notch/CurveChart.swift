@@ -103,7 +103,7 @@ struct CurveChart: View {
                                 p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: geo.size.width, y: y))
                             }
                         }
-                        .stroke(Color.white.opacity(0.06), lineWidth: 0.5)
+                        .stroke(Theme.hairline, lineWidth: 0.5)
                         // NEB：每个中间像点的力（柱子，自己的纵轴）
                         if !curve.bars.isEmpty {
                             let b = bounds, scale = barScale, area = geo.size.height * 0.5
@@ -200,7 +200,9 @@ struct CurveChart: View {
                     }
                 }
                 Text(([source.xLabel + " " + AppProgress.compact(Double(point.x))] + labels).joined(separator: " · "))
-                    .font(Theme.mono(10)).foregroundStyle(Theme.text).padding(4).background(Color.black.opacity(0.92))
+                    .font(Theme.mono(10)).foregroundStyle(Theme.text).padding(4)
+                    .background(Theme.tooltipBg, in: RoundedRectangle(cornerRadius: 4))
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.cardBorder, lineWidth: 0.5))
                     .frame(maxWidth: .infinity, alignment: px < size.width / 2 ? .trailing : .leading)
             }.frame(width: size.width, height: size.height, alignment: .topLeading)
         }

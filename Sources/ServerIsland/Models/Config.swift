@@ -227,6 +227,36 @@ enum CollapsedStyle: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 工作台窗口外观：跟随系统 / 浅色 / 深色（刘海与桌宠始终深色）。
+enum WorkbenchTheme: String, Codable, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .system: return L("自动", "System")
+        case .light: return L("浅色", "Light")
+        case .dark: return L("深色", "Dark")
+        }
+    }
+    var icon: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.fill"
+        }
+    }
+    var next: WorkbenchTheme {
+        switch self {
+        case .system: return .light
+        case .light: return .dark
+        case .dark: return .system
+        }
+    }
+}
+
 /// 远程执行的命令。默认值适用于大多数 Linux / Slurm 环境，
 /// 对不上时可以在设置里逐项修改。
 struct CommandSet: Codable, Equatable {
@@ -490,6 +520,8 @@ struct AppSettings: Codable, Equatable {
     var agentUsageAlerts = false
     var agentDailyBudget = 0
     var agentSessionAlerts = false
+    /// 工作台外观（默认跟随系统；刘海始终深色）。
+    var workbenchTheme: WorkbenchTheme = .system
 
     var wantsAgentDesktopAlerts: Bool {
         agentDesktopAlerts && (agentAlertAttention || agentAlertDone || agentAlertError)
@@ -560,6 +592,7 @@ struct AppSettings: Codable, Equatable {
         agentDailyBudget = try c.decodeIfPresent(Int.self, forKey: .agentDailyBudget) ?? 0
         agentSessionAlerts = try c.decodeIfPresent(Bool.self, forKey: .agentSessionAlerts) ?? false
         agentAlertError = try c.decodeIfPresent(Bool.self, forKey: .agentAlertError) ?? true
+        workbenchTheme = try c.decodeIfPresent(WorkbenchTheme.self, forKey: .workbenchTheme) ?? .system
     }
 
     /// 现在是否在勿扰时段里。起点等于终点时不算勿扰。

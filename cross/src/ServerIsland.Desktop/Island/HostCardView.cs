@@ -148,16 +148,29 @@ public static class HostCardView
         if (p.JobRows > 0)
         {
             col.Children.Add(Gap());
-            var jobsCol = new StackPanel { Spacing = IslandLayout.JobGap };
-            foreach (var job in MonitorEngine.StarredFirst(snap.Jobs, j => a.Starred.Contains(j.Id)).Take(IslandLayout.MaxJobs))
+            var jobsCol = new StackPanel { Spacing = state.Workbench ? 0 : IslandLayout.JobGap };
+            var jobs = MonitorEngine.StarredFirst(snap.Jobs, j => a.Starred.Contains(j.Id)).AsEnumerable();
+            if (state.Workbench)
+            {
+                var search = new JobsFilter(Query: state.WorkbenchQuery);
+                jobs = jobs.Where(j => search.Matches(j, false, host.DisplayName));
+                jobsCol.Children.Add(WorkbenchHeader());
+            }
+            else jobs = jobs.Take(IslandLayout.MaxJobs);
+            foreach (var job in jobs)
+            {
+                if (state.Workbench) jobsCol.Children.Add(new Border { Height = 1, Background = Hue.Hairline.B() });
                 if (job.State == JobState.Completed)
-                    jobsCol.Children.Add(JobRow(job, host.Kind, null, false, null).Hgt(IslandLayout.JobRow));
+                    jobsCol.Children.Add(state.Workbench
+                        ? WorkbenchRow(job, null, null).Margin(6, 0, 6, 0).Hgt(49)
+                        : JobRow(job, host.Kind, null, false, null).Hgt(IslandLayout.JobRow));
                 else jobsCol.Children.Add(JobRowButton(job, host.Kind, host.Paused || snap.Health.IsProblem ? null : snap.LastUpdate, () => a.OpenJob(job), state,
                         a.Starred.Contains(job.Id), () => a.ToggleStar(job))
-                    .Hgt(IslandLayout.JobRow).Op(host.Paused || snap.Health.IsProblem ? 0.45 : 1));
+                    .Hgt(state.Workbench ? 49 : IslandLayout.JobRow).Op(host.Paused || snap.Health.IsProblem ? 0.45 : 1));
+            }
             col.Children.Add(jobsCol);
         }
-        if (p.More > 0)
+        if (p.More > 0 && !state.Workbench)
         {
             col.Children.Add(new Control { Height = 4 });
             var more = new Clickable(a.AllJobs)
@@ -179,8 +192,8 @@ public static class HostCardView
 
         return new Border
         {
-            Padding = new Thickness(IslandLayout.CardPad),
-            Height = IslandLayout.CardHeight(p),
+            Padding = new Thickness(state.Workbench ? 16 : IslandLayout.CardPad),
+            Height = state.Workbench ? double.NaN : IslandLayout.CardHeight(p),
             CornerRadius = new CornerRadius(16),
             Background = Hue.Vertical(Hue.W(0.075), Hue.W(0.035)),
             BorderBrush = Hue.Vertical(Hue.W(0.14), Hue.W(0.03)),
@@ -206,13 +219,21 @@ public static class HostCardView
 
     static Control Header(HostConfig host, HostSnapshot snap, CardActions a, IslandState state)
     {
+        var status = host.Paused ? L("已暂停自动刷新", "Auto refresh paused") : snap.Health.Kind switch
+        {
+            HealthKind.Ok => L("上次连接成功", "Last connection succeeded"),
+            HealthKind.Unknown => L("等待首次刷新", "Waiting for the first refresh"),
+            _ => snap.Health.Message,
+        };
         var left = new ShrinkRow(7, 1,
-            StatusDot(host.Paused ? Hue.Tertiary : Hue.For(snap.Health), 6.5),
-            T(host.DisplayName, 13, FontWeight.SemiBold),
-            KindBadge(host.Kind),
+            StatusDot(host.Paused ? Hue.Tertiary : Hue.For(snap.Health), 6.5).Tip(status),
+            T(host.DisplayName, state.Workbench ? 15 : 13, FontWeight.SemiBold).Middle()
+                .Tip(host.DisplayName == host.Alias ? host.DisplayName : $"{host.DisplayName} · {host.Alias}"),
+            KindBadge(host.Kind).Tip(host.Kind.Label()),
             snap.RunningCount + snap.PendingCount > 0 ? JobCountChips(snap.RunningCount, snap.PendingCount, host.Paused) : null);
 
         var buttons = H(0,
+            state.Workbench ? SmallIconButton("refresh", L("刷新这台服务器", "Refresh this server"), a.Refresh) : null,
             host.Kind == HostKind.Direct
                 ? SmallIconButton("eye", L("从高负载进程中挑选要监听的进程", "Pick a busy process to watch"), a.Picker)
                 : host.Kind == HostKind.Slurm
@@ -230,7 +251,8 @@ public static class HostCardView
 
         var right = H(7, buttons);
         if (snap.IsRefreshing) right.Children.Add(new MiniSpinner(10));
-        if (snap.LastUpdate is { } t) right.Children.Add(LiveT(() => Format.Relative(t), 10, color: Hue.Tertiary));
+        if (snap.LastUpdate is { } t) right.Children.Add(LiveT(() => Format.Relative(t), 10, color: Hue.Tertiary)
+            .Tip(L("上次刷新 ", "Last refresh ") + t.ToString("G")));
         if (snap.Latency is { } lat) right.Children.Add(T($"{(int)(lat * 1000)}ms", 10, color: Hue.Tertiary).Tip(L("本次查询耗时（含 SSH 往返）", "Query time incl. SSH round trip")));
         return Row(6, Fill(left), right);
     }
@@ -327,9 +349,10 @@ public static class HostCardView
     {
         var chevron = new Icon("chevronRight", 9, Hue.Tertiary.B(), 3) { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, -4, 0) };
         Control? star = onStar == null ? null : StarToggle(starred, onStar);
-        if (star != null) star.IsVisible = starred;
+        bool table = state is { Workbench: true, Page.Kind: PageKind.List or PageKind.Jobs };
+        if (star != null) star.IsVisible = table || starred;
         var grid = new Grid();
-        grid.Children.Add(JobRow(job, kind, sampledAt, starred, star));
+        grid.Children.Add(table ? WorkbenchRow(job, sampledAt, star) : JobRow(job, kind, sampledAt, starred, star));
         grid.Children.Add(chevron);
         var b = new Clickable(action)
         {
@@ -340,7 +363,7 @@ public static class HostCardView
             Hover = Hue.W(0.07),
             Child = grid,
         };
-        b.HoverChanged = h => { chevron.IsVisible = h; if (star != null) star.IsVisible = h || starred; };
+        b.HoverChanged = h => { chevron.IsVisible = h; if (star != null) star.IsVisible = table || h || starred; };
         var entries = new List<Menus.Entry> { new(L("查看详情和日志", "Details & Log"), action) };
         if (onStar != null) entries.Add(new(starred ? L("取消关注", "Unstar") : L("关注", "Star"), onStar));
         entries.Add(Menus.Sep);
@@ -350,8 +373,53 @@ public static class HostCardView
         if (job.Source == JobSource.Process && job.Detail.Length > 0)
             entries.Add(new(L("复制完整命令", "Copy Full Command"), () => _ = Ui.Clipboard.SetText(b, job.Detail)));
         b.ContextMenu = Menus.Context(entries, state);
-        return b.Tip(onStar == null ? L("点击查看详情和日志 · 右键复制", "Click for details & log · right-click to copy")
-                                    : L("点击查看详情和日志 · ☆ 关注 · 右键复制", "Click for details & log · ☆ to star · right-click to copy"));
+        return b;
+    }
+
+    public static Control WorkbenchHeader()
+    {
+        TextBlock Label(string text, TextAlignment align = TextAlignment.Left)
+        {
+            var tb = T(text, 11, FontWeight.Medium, Hue.Secondary);
+            tb.TextAlignment = align;
+            return tb;
+        }
+        return Row(12, Fill(Label(L("任务", "Job")).Margin(22, 0, 0, 0)),
+            Label(L("状态", "State")).W(82), Label(L("进度", "Progress")).W(168),
+            Label(L("已运行", "Elapsed"), TextAlignment.Right).W(78),
+            Label(L("预计剩余", "Est. left"), TextAlignment.Right).W(72)).Hgt(29);
+    }
+
+    // 工作台区分实际进度与已运行时间，不用时限推算百分比。
+    static Control WorkbenchRow(RemoteJob job, DateTime? sampledAt, Control? star)
+    {
+        var color = Hue.For(job.State);
+        var number = job.Source == JobSource.ProgressFile ? "" : (job.Source == JobSource.Process ? "PID " : "#") + job.Id;
+        var info = job.State == JobState.Pending ? job.Partition ?? job.Detail : DetailText(job);
+        var title = V(3, T(job.Name, 13, FontWeight.Medium).Middle().Tip(job.Name),
+            Row(6, T(number, 10, color: Hue.Tertiary, mono: true), Fill(T(info, 11, color: Hue.Secondary).Tip(info))));
+        Control progress;
+        if (job.Array is { } a)
+            progress = Row(8, Fill(new ArrayBar { Array = a, BarHeight = 5 }), T($"{a.Done + a.Failed}/{a.Total}", 11.5)).Tip(ArrayBar.Legend(a));
+        else if (job.Progress is { } p)
+            progress = Row(8, Fill(new SlimBar { Fraction = Math.Clamp(p, 0, 1), BarHeight = 5, Fill = Hue.Progress }),
+                T(Format.Percent(p), 11.5, FontWeight.Medium, Hue.Mint));
+        else progress = job.State == JobState.Pending
+            ? T(PendingReason.Explain(job.Reason)?.Short ?? "—", 11.5, color: Hue.Amber)
+            : T("—", 11.5, color: Hue.Secondary);
+        Control state = job.Array != null && job.RunningUnits > 0 && job.PendingUnits > 0
+            ? V(2, T(L($"{job.RunningUnits} 运行中", $"{job.RunningUnits} running"), 11, FontWeight.Medium, Hue.Mint),
+                T(L($"{job.PendingUnits} 排队中", $"{job.PendingUnits} pending"), 11, FontWeight.Medium, Hue.Amber))
+                .VA(VerticalAlignment.Center).Tip(ArrayBar.Legend(job.Array))
+            : Capsule(T(job.State.Label(), 11, FontWeight.Medium, color), color.WithAlpha(0.1), 7, 3);
+        var elapsed = LiveT(() => LiveElapsed(job, sampledAt) is double e ? Format.Duration(e) : "—", 11.5);
+        elapsed.TextAlignment = TextAlignment.Right;
+        var eta = T(sampledAt != null && job.Eta is double left ? Format.ShortDuration(left) : "—",
+            11.5, color: Warning(job, sampledAt) == null ? Hue.Secondary : Hue.Amber);
+        eta.TextAlignment = TextAlignment.Right;
+        return Row(12, Fill(Row(6, star, Fill(title)).VA(VerticalAlignment.Center)),
+            new Border { Child = state.HA(HorizontalAlignment.Left), Width = 82 }, progress.W(168),
+            elapsed.W(78), eta.W(72).Tip(RightText(job, sampledAt)));
     }
 
     /// 任务行上的关注开关：实心琥珀色星 = 已关注；悬停在行上时显示空心星。
@@ -388,14 +456,18 @@ public static class HostCardView
 
     public static Control JobRow(RemoteJob job, HostKind kind, DateTime? sampledAt, bool starred = false, Control? star = null)
     {
-        var line1 = new ShrinkRow(6, 0, T(job.Name, 12, FontWeight.Medium).Middle().Tip(job.Detail.Length == 0 ? job.Name : job.Detail));
+        var nameHelp = job.Detail.Length == 0 || job.Detail == job.Name ? job.Name : $"{job.Name}\n{job.Detail}";
+        var idHelp = job.Source == JobSource.Process ? L("右键可复制 PID", "Right-click to copy the PID")
+                                                   : L("右键可复制作业号", "Right-click to copy the job ID");
+        var line1 = new ShrinkRow(6, 0, T(job.Name, 12, FontWeight.Medium).Middle().Tip(nameHelp));
         if (job.Watched) line1.Children.Add(new Icon("eyeFill", 10, Hue.Mint.B()).Tip(L("手动监听的进程", "Watched process")));
-        if (job.Array != null) line1.Children.Add(T(L($"数组 #{job.Id}", $"array #{job.Id}"), 9.5, FontWeight.SemiBold, Hue.Violet, mono: true));
-        else if (job.Source != JobSource.ProgressFile) line1.Children.Add(T(job.Source == JobSource.Slurm ? $"#{job.Id}" : $"pid {job.Id}", 9.5, color: Hue.Tertiary, mono: true));
+        if (job.Array != null) line1.Children.Add(T(L($"数组 #{job.Id}", $"array #{job.Id}"), 9.5, FontWeight.SemiBold, Hue.Violet, mono: true).Tip(idHelp));
+        else if (job.Source != JobSource.ProgressFile) line1.Children.Add(T(job.Source == JobSource.Slurm ? $"#{job.Id}" : $"pid {job.Id}", 9.5, color: Hue.Tertiary, mono: true).Tip(idHelp));
         if (star != null) line1.Children.Add(star);
         else if (starred) line1.Children.Add(StarMark());
         var right = LiveT(() => RightText(job, sampledAt), 10.5, FontWeight.Medium, Warning(job, sampledAt) != null ? Hue.Amber : job.HasRealProgress ? Hue.Mint : Hue.Secondary);
-        var top = Row(6, Fill(line1), right);
+        var help = ProgressHelp(job, sampledAt);
+        var top = Row(6, Fill(line1), right.Tip(help));
 
         Control bottom;
         if (job.Array is { } a)
@@ -431,9 +503,32 @@ public static class HostCardView
             else LiveScope.Register(() => { var f = LiveFraction(job, sampledAt); if (f != bar.Fraction) { bar.Fraction = f; bar.InvalidateVisual(); } });
             var detail = T(DetailText(job), 10, color: Hue.Secondary).Tip(DetailText(job));
             detail.TextAlignment = TextAlignment.Right;
-            bottom = Row(10, Fill(bar), detail.W(210));
+            bottom = Row(10, Fill(bar.Tip(help)), detail.W(210));
         }
-        return Row(10, Icon(job), Fill(V(6, top, bottom).VA(VerticalAlignment.Center)));
+        var type = job.Array != null ? L("数组作业", "Job array") : job.App?.Title ?? (job.Source switch
+        {
+            JobSource.Process => L("进程", "Process"),
+            JobSource.ProgressFile => L("进度文件", "Progress file"),
+            _ => kind.Badge(),
+        });
+        return Row(10, Icon(job).Tip($"{type} · {job.State.Label()}"), Fill(V(6, top, bottom).VA(VerticalAlignment.Center)));
+    }
+
+    static string ProgressHelp(RemoteJob job, DateTime? sampledAt)
+    {
+        if (job.Array is { } array) return ArrayBar.Legend(array);
+        var elapsed = LiveElapsed(job, sampledAt);
+        if (job.Limit is double limit && job.Progress == null)
+        {
+            var duration = L("时限 ", "Time limit ") + Format.Duration(limit);
+            if (job.State == JobState.Pending || elapsed == null) return duration;
+            return L("已运行 ", "Elapsed ") + Format.Duration(elapsed.Value) + " · " + duration
+                + L("\n进度条表示已用时限比例", "\nThe bar shows the share of the time limit used");
+        }
+        if (job.Progress is double p)
+            return (job.App?.Title ?? L("上报进度", "Reported progress")) + " · " + Format.Percent(p)
+                + (job.Eta is double eta ? L(" · 预计剩余 ", " · Estimated time left ") + Format.Duration(eta) : "");
+        return elapsed != null ? L("已运行 ", "Elapsed ") + Format.Duration(elapsed.Value) : job.State.Label();
     }
 
     static Control Icon(RemoteJob job)

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct HostCard: View {
+    @Environment(\.colorScheme) private var colorScheme
     var host: HostConfig
     var snap: HostSnapshot
     var now: Date
@@ -21,6 +22,7 @@ struct HostCard: View {
     /// 关注的任务号（这台服务器上的）。关注的任务排在前面。
     var starred: Set<String> = []
     var onStar: (RemoteJob) -> Void = { _ in }
+    var workbench = false
 
     var body: some View {
         let p = IslandLayout.parts(host, snap)
@@ -82,7 +84,10 @@ struct HostCard: View {
                     .help(w + L("\n可以在 设置 → 高级命令 里调整", "\nAdjust under Settings → Advanced"))
                 }
             }
-            if p.jobRows > 0 {
+            if workbench && p.jobRows > 0 {
+                gap
+                WorkbenchJobs(host: host, snap: snap, now: now, starred: starred, onStar: onStar, onOpen: onOpenJob)
+            } else if p.jobRows > 0 {
                 gap
                 VStack(spacing: IslandLayout.jobGap) {
                     ForEach(MonitorEngine.starredFirst(snap.jobs) { starred.contains($0.id) }.prefix(IslandLayout.maxJobs)) { job in
@@ -98,7 +103,7 @@ struct HostCard: View {
                     }
                 }
             }
-            if p.more > 0 {
+            if p.more > 0 && !workbench {
                 Spacer().frame(height: 4)
                 Button(action: onAllJobs) {
                     HStack(spacing: 4) {
@@ -124,16 +129,22 @@ struct HostCard: View {
                 .frame(height: IslandLayout.emptyRow)
             }
         }
-        .padding(IslandLayout.cardPad)
+        .padding(workbench ? 16 : IslandLayout.cardPad)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: IslandLayout.cardHeight(p), alignment: .top)
+        .frame(height: workbench ? nil : IslandLayout.cardHeight(p), alignment: .top)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(LinearGradient(colors: [Color.white.opacity(0.075), Color.white.opacity(0.035)],
-                                     startPoint: .top, endPoint: .bottom))
+                .fill(colorScheme == .dark
+                      ? AnyShapeStyle(LinearGradient(colors: [Color.white.opacity(0.075), Color.white.opacity(0.035)],
+                                                     startPoint: .top, endPoint: .bottom))
+                      : AnyShapeStyle(Theme.card))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(LinearGradient(colors: [Color.white.opacity(0.14), Color.white.opacity(0.03)],
-                                                 startPoint: .top, endPoint: .bottom), lineWidth: 0.6))
+                    .strokeBorder(colorScheme == .dark
+                                  ? AnyShapeStyle(LinearGradient(colors: [Color.white.opacity(0.14), Color.white.opacity(0.03)],
+                                                                 startPoint: .top, endPoint: .bottom))
+                                  : AnyShapeStyle(Theme.cardBorder),
+                                  lineWidth: colorScheme == .dark ? 0.6 : 1))
+                .shadow(color: Theme.cardShadow, radius: workbench ? 8 : 0, y: workbench ? 2 : 0)
         )
     }
 
@@ -146,19 +157,33 @@ struct HostCard: View {
         return l.contains("not found") || w.contains("未找到") || l.contains("no such file") || w.contains("127")
     }
 
+    private var statusHelp: String {
+        if host.paused { return L("已暂停自动刷新", "Auto refresh paused") }
+        switch snap.health {
+        case .unknown: return L("等待首次刷新", "Waiting for the first refresh")
+        case .ok: return L("上次连接成功", "Last connection succeeded")
+        case .needsLogin(let message), .error(let message): return message
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 7) {
             StatusDot(color: host.paused ? Theme.tertiary : Theme.color(for: snap.health), size: 6.5)
+                .help(statusHelp)
             Text(host.displayName)
-                .font(Theme.rounded(13, .semibold))
+                .font(Theme.rounded(workbench ? 15 : 13, .semibold))
                 .foregroundStyle(Theme.text)
-                .lineLimit(1)
-            KindBadge(kind: host.kind)
+                .lineLimit(1).truncationMode(.middle)
+                .help(host.displayName == host.alias ? host.displayName : host.displayName + " · " + host.alias)
+            KindBadge(kind: host.kind).help(host.kind.label)
             if snap.runningCount + snap.pendingCount > 0 {
                 JobCountChips(running: snap.runningCount, pending: snap.pendingCount, dimmed: host.paused)
             }
             Spacer(minLength: 6)
             HStack(spacing: 0) {
+                if workbench {
+                    SmallIconButton(systemName: "arrow.clockwise", help: L("刷新这台服务器", "Refresh this server"), action: onRefresh)
+                }
                 if host.kind == .direct {
                     SmallIconButton(systemName: "eye", help: L("从高负载进程中挑选要监听的进程", "Pick a busy process to watch"), action: onPicker)
                 } else if host.kind == .slurm {
@@ -184,6 +209,7 @@ struct HostCard: View {
                 Text(Format.relative(t, now: now))
                     .font(Theme.rounded(10).monospacedDigit())
                     .foregroundStyle(Theme.tertiary)
+                    .help(L("上次刷新 ", "Last refresh ") + t.formatted(date: .abbreviated, time: .standard))
             }
             if let l = snap.latency {
                 Text("\(Int(l * 1000))ms")
@@ -279,6 +305,44 @@ struct PillButton: View {
     }
 }
 
+/// 工作台列宽按任务、状态、进度、用时与剩余时间对齐。列表不受刘海行数上限约束。
+struct WorkbenchJobs: View {
+    let host: HostConfig
+    let snap: HostSnapshot
+    let now: Date
+    let starred: Set<String>
+    let onStar: (RemoteJob) -> Void
+    let onOpen: (RemoteJob) -> Void
+
+    static var header: some View {
+        HStack(spacing: 12) {
+            Text(L("任务", "Job")).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 22)
+            Text(L("状态", "State")).frame(width: 82, alignment: .leading)
+            Text(L("进度", "Progress")).frame(width: 168, alignment: .leading)
+            Text(L("已运行", "Elapsed")).frame(width: 78, alignment: .trailing)
+            Text(L("预计剩余", "Est. left")).frame(width: 72, alignment: .trailing)
+        }
+        .font(Theme.rounded(11, .medium)).foregroundStyle(Theme.secondary).frame(height: 29)
+    }
+
+    var body: some View {
+        let stale = host.paused || snap.health.isProblem
+        VStack(spacing: 0) {
+            Self.header
+            LazyVStack(spacing: 0) {
+                ForEach(MonitorEngine.starredFirst(snap.jobs) { starred.contains($0.id) }) { job in
+                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    JobRowButton(job: job, kind: host.kind, now: now, sampledAt: stale ? nil : snap.lastUpdate,
+                                 starred: starred.contains(job.id), onStar: { onStar(job) }, workbench: true) {
+                        onOpen(job)
+                    }
+                    .frame(height: 49).opacity(stale ? 0.5 : 1)
+                }
+            }
+        }
+    }
+}
+
 struct JobRow: View {
     var job: RemoteJob
     var kind: HostKind
@@ -288,6 +352,7 @@ struct JobRow: View {
     /// 鼠标在行上：显示空心星，点一下关注。
     var hovering = false
     var onStar: (() -> Void)?
+    var workbench = false
 
     /// 运行中的任务在两次采样之间本地继续计时，看起来是"活"的。
     private var liveElapsed: TimeInterval? {
@@ -305,8 +370,66 @@ struct JobRow: View {
     }
 
     var body: some View {
+        if workbench { tableRow } else { compactRow }
+    }
+
+    private var tableRow: some View {
+        let stateColor = Theme.color(for: job.state)
+        let reason = PendingReason.explain(job.reason)
+        let info = job.state == .pending ? job.partition ?? job.detail : detailText
+        let number = job.source == .progressFile ? "" : (job.source == .process ? "PID " : "#") + job.id
+        return HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                if let onStar { StarToggle(on: starred, action: onStar) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(job.name).font(Theme.rounded(13, .medium)).truncationMode(.middle).help(job.name)
+                    HStack(spacing: 6) {
+                        if !number.isEmpty { Text(number).font(Theme.mono(10)).foregroundStyle(Theme.tertiary) }
+                        Text(info).font(Theme.rounded(11)).foregroundStyle(Theme.secondary)
+                    }.help(reason?.long ?? info)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                if let array = job.array, !array.running.isEmpty && array.pending > 0 {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("\(array.running.count) 运行中", "\(array.running.count) running")).foregroundStyle(Theme.mint)
+                        Text(L("\(array.pending) 排队中", "\(array.pending) pending")).foregroundStyle(Theme.amber)
+                    }
+                    .font(Theme.rounded(11, .medium).monospacedDigit()).minimumScaleFactor(0.8)
+                    .help(ArrayBar.legend(array))
+                } else {
+                    Text(job.state.label).font(Theme.rounded(11, .medium)).foregroundStyle(stateColor)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(stateColor.opacity(0.1), in: Capsule())
+                }
+            }.frame(width: 82, alignment: .leading)
+            Group {
+                if let array = job.array {
+                    HStack {
+                        ArrayBar(array: array, height: 5)
+                        Text("\(array.done + array.failed)/\(array.total)").fixedSize()
+                    }.help(ArrayBar.legend(array))
+                } else if let fraction = job.progress {
+                    HStack {
+                        SlimBar(fraction: min(1, max(0, fraction)), height: 5)
+                        Text(Format.percent(fraction)).foregroundStyle(Theme.mint).fixedSize()
+                    }
+                } else {
+                    Text(job.state == .pending ? reason?.short ?? "—" : "—")
+                        .foregroundStyle(job.state == .pending ? Theme.amber : Theme.secondary)
+                }
+            }.frame(width: 168, alignment: .leading)
+            Text(liveElapsed.map(Format.duration) ?? "—").frame(width: 78, alignment: .trailing)
+            Text(sampledAt == nil ? "—" : job.eta.map(Format.shortDuration) ?? "—")
+                .foregroundStyle(warning != nil ? Theme.amber : Theme.secondary)
+                .frame(width: 72, alignment: .trailing).help(rightText)
+        }
+        .font(Theme.rounded(11.5, .medium).monospacedDigit()).lineLimit(1)
+    }
+
+    private var compactRow: some View {
         HStack(spacing: 10) {
-            icon
+            icon.help(iconHelp)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text(job.name)
@@ -314,7 +437,7 @@ struct JobRow: View {
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .help(job.detail.isEmpty ? job.name : job.detail)
+                        .help(job.detail.isEmpty || job.detail == job.name ? job.name : job.name + "\n" + job.detail)
                     if job.watched {
                         Image(systemName: "eye.fill").font(.system(size: 8.5)).foregroundStyle(Theme.mint)
                             .help(L("手动监听的进程", "Watched process"))
@@ -323,11 +446,14 @@ struct JobRow: View {
                         Text(L("数组 #\(job.id)", "array #\(job.id)"))
                             .font(Theme.mono(9.5, .semibold))
                             .foregroundStyle(Theme.violet)
+                            .help(L("右键可复制作业号", "Right-click to copy the job ID"))
                     } else if job.source != .progressFile {
                         Text(job.source == .slurm ? "#\(job.id)" : "pid \(job.id)")
                             .font(Theme.mono(9.5))
                             .foregroundStyle(Theme.tertiary)
                             .lineLimit(1)
+                            .help(job.source == .process ? L("右键可复制 PID", "Right-click to copy the PID")
+                                                        : L("右键可复制作业号", "Right-click to copy the job ID"))
                     }
                     if let onStar, starred || hovering {
                         StarToggle(on: starred, action: onStar)
@@ -341,6 +467,7 @@ struct JobRow: View {
                         .contentTransition(.numericText())
                         .animation(.easeOut(duration: 0.18), value: job.progress)
                         .lineLimit(1)
+                        .help(progressHelp)
                 }
                 HStack(spacing: 10) {
                     if let a = job.array {
@@ -367,6 +494,8 @@ struct JobRow: View {
                                 fill: warning != nil ? AnyShapeStyle(Theme.amber) : job.hasRealProgress ? AnyShapeStyle(Theme.progress)
                                     : AnyShapeStyle(Theme.timeProgress.opacity(0.7)),
                                 height: job.hasRealProgress ? 4 : 2)
+                        .contentShape(Rectangle())
+                        .help(progressHelp)
                         .onAppear { if job.state == .completed { filled = true } }
                         Text(detailText)
                             .font(Theme.rounded(10).monospacedDigit())
@@ -379,6 +508,32 @@ struct JobRow: View {
                 }
             }
         }
+    }
+
+    private var iconHelp: String {
+        let type: String
+        if job.array != nil { type = L("数组作业", "Job array") }
+        else if let app = job.app { type = app.title }
+        else if job.source == .process { type = L("进程", "Process") }
+        else if job.source == .progressFile { type = L("进度文件", "Progress file") }
+        else { type = kind.schedulerName }
+        return type + " · " + job.state.label
+    }
+
+    private var progressHelp: String {
+        if let array = job.array { return ArrayBar.legend(array) }
+        if let limit = job.limit, job.progress == nil {
+            let duration = L("时限 ", "Time limit ") + Format.duration(limit)
+            guard job.state != .pending, let elapsed = liveElapsed else { return duration }
+            return L("已运行 ", "Elapsed ") + Format.duration(elapsed) + " · " + duration
+                + L("\n进度条表示已用时限比例", "\nThe bar shows the share of the time limit used")
+        }
+        if let progress = job.progress {
+            let source = job.app?.title ?? L("上报进度", "Reported progress")
+            return source + " · " + Format.percent(progress)
+                + (job.eta.map { L(" · 预计剩余 ", " · Estimated time left ") + Format.duration($0) } ?? "")
+        }
+        return liveElapsed.map { L("已运行 ", "Elapsed ") + Format.duration($0) } ?? job.state.label
     }
 
     private var icon: some View {
@@ -478,15 +633,17 @@ struct JobRowButton: View {
     var starred = false
     /// nil：不能关注（数组里的单个元素）。
     var onStar: (() -> Void)?
+    var workbench = false
     var action: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        JobRow(job: job, kind: kind, now: now, sampledAt: sampledAt, starred: starred, hovering: hovering, onStar: onStar)
+        JobRow(job: job, kind: kind, now: now, sampledAt: sampledAt, starred: starred, hovering: hovering, onStar: onStar,
+               workbench: workbench)
             .padding(.horizontal, 6)
             .frame(maxHeight: .infinity)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.white.opacity(hovering ? 0.07 : 0)))
+                .fill(hovering ? Theme.surfaceHover : Color.clear))
             .overlay(alignment: .trailing) {
                 if hovering {
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
@@ -497,8 +654,6 @@ struct JobRowButton: View {
             .onTapGesture(perform: action)
             .padding(.horizontal, -6)
             .onHover { hovering = $0 }
-            .help(onStar == nil ? L("点击查看详情和日志 · 右键复制", "Click for details & log · right-click to copy")
-                                : L("点击查看详情和日志 · ☆ 关注 · 右键复制", "Click for details & log · ☆ to star · right-click to copy"))
             .contextMenu {
                 Button(L("查看详情和日志", "Details & Log"), action: action)
                 if let onStar {
@@ -528,7 +683,7 @@ struct StarToggle: View {
                 .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(on || hovering ? Theme.amber : Theme.tertiary)
                 .frame(width: 16, height: 16)
-                .background(Circle().fill(Color.white.opacity(hovering ? 0.12 : 0)))
+                .background(Circle().fill(hovering ? Theme.surfaceStrong : Color.clear))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -606,7 +761,7 @@ struct IntervalMenu: View {
             .font(Theme.rounded(9.5, .semibold).monospacedDigit())
             .foregroundStyle(paused ? Theme.tertiary.opacity(0.6) : Theme.tertiary)
             .padding(.horizontal, 5).frame(height: 18)
-            .background(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+            .background(Capsule().strokeBorder(Theme.cardBorder, lineWidth: 1))
             .fixedSize()
     }
 
@@ -663,9 +818,9 @@ struct IdleHostsRow: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.white.opacity(hovering ? 0.07 : 0.04))
+                    .fill(hovering ? Theme.surfaceHover : Theme.surface)
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6))
+                        .strokeBorder(Theme.hairline, lineWidth: 0.6))
             )
             .contentShape(Rectangle())
         }

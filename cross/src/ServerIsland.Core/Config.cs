@@ -20,7 +20,25 @@ public enum KeepAlive { H8, H24, D3, Forever }
 public enum CollapsedStyle { Auto, Always, Never }
 
 /// Windows / Linux 版的显示形态：屏幕顶部的虚拟刘海，或者桌面上的小章鱼。
+/// 遇到 Mac 版专有的值（如 statusBar）时回退为 Island，保持配置兼容。
+[JsonConverter(typeof(DisplayModeConverter))]
 public enum DisplayMode { Island, Pet }
+
+public sealed class DisplayModeConverter : JsonConverter<DisplayMode>
+{
+    public override DisplayMode Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String &&
+            Enum.TryParse<DisplayMode>(reader.GetString(), ignoreCase: true, out var mode))
+            return mode;
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var n) && Enum.IsDefined(typeof(DisplayMode), n))
+            return (DisplayMode)n;
+        return DisplayMode.Island;
+    }
+
+    public override void Write(Utf8JsonWriter writer, DisplayMode value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(JsonNamingPolicy.CamelCase.ConvertName(value.ToString()));
+}
 
 /// 展开灵动岛时默认显示 ServerIsland 还是 AgentIsland。
 public enum IslandStartMode { Auto, Remember, Server, Agent }
@@ -426,7 +444,7 @@ public static class Json
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        Converters = { new DisplayModeConverter(), new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 

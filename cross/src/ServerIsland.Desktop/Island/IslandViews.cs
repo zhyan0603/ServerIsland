@@ -23,6 +23,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
 
     public void RefreshAgentUsage(bool force = false) => _pages.RefreshAgentUsage(force);
     public bool IsAgentRefreshing => _pages.IsAgentUsageReading || engine.IsRefreshingAgents;
+    public Control Agents() => _pages.AgentsPage();
     public DateTime? AgentUsageLastUpdated => _pages.AgentUsageLastUpdated;
 
     // MARK: - 收起：两侧的小翅膀
@@ -213,7 +214,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
         return col;
     }
 
-    Control Card(HostConfig host, HostSnapshot snap)
+    public Control Card(HostConfig host, HostSnapshot snap)
     {
         var id = host.Id;
         var a = new CardActions
@@ -241,7 +242,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
         return HostCardView.Build(host, snap, a, st);
     }
 
-    Control Page()
+    public Control Page()
     {
         var p = st.Page;
         if (p.Kind == PageKind.Jobs)
@@ -360,7 +361,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
         }
         bool onJobs = st.Page.Kind == PageKind.Jobs;
         bool onCosts = st.Page.Kind == PageKind.Costs;
-        var right = H(8,
+        var right = H(!isAgent && store.Settings.BillingEnabled ? 3 : 6,
             isAgent ? null : GlobalPollMenu(),
             !isAgent && store.Settings.BillingEnabled
                 ? IconButton(Billing.IconFor(store.Settings.Currency), L("费用：今天、本月、按分区和作业（估算）", "Costs: today, this month, by partition and job (estimate)"),
@@ -370,6 +371,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
             {
                 if (onJobs) st.Page = IslandPage.List; else st.OpenAllJobs();
             }, active: onJobs),
+            IconButton("layout", L("打开工作台", "Open Workbench"), st.OpenWorkbench),
             IconButton(st.Pinned ? "pinFill" : "pin", st.Pinned ? L("取消固定", "Unpin") : L("固定面板（鼠标移开也不收起）", "Pin (stay open when the mouse leaves)"), () =>
             {
                 st.Pinned = !st.Pinned;
@@ -401,7 +403,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
     }
 
     /// 头部的全局轮询菜单：间隔 + 仅手动刷新。
-    Control GlobalPollMenu()
+    public Control GlobalPollMenu()
     {
         bool auto = store.Settings.AutoRefresh;
         var s = store.Settings.DefaultInterval;
@@ -434,7 +436,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
         return b.Tip(auto ? L("自动刷新间隔（点击修改，或改为仅手动刷新）", "Auto refresh interval (click to change)") : L("当前为仅手动刷新", "Manual refresh only"));
     }
 
-    Control EmptyState()
+    public Control EmptyState()
     {
         var button = new Clickable(st.OpenSettings)
         {

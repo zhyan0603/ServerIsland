@@ -82,9 +82,108 @@ enum KeepAlive: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// 收起状态下刘海两侧"小翅膀"的显示策略。
-enum DisplayMode: String, Codable {
-    case island, pet
+/// 显示方式：灵动岛、桌面小章鱼，或仅在顶部状态栏显示简洁计数。
+enum DisplayMode: String, Codable, CaseIterable, Identifiable {
+    case island, pet, statusBar
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .island: return L("灵动岛", "Island")
+        case .pet: return L("桌面小章鱼", "Desktop Pet")
+        case .statusBar: return L("状态栏", "Menu Bar")
+        }
+    }
+}
+
+/// 状态栏可显示的单个指标项（可自由增删并调整顺序）。
+enum StatusBarItem: String, Codable, CaseIterable, Identifiable {
+    case completed
+    case running
+    case pending
+
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .completed: return "✓"
+        case .running: return "▸"
+        case .pending: return "◷"
+        }
+    }
+    var label: String {
+        switch self {
+        case .completed: return L("已完成", "Done")
+        case .running: return L("运行中", "Running")
+        case .pending: return L("排队中", "Pending")
+        }
+    }
+    var sample: String {
+        switch self {
+        case .completed: return "✓3"
+        case .running: return "▸1"
+        case .pending: return "◷1"
+        }
+    }
+}
+
+/// 旧版状态栏指标组合（仅用于兼容旧配置迁移到 `statusBarItems`）。
+enum StatusBarMetric: String, Codable {
+    case completedUnfinished
+    case completedPending
+    case runningPending
+    case runningCompleted
+    case all
+
+    var items: [StatusBarItem] {
+        switch self {
+        case .completedUnfinished, .completedPending: return [.completed, .pending]
+        case .runningPending:      return [.running, .pending]
+        case .runningCompleted:    return [.running, .completed]
+        case .all:                 return [.running, .pending, .completed]
+        }
+    }
+}
+
+/// 状态栏"已完成"任务的统计时间范围。
+enum StatusBarWindow: String, Codable, CaseIterable, Identifiable {
+    case h1, h3, h6, h12, today, h24, d7
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .h1: return L("最近 1 小时", "Last 1 hour")
+        case .h3: return L("最近 3 小时", "Last 3 hours")
+        case .h6: return L("最近 6 小时", "Last 6 hours")
+        case .h12: return L("最近 12 小时", "Last 12 hours")
+        case .today: return L("今天", "Today")
+        case .h24: return L("最近 24 小时", "Last 24 hours")
+        case .d7: return L("最近 7 天", "Last 7 days")
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .h1: return L("近 1 小时", "1h")
+        case .h3: return L("近 3 小时", "3h")
+        case .h6: return L("近 6 小时", "6h")
+        case .h12: return L("近 12 小时", "12h")
+        case .today: return L("今日", "today")
+        case .h24: return L("近 24 小时", "24h")
+        case .d7: return L("近 7 天", "7d")
+        }
+    }
+
+    func cutoff(from now: Date = Date(), calendar: Calendar = .current) -> Date {
+        switch self {
+        case .h1: return now.addingTimeInterval(-3600)
+        case .h3: return now.addingTimeInterval(-3 * 3600)
+        case .h6: return now.addingTimeInterval(-6 * 3600)
+        case .h12: return now.addingTimeInterval(-12 * 3600)
+        case .today: return calendar.startOfDay(for: now)
+        case .h24: return now.addingTimeInterval(-24 * 3600)
+        case .d7: return now.addingTimeInterval(-7 * 24 * 3600)
+        }
+    }
 }
 
 /// 展开灵动岛时默认显示 ServerIsland 还是 AgentIsland。
@@ -124,6 +223,36 @@ enum CollapsedStyle: String, Codable, CaseIterable, Identifiable {
         case .auto: return L("有任务或异常时显示", "When busy or failing")
         case .always: return L("始终显示", "Always")
         case .never: return L("从不显示", "Never")
+        }
+    }
+}
+
+/// 工作台窗口外观：跟随系统 / 浅色 / 深色（刘海与桌宠始终深色）。
+enum WorkbenchTheme: String, Codable, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .system: return L("自动", "System")
+        case .light: return L("浅色", "Light")
+        case .dark: return L("深色", "Dark")
+        }
+    }
+    var icon: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.fill"
+        }
+    }
+    var next: WorkbenchTheme {
+        switch self {
+        case .system: return .light
+        case .light: return .dark
+        case .dark: return .system
         }
     }
 }
@@ -339,6 +468,11 @@ struct AppSettings: Codable, Equatable {
     /// 灵动岛显示在哪块屏幕：""=自动（有刘海的屏幕 → 内建屏幕 → 主屏幕），"primary"=主屏幕，其它=屏幕名称。
     var islandScreen = ""
     var displayMode: DisplayMode = .island
+    var statusBarItems: [StatusBarItem] = [.completed, .pending]
+    var statusBarWindow: StatusBarWindow = .today
+    var statusBarPopupOnError = true
+
+    private enum LegacyStatusBarKey: String, CodingKey { case statusBarMetric }
     var islandStartMode: IslandStartMode = .auto
     var lastAgentMode = false
     /// 桌宠窗口在 macOS 桌面坐标中的位置。
@@ -386,6 +520,8 @@ struct AppSettings: Codable, Equatable {
     var agentUsageAlerts = false
     var agentDailyBudget = 0
     var agentSessionAlerts = false
+    /// 工作台外观（默认跟随系统；刘海始终深色）。
+    var workbenchTheme: WorkbenchTheme = .system
 
     var wantsAgentDesktopAlerts: Bool {
         agentDesktopAlerts && (agentAlertAttention || agentAlertDone || agentAlertError)
@@ -412,6 +548,20 @@ struct AppSettings: Codable, Equatable {
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
         islandScreen = try c.decodeIfPresent(String.self, forKey: .islandScreen) ?? ""
         displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? .island
+        if let rawItems = try c.decodeIfPresent([String].self, forKey: .statusBarItems) {
+            var parsed: [StatusBarItem] = []
+            for raw in rawItems {
+                let item: StatusBarItem? = raw == "unfinished" ? .pending : StatusBarItem(rawValue: raw)
+                if let item, !parsed.contains(item) { parsed.append(item) }
+            }
+            statusBarItems = parsed
+        } else {
+            let legacy = try? decoder.container(keyedBy: LegacyStatusBarKey.self)
+                .decodeIfPresent(StatusBarMetric.self, forKey: .statusBarMetric)
+            statusBarItems = legacy?.items ?? [.completed, .pending]
+        }
+        statusBarWindow = try c.decodeIfPresent(StatusBarWindow.self, forKey: .statusBarWindow) ?? .today
+        statusBarPopupOnError = try c.decodeIfPresent(Bool.self, forKey: .statusBarPopupOnError) ?? true
         islandStartMode = try c.decodeIfPresent(IslandStartMode.self, forKey: .islandStartMode) ?? .auto
         lastAgentMode = try c.decodeIfPresent(Bool.self, forKey: .lastAgentMode) ?? false
         macPetPosition = try c.decodeIfPresent(CGPoint.self, forKey: .macPetPosition)
@@ -442,6 +592,7 @@ struct AppSettings: Codable, Equatable {
         agentDailyBudget = try c.decodeIfPresent(Int.self, forKey: .agentDailyBudget) ?? 0
         agentSessionAlerts = try c.decodeIfPresent(Bool.self, forKey: .agentSessionAlerts) ?? false
         agentAlertError = try c.decodeIfPresent(Bool.self, forKey: .agentAlertError) ?? true
+        workbenchTheme = try c.decodeIfPresent(WorkbenchTheme.self, forKey: .workbenchTheme) ?? .system
     }
 
     /// 现在是否在勿扰时段里。起点等于终点时不算勿扰。
@@ -478,6 +629,8 @@ struct AppSettings: Codable, Equatable {
 /// 手机推送的设置。默认只推送关注（⭐）的任务：平时人在电脑前看刘海就够了，要离开时给重要的任务点个星。
 struct PhonePushSettings: Codable, Equatable {
     var enabled = false
+    /// 微信龙虾 Bot（并行推送渠道）。凭据只存系统钥匙串，不在这里。
+    var wechatEnabled = false
     var scope: PushScope = .starred
     var started = false
     var finished = true
@@ -502,6 +655,7 @@ struct PhonePushSettings: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = PhonePushSettings()
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
+        wechatEnabled = try c.decodeIfPresent(Bool.self, forKey: .wechatEnabled) ?? d.wechatEnabled
         scope = try c.decodeIfPresent(PushScope.self, forKey: .scope) ?? d.scope
         started = try c.decodeIfPresent(Bool.self, forKey: .started) ?? d.started
         finished = try c.decodeIfPresent(Bool.self, forKey: .finished) ?? d.finished
@@ -517,7 +671,7 @@ struct PhonePushSettings: Codable, Equatable {
     }
 
     /// 需要读取 Agent 会话（副屏没连着时也要读）。
-    var wantsAgents: Bool { enabled && agents && (agentAttention || agentDone) }
+    var wantsAgents: Bool { (enabled || wechatEnabled) && agents && (agentAttention || agentDone) }
 }
 
 enum PushScope: String, Codable, CaseIterable, Identifiable {

@@ -43,6 +43,7 @@ public sealed partial class IslandPages
     AgentSessionFilter _sessionStatus = AgentSessionFilter.All;
     UsageSource _sessionSource = UsageSource.All;
     string? _sessionTool;
+    Vector _usageOffset, _sessionsOffset;
 
     public IReadOnlyList<AgentSession> AgentSessions => engine.AllAgentSessions;
     public bool IsAgentUsageReading => _agentUsageReading;
@@ -72,9 +73,6 @@ public sealed partial class IslandPages
     {
         RefreshAgentUsage();
         var sessions = AgentSessions.ToList();
-        var waitingSessions = sessions.Where(s => s.State == AgentState.Attention).ToList();
-        var errorSessions = sessions.Where(s => s.State == AgentState.Error).ToList();
-        var workingSessions = sessions.Where(s => s.State == AgentState.Working).ToList();
         var remotes = engine.RemoteAgentHosts;
         var localData = engine.Demo || Preview.PreviewRenderer.Active ? DemoData.AgentUsage : _agentUsage;
         var activeSource = _selectedSource.Kind == UsageSourceKind.Host && remotes.All(r => r.Id != _selectedSource.HostId)
@@ -90,21 +88,44 @@ public sealed partial class IslandPages
             .OrderBy(DisplayLink.ToolName, StringComparer.Ordinal).ToList();
         var activeSessionTool = _sessionTool != null && sessionTools.Contains(_sessionTool) ? _sessionTool : null;
 
-        var rows = new Grid { RowDefinitions = new RowDefinitions("40,1,*") };
-        var header = AgentHeader(data, remotes, activeSource, activeSessionSource, sessions,
-            waitingSessions.Count, errorSessions.Count, workingSessions.Count,
-            canMonth, effectiveRange, sessionTools, activeSessionTool);
-        var divider = AgentDivider();
-        var body = st.AgentSessionsTab
-            ? SessionsBody(sessions, remotes, activeSessionSource, activeSessionTool)
-            : UsageOrEmpty(data, localData, remotes, activeSource, effectiveRange);
-        Grid.SetRow(divider, 1);
-        Grid.SetRow(body, 2);
-        rows.Children.Add(header);
-        rows.Children.Add(divider);
-        rows.Children.Add(body);
-
-        return RoundedCard(rows, 16, Hue.Card, 0);
+        var matching = MatchingSessions(sessions, remotes, activeSessionSource, activeSessionTool);
+        Control PanelFor(bool showSessions)
+        {
+            var rows = new Grid { RowDefinitions = new RowDefinitions(st.Workbench ? "46,1,*" : "40,1,*") };
+            var header = AgentHeader(data, remotes, activeSource, activeSessionSource, sessions,
+                matching,
+                canMonth, effectiveRange, sessionTools, activeSessionTool, showSessions);
+            var divider = AgentDivider();
+            var body = showSessions
+                ? SessionsBody(matching, sessions.Count > 0, activeSessionSource != UsageSource.All || activeSessionTool != null)
+                : UsageOrEmpty(data, localData, remotes, activeSource, effectiveRange);
+            if (st.Workbench && body is ScrollViewer scroll)
+            {
+                // 刷新会重建面板，两个滚动区分别恢复原来的位置。
+                var offset = showSessions ? _sessionsOffset : _usageOffset;
+                scroll.ScrollChanged += (_, _) =>
+                {
+                    if (showSessions) _sessionsOffset = scroll.Offset;
+                    else _usageOffset = scroll.Offset;
+                };
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => scroll.Offset = offset, Avalonia.Threading.DispatcherPriority.Loaded);
+            }
+            Grid.SetRow(divider, 1);
+            Grid.SetRow(body, 2);
+            rows.Children.Add(header);
+            rows.Children.Add(divider);
+            rows.Children.Add(body);
+            return RoundedCard(rows, 16, Hue.Card, 0);
+        }
+        if (!st.Workbench) return PanelFor(st.AgentSessionsTab);
+        if (st.ExpandedAgentSessions is bool expanded) return PanelFor(expanded);
+        var grid = new Grid { RowDefinitions = new RowDefinitions(data == null ? "134,14,*" : "13*,14,7*") };
+        grid.RowDefinitions[0].MaxHeight = 380;
+        var sessionPanel = PanelFor(true);
+        Grid.SetRow(sessionPanel, 2);
+        grid.Children.Add(PanelFor(false));
+        grid.Children.Add(sessionPanel);
+        return grid;
     }
 
     static JsonObject? ActiveUsageData(UsageSource source, JsonObject? local, List<(Guid Id, string Name, RemoteAgentData Data)> remotes,
@@ -130,10 +151,14 @@ public sealed partial class IslandPages
 
     Control AgentHeader(JsonObject? data, List<(Guid Id, string Name, RemoteAgentData Data)> remotes,
                         UsageSource activeSource, UsageSource activeSessionSource,
-                        List<AgentSession> sessions, int waiting, int errors, int working,
+                        List<AgentSession> sessions, List<AgentSession> matching,
                         bool canMonth, AgentUsageRange effectiveRange,
-                        List<string> sessionTools, string? activeSessionTool)
+                        List<string> sessionTools, string? activeSessionTool, bool showSessions)
     {
+        int waiting = sessions.Count(s => s.State == AgentState.Attention);
+        int approvals = matching.Count(s => s.State == AgentState.Attention);
+        int errors = matching.Count(s => s.State == AgentState.Error);
+        int working = matching.Count(s => s.State == AgentState.Working);
         var tabs = new Border
         {
             CornerRadius = new CornerRadius(16),
@@ -155,10 +180,10 @@ public sealed partial class IslandPages
         };
 
         var right = H(4);
-        if (!st.AgentSessionsTab)
+        if (!showSessions)
         {
             if (data != null)
-                right.Children.Add(RangeSwitcher(canMonth, effectiveRange, remotes.Count > 0));
+                right.Children.Add(RangeSwitcher(canMonth, effectiveRange, remotes.Count > 0 && activeSource == UsageSource.All));
             if (remotes.Count > 0)
                 right.Children.Add(SourceSwitcher(remotes, activeSource, sessions, next => { _selectedSource = next; st.RequestRebuild(); }));
         }
@@ -174,18 +199,27 @@ public sealed partial class IslandPages
                     AgentSessionFilter.Error => L("出错", "Error"),
                     _ => L("工作中", "Working"),
                 };
-                int badge = f == AgentSessionFilter.Attention ? waiting : f == AgentSessionFilter.Error ? errors : f == AgentSessionFilter.Working ? working : 0;
+                int badge = f == AgentSessionFilter.Attention ? approvals : f == AgentSessionFilter.Error ? errors : f == AgentSessionFilter.Working ? working : 0;
                 var tint = f == AgentSessionFilter.Attention ? Hue.Amber : f == AgentSessionFilter.Error ? Hue.Coral : f == AgentSessionFilter.Working ? Hue.Mint : Hue.Cyan;
                 var captured = f;
                 right.Children.Add(SessionFilterPill(label, badge, tint, _sessionStatus == f, () => { _sessionStatus = captured; st.RequestRebuild(); }));
             }
+            var compactMenus = !st.WideWorkbench && (errors > 0 || _sessionStatus == AgentSessionFilter.Error ||
+                !st.Workbench && (IsEnglish || activeSessionTool != null || activeSessionSource != UsageSource.All));
             if (sessionTools.Count > 1 || activeSessionTool != null)
-                right.Children.Add(SessionToolMenu(sessionTools, activeSessionTool));
+                right.Children.Add(SessionToolMenu(sessionTools, activeSessionTool, compactMenus));
             if (remotes.Count > 0)
-                right.Children.Add(SessionSourceMenu(remotes, activeSessionSource));
+                right.Children.Add(SessionSourceMenu(remotes, activeSessionSource, compactMenus));
         }
 
-        return Row(8, tabs, Spacer, right).Margin(14, 0, 14, 0);
+        if (!st.Workbench) return Row(8, tabs, Spacer, right).Margin(14, 0, 14, 0);
+        var title = showSessions ? L($"会话 {matching.Count}", $"Sessions · {matching.Count}") : L("Token 用量", "Token Usage");
+        var toggle = IconButton(st.ExpandedAgentSessions == null ? "external" : "layout",
+            st.ExpandedAgentSessions == null ? L("放大此区域", "Expand Section") : L("显示用量与会话", "Show Both Sections"), () => {
+                st.ExpandedAgentSessions = st.ExpandedAgentSessions == null ? showSessions : null;
+                st.RequestRebuild();
+            });
+        return Row(8, T(title, 15, FontWeight.SemiBold), Spacer, right, toggle).Margin(14, 0, 14, 0);
     }
 
     static string RangeLabel(AgentUsageRange r) => r switch
@@ -214,7 +248,8 @@ public sealed partial class IslandPages
                 CornerRadius = new CornerRadius(100),
                 Padding = new Thickness(7, 3),
             };
-            btn.Tip(item == AgentUsageRange.Month && hasRemotes ? L("本机 30 天 + 远端近 7 天", "Local 30d + remote 7d") : label);
+            btn.Tip(item == AgentUsageRange.Month && hasRemotes ? L("本机 30 天 + 远端近 7 天", "Local 30d + remote 7d")
+                : L("按此时段汇总用量，趋势图单独切换", "Usage totals for this period. The chart has its own time scale."));
             h.Children.Add(btn);
         }
         return new Border
@@ -261,8 +296,8 @@ public sealed partial class IslandPages
         {
             UsageSourceKind.All => true,
             UsageSourceKind.Local => s.HostName.Length == 0,
-            _ => s.HostID == source.HostId ||
-                 (remotes.FirstOrDefault(r => r.Id == source.HostId).Name is { Length: > 0 } n && s.HostName == n),
+            _ => s.HostID is Guid id ? id == source.HostId :
+                 remotes.FirstOrDefault(r => r.Id == source.HostId).Name is { Length: > 0 } n && s.HostName == n,
         }).ToList();
         int attn = matched.Count(s => s.State == AgentState.Attention);
         int err = matched.Count(s => s.State == AgentState.Error);
@@ -279,7 +314,9 @@ public sealed partial class IslandPages
         var c = tint ?? Hue.Cyan;
         var h = H(3.5);
         if (icon != null) h.Children.Add(new Icon(icon, 8.5, (selected ? Hue.Text : Hue.Secondary).B(), 2.4));
-        h.Children.Add(T(title, 10.5, selected ? FontWeight.SemiBold : FontWeight.Medium, selected ? Hue.Text : Hue.Secondary));
+        var label = T(title, 10.5, selected ? FontWeight.SemiBold : FontWeight.Medium, selected ? Hue.Text : Hue.Secondary).Middle();
+        label.MaxWidth = 84;
+        h.Children.Add(label);
         if (dotColor is { } dc)
             h.Children.Add(new Border { Width = 4.5, Height = 4.5, CornerRadius = new CornerRadius(2.5), Background = dc.B(), VerticalAlignment = VerticalAlignment.Center });
         var btn = new Clickable(onClick)
@@ -292,8 +329,7 @@ public sealed partial class IslandPages
             CornerRadius = new CornerRadius(100),
             Padding = new Thickness(8, 3.5),
         };
-        if (!string.IsNullOrEmpty(help)) btn.Tip(help);
-        return btn;
+        return btn.Tip(help != null ? $"{title} · {help}" : icon == null ? L("合并本机和远端用量", "Combined local and remote usage") : title);
     }
 
     static Control SessionFilterPill(string title, int badge, Color tint, bool selected, Action onClick)
@@ -315,37 +351,39 @@ public sealed partial class IslandPages
     Control SourceSwitcher(List<(Guid Id, string Name, RemoteAgentData Data)> remotes, UsageSource active,
                            List<AgentSession> sessions, Action<UsageSource> onSelect)
     {
+        int inline = st.WideWorkbench || remotes.Count == 1 ? 2 : 0;
         var localDot = SourceStatusDot(UsageSource.Local, sessions, remotes);
         var h = H(4,
             SourcePill(L("全部", "All"), null, active.Kind == UsageSourceKind.All, () => onSelect(UsageSource.All)),
             SourcePill(L("本机", "Local"), "laptop", active.Kind == UsageSourceKind.Local, () => onSelect(UsageSource.Local),
                 dotColor: localDot?.Color, help: localDot?.Help));
-        foreach (var r in remotes.Take(2))
+        foreach (var r in remotes.Take(inline))
         {
             var id = r.Id;
             var hDot = SourceStatusDot(UsageSource.Host(id), sessions, remotes);
             h.Children.Add(SourcePill(r.Name, "server", active.Kind == UsageSourceKind.Host && active.HostId == id,
                 () => onSelect(UsageSource.Host(id)), dotColor: hDot?.Color, help: hDot?.Help));
         }
-        if (remotes.Count > 2)
+        if (remotes.Count > inline)
         {
             var extraName = active.Kind == UsageSourceKind.Host
-                ? remotes.Skip(2).FirstOrDefault(r => r.Id == active.HostId).Name : null;
+                ? remotes.Skip(inline).FirstOrDefault(r => r.Id == active.HostId).Name : null;
             bool act = !string.IsNullOrEmpty(extraName);
-            var extraDots = remotes.Skip(2).Select(r => SourceStatusDot(UsageSource.Host(r.Id), sessions, remotes)).Where(x => x != null).Select(x => x!.Value).ToList();
+            var extraDots = remotes.Skip(inline).Select(r => SourceStatusDot(UsageSource.Host(r.Id), sessions, remotes)).Where(x => x != null).Select(x => x!.Value).ToList();
             Color? extraDot = extraDots.Any(x => x.Color == Hue.Amber) ? Hue.Amber
                 : extraDots.Any(x => x.Color == Hue.Coral) ? Hue.Coral
                 : extraDots.FirstOrDefault().Color;
             if (extraDots.Count == 0) extraDot = null;
             Clickable? b = null;
             var menuRow = H(3.5, new Icon("server", 8.5, (act ? Hue.Text : Hue.Secondary).B(), 2.4),
-                T(extraName ?? L($"+{remotes.Count - 2} 台", $"+{remotes.Count - 2}"), 10.5, act ? FontWeight.SemiBold : FontWeight.Medium, act ? Hue.Text : Hue.Secondary));
+                T(extraName ?? L($"+{remotes.Count - inline} 台", $"+{remotes.Count - inline}"), 10.5, act ? FontWeight.SemiBold : FontWeight.Medium, act ? Hue.Text : Hue.Secondary));
+            menuRow.Children[1].MaxWidth = 72;
             if (extraDot is { } ed)
                 menuRow.Children.Add(new Border { Width = 4.5, Height = 4.5, CornerRadius = new CornerRadius(2.5), Background = ed.B(), VerticalAlignment = VerticalAlignment.Center });
             menuRow.Children.Add(new Icon("chevronDown", 7.5, (act ? Hue.Text : Hue.Secondary).B(), 3));
             b = new Clickable(() =>
             {
-                var entries = remotes.Skip(2).Select(r =>
+                var entries = remotes.Skip(inline).Select(r =>
                 {
                     var id = r.Id;
                     return new Menus.Entry(r.Name, () => onSelect(UsageSource.Host(id)), active.Kind == UsageSourceKind.Host && active.HostId == id);
@@ -361,12 +399,12 @@ public sealed partial class IslandPages
                 CornerRadius = new CornerRadius(100),
                 Padding = new Thickness(8, 3.5),
             };
-            h.Children.Add(b);
+            h.Children.Add(b.Tip(extraName ?? L("其他服务器", "Other servers")));
         }
         return h;
     }
 
-    Control SessionToolMenu(List<string> tools, string? active)
+    Control SessionToolMenu(List<string> tools, string? active, bool compact)
     {
         var title = active != null ? DisplayLink.ToolName(active) : L("全部工具", "All Tools");
         bool act = active != null;
@@ -388,7 +426,7 @@ public sealed partial class IslandPages
         })
         {
             Child = H(3.5, new Icon("sliders", 8.5, c.B(), 2.4),
-                T(title, 10.5, act ? FontWeight.SemiBold : FontWeight.Medium, c).Middle(),
+                compact ? null : T(title.Length > 12 ? title[..11] + "…" : title, 10.5, act ? FontWeight.SemiBold : FontWeight.Medium, c).Middle(),
                 new Icon("chevronDown", 7.5, c.B(), 3)),
             Normal = act ? Hue.Cyan.WithAlpha(0.18) : Hue.W(0.045),
             Hover = Hue.W(0.09),
@@ -397,10 +435,10 @@ public sealed partial class IslandPages
             CornerRadius = new CornerRadius(100),
             Padding = new Thickness(8, 3.5),
         };
-        return b;
+        return b.Tip(L("会话工具 · ", "Session tool · ") + title);
     }
 
-    Control SessionSourceMenu(List<(Guid Id, string Name, RemoteAgentData Data)> remotes, UsageSource active)
+    Control SessionSourceMenu(List<(Guid Id, string Name, RemoteAgentData Data)> remotes, UsageSource active, bool compact)
     {
         var title = active.Kind switch
         {
@@ -428,7 +466,7 @@ public sealed partial class IslandPages
         })
         {
             Child = H(3.5, new Icon(active.Kind == UsageSourceKind.Local ? "laptop" : "server", 8.5, c.B(), 2.4),
-                T(title, 10.5, act ? FontWeight.SemiBold : FontWeight.Medium, c).Middle(),
+                compact ? null : T(title.Length > 12 ? title[..11] + "…" : title, 10.5, act ? FontWeight.SemiBold : FontWeight.Medium, c).Middle(),
                 new Icon("chevronDown", 7.5, c.B(), 3)),
             Normal = act ? Hue.Cyan.WithAlpha(0.18) : Hue.W(0.045),
             Hover = Hue.W(0.09),
@@ -437,7 +475,7 @@ public sealed partial class IslandPages
             CornerRadius = new CornerRadius(100),
             Padding = new Thickness(8, 3.5),
         };
-        return b;
+        return b.Tip(L("会话来源 · ", "Session source · ") + title);
     }
 
     // MARK: - 用量视图
@@ -455,8 +493,9 @@ public sealed partial class IslandPages
                       UsageSource activeSource, AgentUsageRange effectiveRange)
     {
         var view = ResolveUsage(data, effectiveRange, _selectedTool, _selectedModel);
-        const double padV = 12;
-        const double gap = 10;
+        bool compact = st.ShortWorkbench && st.ExpandedAgentSessions == null;
+        double padV = compact ? 8 : st.Workbench ? 10 : 12;
+        double gap = compact ? 6 : st.Workbench ? 8 : 10;
         bool hasCostData = view.HasCost || view.Cost > 0;
         var avgCall = view.Calls > 0 ? Format.Tokens(view.Tokens / view.Calls) : "—";
         bool canHours = view.Hours.Length == 24;
@@ -500,7 +539,8 @@ public sealed partial class IslandPages
                 Fill(fourthTile)))
             .VA(VerticalAlignment.Center);
 
-        var ringStack = V(4, TokenMixRing(view.Mix, view.Tokens, effectiveRange, 88));
+        bool roomy = st.WideWorkbench && !compact;
+        var ringStack = V(4, TokenMixRing(view.Mix, view.Tokens, effectiveRange, roomy ? 100 : 88));
         if (view.ActiveTool != null || view.ActiveModel != null)
         {
             var pills = V(2.5);
@@ -533,12 +573,15 @@ public sealed partial class IslandPages
                 T(showHours ? L("今日 24 小时", "Today Hourly") : L("近 7 天趋势", "7-Day Trend"), 11.5, FontWeight.SemiBold),
                 subInfo, Spacer, toggle,
                 T(Format.Tokens(showHours ? view.Hours.Sum() : view.WeekTokens), 11.5, FontWeight.SemiBold, Hue.Cyan)));
-            leftCol.Children.Add(showHours ? Chart24h(view.Hours, 68) : Chart(view.Days, daily, 68));
+            double bars = compact ? 44 : roomy ? 72 : 68;
+            leftCol.Children.Add(showHours ? Chart24h(view.Hours, bars) : Chart(view.Days, daily, bars));
         }
         if (effectiveRange == AgentUsageRange.Month && activeSource.Kind == UsageSourceKind.All && remotes.Count > 0)
             leftCol.Children.Add(T(L("本机 30 天 · 远端 7 天", "Local 30d · remote 7d"), 10, color: Hue.Secondary));
         if (view.PartialCost && hasCostData && view.Tokens > 0)
-            leftCol.Children.Add(T(L("计价覆盖 ", "Priced ") + Format.Percent(Math.Min(1, (double)CoveredTokens(view.Models) / view.Tokens)) + " Token", 10, color: Hue.Amber));
+            leftCol.Children.Add(T(L("计价覆盖 ", "Pricing covers ") + Format.Percent(Math.Min(1, (double)CoveredTokens(view.Models) / view.Tokens))
+                + L(" Token", " of tokens"), 10, color: Hue.Amber).HA(HorizontalAlignment.Center)
+                .Tip(L("仅统计有单价的模型，实际费用可能更高", "The estimate only covers models with known prices")));
         leftCol.Margin(12, padV, 12, padV);
 
         var rightCol = V(gap, ModelSection(view.Models, view.ModelTotal, rangeShort, view.ActiveTool));
@@ -568,7 +611,12 @@ public sealed partial class IslandPages
         }
         rightCol.Margin(12, padV, 12, padV);
 
-        var cols = new Grid { ColumnDefinitions = new ColumnDefinitions("284,1,*") };
+        var cols = new Grid { ColumnDefinitions = new ColumnDefinitions(st.Workbench ? "42*,1,58*" : "284,1,*") };
+        if (st.Workbench)
+        {
+            cols.ColumnDefinitions[0].MinWidth = 284;
+            cols.ColumnDefinitions[0].MaxWidth = 480;
+        }
         var div = AgentVerticalDivider();
         Grid.SetColumn(leftCol, 0);
         Grid.SetColumn(div, 1);
@@ -576,22 +624,22 @@ public sealed partial class IslandPages
         cols.Children.Add(leftCol);
         cols.Children.Add(div);
         cols.Children.Add(rightCol);
-        return Scroll(cols, indicators: false);
+        return Scroll(cols, indicators: st.Workbench);
     }
 
     Control ChartToggle() => H(4,
         new Clickable(() => { _chartMode = AgentChartMode.Days7; st.RequestRebuild(); })
-        { Child = T(L("7 天", "7d"), 9.5, _chartMode == AgentChartMode.Days7 ? FontWeight.SemiBold : FontWeight.Medium, _chartMode == AgentChartMode.Days7 ? Hue.Cyan : Hue.Tertiary) },
+        { Child = T(L("7 天", "7d"), 9.5, _chartMode == AgentChartMode.Days7 ? FontWeight.SemiBold : FontWeight.Medium, _chartMode == AgentChartMode.Days7 ? Hue.Cyan : Hue.Tertiary) }.Tip(L("近 7 天每日 Token 用量", "Daily token usage over the last 7 days")),
         T("·", 9.5, color: Hue.Tertiary),
         new Clickable(() => { _chartMode = AgentChartMode.Hours24; st.RequestRebuild(); })
-        { Child = T(L("24h", "24h"), 9.5, _chartMode == AgentChartMode.Hours24 ? FontWeight.SemiBold : FontWeight.Medium, _chartMode == AgentChartMode.Hours24 ? Hue.Cyan : Hue.Tertiary) });
+        { Child = T(L("24h", "24h"), 9.5, _chartMode == AgentChartMode.Hours24 ? FontWeight.SemiBold : FontWeight.Medium, _chartMode == AgentChartMode.Hours24 ? Hue.Cyan : Hue.Tertiary) }.Tip(L("今日每小时 Token 用量", "Hourly token usage today")));
 
     Control ModelViewSwitch() => H(4,
         new Clickable(() => { st.AgentModelPerf = false; st.RequestRebuild(); })
-        { Child = T(L("用量", "Usage"), 9.5, !st.AgentModelPerf ? FontWeight.SemiBold : FontWeight.Medium, !st.AgentModelPerf ? Hue.Cyan : Hue.Tertiary) },
+        { Child = T(L("用量", "Usage"), 9.5, !st.AgentModelPerf ? FontWeight.SemiBold : FontWeight.Medium, !st.AgentModelPerf ? Hue.Cyan : Hue.Tertiary) }.Tip(L("按模型查看 Token 占比、请求数和费用", "Token share, requests and cost by model")),
         T("·", 9.5, color: Hue.Tertiary),
         new Clickable(() => { st.AgentModelPerf = true; st.RequestRebuild(); })
-        { Child = T(L("性能", "Perf"), 9.5, st.AgentModelPerf ? FontWeight.SemiBold : FontWeight.Medium, st.AgentModelPerf ? Hue.Cyan : Hue.Tertiary) });
+        { Child = T(L("性能", "Perf"), 9.5, st.AgentModelPerf ? FontWeight.SemiBold : FontWeight.Medium, st.AgentModelPerf ? Hue.Cyan : Hue.Tertiary) }.Tip(L("按模型查看缓存命中率与请求性能", "Cache hit rate and request performance by model")));
 
     static long CoveredTokens(JsonArray models) => models.OfType<JsonObject>().Sum(row =>
         row["covered"]?.GetValue<long>() ?? (row["cost"] != null ? row["tokens"]?.GetValue<long>() ?? 0 : 0));
@@ -755,7 +803,7 @@ public sealed partial class IslandPages
         } : null;
 
         var prefix = activeTool != null ? $"{DisplayLink.ToolName(activeTool)} · " : "";
-        var table = V(5, Row(6, Fill(T(prefix + L($"{rangeLabel}按模型", $"By Model · {rangeLabel}"), 11.5, FontWeight.SemiBold).Middle()),
+        var table = V(st.ShortWorkbench ? 3 : 5, Row(6, Fill(T(prefix + L($"{rangeLabel}按模型", $"By Model · {rangeLabel}"), 11.5, FontWeight.SemiBold).Middle()),
             ModelViewSwitch(), expand));
         if (items.Count == 0)
         {
@@ -767,12 +815,12 @@ public sealed partial class IslandPages
             table.Children.Add(ModelPerfRow(L("模型", "Model"), L("缓存", "Cache"),
                 hasTiming ? L("速度", "Speed") : L("均耗", "Avg"),
                 hasTiming ? L("首字", "TTFT") : L("请求", "Calls"),
-                isHeader: true, col2Color: Hue.Tertiary, col3Color: Hue.Tertiary, selected: false));
+                isHeader: true, col2Color: Hue.Tertiary, col3Color: Hue.Tertiary, selected: false).Margin(4.75, 0, 4.75, 0));
         }
         else
         {
             table.Children.Add(ModelRow(L("模型", "Model"), "Token", L("占比", "Share"), L("请求", "Calls"),
-                hasAnyCost ? L("费用", "Cost") : null, hasAnyCost, null, selected: false));
+                hasAnyCost ? L("费用", "Cost") : null, hasAnyCost, null, selected: false).Margin(4.75, 0, 4.75, 0));
         }
         foreach (var entry in visible)
         {
@@ -859,14 +907,14 @@ public sealed partial class IslandPages
 
     Control BreakdownSwitch() => H(6,
         new Clickable(() => { _breakdown = AgentBreakdown.ByTool; st.RequestRebuild(); })
-        { Child = T(L("工具", "Tool"), 9.5, _breakdown == AgentBreakdown.ByTool ? FontWeight.SemiBold : FontWeight.Medium, _breakdown == AgentBreakdown.ByTool ? Hue.Cyan : Hue.Tertiary) },
+        { Child = T(L("工具", "Tool"), 9.5, _breakdown == AgentBreakdown.ByTool ? FontWeight.SemiBold : FontWeight.Medium, _breakdown == AgentBreakdown.ByTool ? Hue.Cyan : Hue.Tertiary) }.Tip(L("按工具统计 Token 用量", "Token usage by tool")),
         T("·", 9.5, color: Hue.Tertiary),
         new Clickable(() => { _breakdown = AgentBreakdown.BySource; st.RequestRebuild(); })
-        { Child = T(L("来源", "Source"), 9.5, _breakdown == AgentBreakdown.BySource ? FontWeight.SemiBold : FontWeight.Medium, _breakdown == AgentBreakdown.BySource ? Hue.Cyan : Hue.Tertiary) });
+        { Child = T(L("来源", "Source"), 9.5, _breakdown == AgentBreakdown.BySource ? FontWeight.SemiBold : FontWeight.Medium, _breakdown == AgentBreakdown.BySource ? Hue.Cyan : Hue.Tertiary) }.Tip(L("按本机和各台服务器统计 Token 用量", "Token usage by computer")));
 
     Control ToolsSection(List<(string App, long Tokens, JsonObject? Window)> tools, long total, string rangeLabel, bool canSwitchSource)
     {
-        var box = V(6, Row(6, T(L($"{rangeLabel}按工具", $"By Tool · {rangeLabel}"), 11.5, FontWeight.SemiBold), Spacer, canSwitchSource ? BreakdownSwitch() : null));
+        var box = V(st.ShortWorkbench ? 3 : 6, Row(6, T(L($"{rangeLabel}按工具", $"By Tool · {rangeLabel}"), 11.5, FontWeight.SemiBold), Spacer, canSwitchSource ? BreakdownSwitch() : null));
         foreach (var (app, count, win) in tools.Take(6))
         {
             var capApp = app;
@@ -931,27 +979,37 @@ public sealed partial class IslandPages
 
     // MARK: - 会话视图
 
-    Control SessionsBody(List<AgentSession> sessions, List<(Guid Id, string Name, RemoteAgentData Data)> remotes,
+    List<AgentSession> MatchingSessions(List<AgentSession> sessions, List<(Guid Id, string Name, RemoteAgentData Data)> remotes,
                          UsageSource activeSessionSource, string? activeSessionTool)
     {
-        var filtered = sessions.Where(s =>
+        return sessions.Where(s =>
         {
-            if (_sessionStatus == AgentSessionFilter.Attention && s.State != AgentState.Attention) return false;
-            if (_sessionStatus == AgentSessionFilter.Error && s.State != AgentState.Error) return false;
-            if (_sessionStatus == AgentSessionFilter.Working && s.State != AgentState.Working) return false;
+            if (st.WorkbenchQuery.Length > 0 &&
+                !new[] { s.Title, s.Message, s.Plan.Now, s.Model, s.Cwd, s.HostName, DisplayLink.ToolName(s.Tool) }
+                    .Any(x => x.Contains(st.WorkbenchQuery, StringComparison.OrdinalIgnoreCase))) return false;
             if (activeSessionTool != null && AIUsage.CanonicalTool(s.Tool) != activeSessionTool) return false;
             return activeSessionSource.Kind switch
             {
                 UsageSourceKind.Local => s.HostName.Length == 0,
-                UsageSourceKind.Host => s.HostID == activeSessionSource.HostId ||
-                    (remotes.FirstOrDefault(r => r.Id == activeSessionSource.HostId).Name is { Length: > 0 } n && s.HostName == n),
+                UsageSourceKind.Host => s.HostID is Guid hostId ? hostId == activeSessionSource.HostId :
+                    remotes.FirstOrDefault(r => r.Id == activeSessionSource.HostId).Name is { Length: > 0 } n && s.HostName == n,
                 _ => true,
             };
         }).ToList();
+    }
 
+    Control SessionsBody(List<AgentSession> matching, bool hasSessions, bool hasFilters)
+    {
+        var filtered = matching.Where(s => _sessionStatus switch
+        {
+            AgentSessionFilter.Attention => s.State == AgentState.Attention,
+            AgentSessionFilter.Error => s.State == AgentState.Error,
+            AgentSessionFilter.Working => s.State == AgentState.Working,
+            _ => true,
+        }).ToList();
         var list = V(0);
         int completed = filtered.Count(s => s.State == AgentState.Done);
-        bool fold = filtered.Count > 4 && completed > 0;
+        bool fold = !st.Workbench && filtered.Count > 4 && completed > 0;
         if (fold) foreach (var session in filtered.Where(s => s.State != AgentState.Done))
         {
             list.Children.Add(SessionRow(session));
@@ -968,9 +1026,9 @@ public sealed partial class IslandPages
         if (filtered.Count == 0)
         {
             var emptyCol = V(8, new PetView(PetMood.Idle, 31, role: PetRole.Agent).HA(HorizontalAlignment.Center),
-                T(sessions.Count == 0 ? L("暂无会话", "No sessions yet") : L("没有匹配的会话", "No matching sessions"),
+                T(!hasSessions ? L("暂无会话", "No sessions yet") : L("没有匹配的会话", "No matching sessions"),
                     12, FontWeight.Medium, Hue.Secondary).HA(HorizontalAlignment.Center));
-            if (sessions.Count > 0 && (_sessionStatus != AgentSessionFilter.All || activeSessionSource.Kind != UsageSourceKind.All || activeSessionTool != null))
+            if (hasSessions && (_sessionStatus != AgentSessionFilter.All || hasFilters))
             {
                 emptyCol.Children.Add(new Clickable(() => { _sessionStatus = AgentSessionFilter.All; _sessionSource = UsageSource.All; _sessionTool = null; st.RequestRebuild(); })
                 {
@@ -979,7 +1037,8 @@ public sealed partial class IslandPages
                     Child = T(L("清除筛选", "Clear Filters"), 10.5, FontWeight.SemiBold, Hue.Cyan),
                 });
             }
-            list.Children.Add(emptyCol.Margin(0, 48, 0, 48));
+            var pad = st.Workbench ? 16 : 48;
+            list.Children.Add(emptyCol.Margin(0, pad, 0, pad));
         }
         return Scroll(list.Margin(14, 0, 14, 0), indicators: true);
     }
@@ -1005,14 +1064,23 @@ public sealed partial class IslandPages
 
         var metaLeft = H(6);
         if (session.HostName.Length > 0)
-            metaLeft.Children.Add(Capsule(H(3, new Icon("server", 8.5, Hue.Cyan.B(), 2.4), T(session.HostName, 9.5, FontWeight.SemiBold, Hue.Cyan)),
-                Hue.Cyan.WithAlpha(0.14), 5.5, 1.5));
+        {
+            var hostLabel = T(session.HostName, 9.5, FontWeight.SemiBold, Hue.Cyan).Middle();
+            hostLabel.MaxWidth = 120;
+            metaLeft.Children.Add(Capsule(H(3, new Icon("server", 8.5, Hue.Cyan.B(), 2.4), hostLabel),
+                Hue.Cyan.WithAlpha(0.14), 5.5, 1.5).Tip(session.HostName));
+        }
         metaLeft.Children.Add(T(tool, 10.5, FontWeight.Medium, Hue.Secondary));
         if (project.Length > 0)
-            metaLeft.Children.Add(Capsule(H(3, new Icon("folder", 8.5, Hue.Secondary.B(), 2.2), T(project, 9.5, FontWeight.Medium, Hue.Secondary).Middle()),
+        {
+            var projectLabel = T(project, 9.5, FontWeight.Medium, Hue.Secondary).Middle();
+            projectLabel.MaxWidth = st.WideWorkbench ? 300 : 130;
+            metaLeft.Children.Add(Capsule(H(3, new Icon("folder", 8.5, Hue.Secondary.B(), 2.2), projectLabel),
                 Hue.W(0.06), 5.5, 1.5).Tip(session.Cwd));
+        }
 
-        var metaRight = H(4, T(Format.Relative(session.ChangedAt), 10.5, FontWeight.Medium, Hue.Tertiary),
+        var metaRight = H(4, LiveT(() => Format.Relative(session.ChangedAt), 10.5, FontWeight.Medium, Hue.Tertiary)
+                .Tip(L("最后活动 ", "Last activity ") + session.ChangedAt.ToString("G")),
             T("·", 10.5, color: Hue.Tertiary), T(label, 10.5, FontWeight.Medium, color));
 
         var titleRight = H(6);
@@ -1021,33 +1089,39 @@ public sealed partial class IslandPages
                 Hue.W(0.05), 5, 1).Tip(session.Model));
         if (session.Tokens > 0)
             titleRight.Children.Add(T(Format.Tokens(session.Tokens), 9.5, FontWeight.SemiBold, Hue.Secondary)
-                .Tip(L("本次会话累计 Token", "Total tokens in this session")));
+                .Tip(L($"本次会话累计 {session.Tokens:N0} Token", $"{session.Tokens:N0} tokens in this session")));
         if (resume != null)
             titleRight.Children.Add(CopyButton(resume, L($"复制恢复命令：{resume}", $"Copy resume command: {resume}")));
         else if (session.Cwd.Length > 0)
             titleRight.Children.Add(CopyButton(session.Cwd, L("复制工作目录", "Copy directory")));
         if (canOpenTerminal && session.State == AgentState.Attention)
-            titleRight.Children.Add(new Clickable(() => OpenAgentInTerminal(session)) { Child = T(L("打开终端 ↗", "Terminal ↗"), 10.5, color: Hue.Amber) });
+            titleRight.Children.Add(new Clickable(() => OpenAgentInTerminal(session)) { Child = T(L("打开终端 ↗", "Terminal ↗"), 10.5, color: Hue.Amber) }
+                .Tip(L("打开工作目录，不自动执行恢复命令", "Open the directory without running a resume command")));
         else if (canOpenTerminal)
             titleRight.Children.Add(SmallIconButton("terminal",
                 session.HostName.Length == 0 ? L("在终端中打开目录", "Open directory in Terminal") : L("在终端中 ssh 到目录", "Open in Terminal (ssh)"),
                 () => OpenAgentInTerminal(session)));
 
-        var info = V(4,
-            Row(5, Fill(metaLeft), metaRight),
-            Row(6, Fill(T(title, 12.5, FontWeight.SemiBold).Tip(title)), titleRight));
+        var name = T(title, st.Workbench ? 14 : 12.5, FontWeight.SemiBold).Tip(title);
+        if (st.ExpandedAgentSessions == true)
+        {
+            name.TextWrapping = TextWrapping.Wrap;
+            name.MaxLines = 2;
+        }
+        var info = V(st.Workbench ? 5 : 4, Row(5, Fill(metaLeft), metaRight),
+            Row(6, Fill(name), titleRight));
         if (detail.Length > 0 && detail != title)
         {
-            var text = T(detail, 11, color: Hue.Secondary).Tip(detail);
+            var text = T(detail, st.Workbench ? 12 : 11, color: Hue.Secondary).Tip(detail);
             text.TextWrapping = TextWrapping.Wrap;
-            text.MaxLines = 2;
+            text.MaxLines = st.ExpandedAgentSessions == true ? 3 : 2;
             info.Children.Add(text);
         }
         if (hasPlan)
         {
             var planItems = session.Plan.Items.Where(i => i.Status != "deleted").ToList();
             bool canExpand = planItems.Count > 0;
-            bool isExpanded = _expandedAgentPlans.Contains(session.Id);
+            bool isExpanded = _expandedAgentPlans.Contains(session.SessionKey);
             var barRow = Row(7,
                 Fill(AgentMeter((double)session.Plan.Done / session.Plan.Total, Hue.Progress)),
                 T($"{session.Plan.Done}/{session.Plan.Total}", 10, color: Hue.Secondary, mono: true),
@@ -1056,10 +1130,11 @@ public sealed partial class IslandPages
             {
                 info.Children.Add(new Clickable(() =>
                 {
-                    if (!_expandedAgentPlans.Remove(session.Id))
-                        _expandedAgentPlans.Add(session.Id);
+                    if (!_expandedAgentPlans.Remove(session.SessionKey))
+                        _expandedAgentPlans.Add(session.SessionKey);
                     st.RequestRebuild();
-                }) { Child = barRow, Normal = Colors.Transparent, Hover = Colors.Transparent, Padding = new Thickness(0) });
+                }) { Child = barRow, Normal = Colors.Transparent, Hover = Colors.Transparent, Padding = new Thickness(0) }
+                    .Tip(isExpanded ? L("收起计划步骤", "Hide plan steps") : L("查看计划步骤", "Show plan steps")));
                 if (isExpanded)
                     info.Children.Add(PlanChecklist(planItems));
             }
@@ -1072,7 +1147,8 @@ public sealed partial class IslandPages
         var mark = new Border { Width = 3, MinHeight = 23, CornerRadius = new CornerRadius(1.5),
             Background = color.B(), VerticalAlignment = VerticalAlignment.Stretch, Margin = new Thickness(0, 2, 0, 2) };
         var row = Row(9, mark, Fill(info));
-        if (session.State != AgentState.Attention) return row.Margin(0, 9, 0, 9);
+        var pad = st.Workbench ? 10 : 9;
+        if (session.State != AgentState.Attention) return row.Margin(0, pad, 0, pad);
         return new Border
         {
             Child = row,
@@ -1080,7 +1156,7 @@ public sealed partial class IslandPages
             BorderBrush = Hue.Amber.WithAlpha(0.22).B(),
             BorderThickness = new Thickness(0.75),
             CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(6, 7),
+            Padding = new Thickness(6, pad - 2),
             Margin = new Thickness(-6, 3, -6, 3),
         };
     }
@@ -1184,7 +1260,7 @@ public sealed partial class IslandPages
             H(3.5, new Border { Width = 5, Height = 5, CornerRadius = new CornerRadius(3), Background = TokenColors[i].B(), VerticalAlignment = VerticalAlignment.Center },
                 T(labels[i], 9, FontWeight.Medium, Hue.Secondary)),
             T(Format.Tokens(parts.ElementAtOrDefault(i)), 10.5, FontWeight.SemiBold, Hue.Text.WithAlpha(0.88)).Margin(8.5, 0, 0, 0))
-            .Tip($"{labels[i]} · {Format.Tokens(parts.ElementAtOrDefault(i))} Token"))).ToArray());
+            .Tip($"{labels[i]} · {parts.ElementAtOrDefault(i):N0} Token"))).ToArray());
     }
 
     static Control AgentMetric(string label, string value, Color valueColor, string? icon = null, Color? tint = null,
@@ -1238,52 +1314,54 @@ public sealed partial class IslandPages
         };
     }
 
-    static Control ModelRow(string name, string tokens, string share, string calls, string? costText, bool showCostCol, double? ratio, bool selected)
+    Control ModelRow(string name, string tokens, string share, string calls, string? costText, bool showCostCol, double? ratio, bool selected)
     {
         var baseColor = !ratio.HasValue ? Hue.Tertiary : (selected ? Hue.Cyan : Hue.Text);
+        bool wide = st.WideWorkbench;
         var weight = selected ? FontWeight.SemiBold : FontWeight.Medium;
         Control shareCell;
         if (ratio is { } r)
         {
-            var pct = T(share, 10.5, weight, baseColor).W(36);
+            var pct = T(share, wide ? 11.5 : 10.5, weight, baseColor).W(36);
             pct.TextAlignment = TextAlignment.Right;
-            shareCell = Row(4, AgentMeter(r, Hue.Progress).W(16).VA(VerticalAlignment.Center), pct).W(56);
+            shareCell = Row(4, AgentMeter(r, Hue.Progress).W(wide ? 62 : 16).VA(VerticalAlignment.Center), pct).W(wide ? 102 : 56);
         }
         else
         {
-            var hdr = T(share, 10.5, weight, Hue.Tertiary).W(56);
+            var hdr = T(share, wide ? 11.5 : 10.5, weight, Hue.Tertiary).W(wide ? 102 : 56);
             hdr.TextAlignment = TextAlignment.Right;
             shareCell = hdr;
         }
         TextBlock NumCell(string v, double w, Color? c = null)
         {
-            var cell = T(v, 10.5, weight, c ?? baseColor).W(w);
+            var cell = T(v, wide ? 11.5 : 10.5, weight, c ?? baseColor).W(w);
             cell.TextAlignment = TextAlignment.Right;
             return cell;
         }
-        return Row(4, Fill(T(name, 10.5, weight, baseColor).Middle()),
-            NumCell(tokens, 44, !ratio.HasValue ? Hue.Tertiary : Hue.Text),
+        return Row(4, Fill(T(name, wide ? 11.5 : 10.5, weight, baseColor).Middle()),
+            NumCell(tokens, wide ? 62 : 44, !ratio.HasValue ? Hue.Tertiary : Hue.Text),
             shareCell,
-            NumCell(calls, 30),
-            showCostCol ? NumCell(costText ?? "", 38, ratio == null ? Hue.Tertiary : costText == "—" ? Hue.Tertiary : Hue.Amber) : null);
+            NumCell(calls, wide ? 50 : 30),
+            showCostCol ? NumCell(costText ?? "", wide ? 62 : 38, ratio == null ? Hue.Tertiary : costText == "—" ? Hue.Tertiary : Hue.Amber) : null);
     }
 
-    static Control ModelPerfRow(string name, string col1, string col2, string col3,
+    Control ModelPerfRow(string name, string col1, string col2, string col3,
                                 bool isHeader, Color col2Color, Color col3Color, bool selected)
     {
+        bool wide = st.WideWorkbench;
         var weight = selected ? FontWeight.SemiBold : FontWeight.Medium;
         var nameCol = isHeader ? Hue.Tertiary : (selected ? Hue.Cyan : Hue.Text);
         var cacheCol = isHeader ? Hue.Tertiary : (col1 == "—" ? Hue.Tertiary : Hue.Mint);
         TextBlock Cell(string v, double w, Color c)
         {
-            var tb = T(v, 10.5, weight, c).W(w);
+            var tb = T(v, wide ? 11.5 : 10.5, weight, c).W(w);
             tb.TextAlignment = TextAlignment.Right;
             return tb;
         }
-        return Row(4, Fill(T(name, 10.5, weight, nameCol).Middle()),
-            Cell(col1, 46, cacheCol),
-            Cell(col2, 54, col2Color),
-            Cell(col3, 48, col3Color));
+        return Row(4, Fill(T(name, wide ? 11.5 : 10.5, weight, nameCol).Middle()),
+            Cell(col1, wide ? 82 : 46, cacheCol),
+            Cell(col2, wide ? 92 : 54, col2Color),
+            Cell(col3, wide ? 84 : 48, col3Color));
     }
 
     static string DaySummary(List<JsonObject> rows)

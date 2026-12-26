@@ -22,6 +22,7 @@ public sealed partial class IslandPages
     {
         var s = new CostSummary(engine.CostEntriesWithRunning(), CostPreviewNow);
         var rate = engine.TotalBurnRate;
+        if (st.Workbench) return WorkbenchCosts(s, rate);
         var header = PageHeader(L("费用", "Costs"),
             L("估算 · 按你设置的单价和调度系统分配的资源计算", "Estimate · from your prices and the resources the scheduler allocated"), Back,
             IconButton("sliders", L("设置单价", "Set prices"), () => st.OpenSettingsPage("billing")));
@@ -57,6 +58,67 @@ public sealed partial class IslandPages
     }
 
     string HostName(Guid id) => engine.Store.Host(id)?.DisplayName ?? L("已删除的服务器", "Removed server");
+
+    Control WorkbenchCosts(CostSummary s, double rate)
+    {
+        var metrics = Row(12,
+            WorkbenchWindow.Metric("pulse", L("今日费用", "Today"), Billing.Money(s.Today, Cur), Hue.Mint),
+            WorkbenchWindow.Metric("calendar", L("本月费用", "This Month"), Billing.Money(s.Month, Cur), Hue.Blue),
+            WorkbenchWindow.Metric("history", L("上月费用", "Last Month"), Billing.Money(s.LastMonth, Cur), Hue.Violet),
+            WorkbenchWindow.Metric("bolt", L("每小时费用", "Hourly Rate"), Billing.Money(rate, Cur), Hue.Amber));
+        var peak = s.Days.Count > 0 ? s.Days.Max() : 0;
+        var head = Row(12, T(L("本月每日费用", "Daily Costs This Month"), 15.5, FontWeight.SemiBold),
+            peak > 0 ? T(L("单日最高 ", "Peak ") + Billing.Money(peak, Cur), 12, color: Hue.Secondary) : null, Spacer,
+            PillButton(L("设置单价", "Set Prices"), Hue.Text, () => st.OpenSettingsPage("billing")));
+        var bars = new Grid { ColumnSpacing = 5 };
+        for (int i = 0; i < s.Days.Count; ++i)
+        {
+            double cost = s.Days[i];
+            var bar = new Border { Height = 108, MaxWidth = 48, Background = Hue.W(0.055).B(), CornerRadius = new CornerRadius(4) };
+            if (cost > 0) bar.Child = new Border { Height = Math.Max(2, 108 * cost / peak), Background = Hue.Progress,
+                CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Bottom };
+            var day = V(8, bar, T($"{i + 1}", 11, FontWeight.Medium, i + 1 == s.Days.Count ? Hue.Mint : Hue.Secondary)
+                .HA(HorizontalAlignment.Center)).Tip(L($"{i + 1} 日 · ", $"Day {i + 1} · ") + Billing.Money(cost, Cur));
+            bars.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            Grid.SetColumn(day, i);
+            bars.Children.Add(day);
+        }
+        var list = V(16, RoundedCard(V(14, head, bars), 16, Hue.Card, 16));
+        if (s.Groups.Count == 0)
+            list.Children.Add(RoundedCard(T(L("本月暂无费用记录。可在「设置单价」中配置服务器和分区价格。",
+                "No costs recorded this month. Set prices for servers and partitions to track costs."), 14, color: Hue.Secondary)
+                .HA(HorizontalAlignment.Center), 16, Hue.Card, 38));
+        else
+        {
+            var groups = V(0, T(L("本月服务器与分区费用", "Costs by Server and Partition"), 15, FontWeight.SemiBold).Margin(0, 0, 0, 12));
+            foreach (var group in s.Groups)
+            {
+                double share = s.Month > 0 ? group.Cost / s.Month : 0;
+                var name = HostName(group.Host) + (group.Partition.Length == 0 ? "" : " · " + group.Partition);
+                groups.Children.Add(new Border { Height = 1, Background = Hue.Hairline.B() });
+                groups.Children.Add(V(7, Row(8, Fill(T(name, 13.5, FontWeight.SemiBold).Middle().Tip(name)),
+                        T(Billing.Money(group.Cost, Cur), 14, FontWeight.SemiBold)),
+                    new SlimBar { Fraction = share, Fill = Hue.Progress, BarHeight = 6 },
+                    Row(8, T($"{group.Hours:0.0} " + group.Unit.PerLabel(), 12, color: Hue.Secondary), Spacer,
+                        T(Format.Percent(share), 12, color: Hue.Secondary))).Margin(0, 12, 0, 12));
+            }
+            var jobs = V(0, T(L("本月费用最高的作业", "Top Jobs This Month"), 15, FontWeight.SemiBold).Margin(0, 0, 0, 12));
+            foreach (var job in s.Top)
+            {
+                var detail = "#" + job.Id + " · " + HostName(job.Host) + (job.Partition.Length == 0 ? "" : " · " + job.Partition)
+                    + (job.Elements == 0 ? "" : L($" · 数组 {job.Elements} 个元素", $" · {job.Elements} elements"));
+                jobs.Children.Add(new Border { Height = 1, Background = Hue.Hairline.B() });
+                jobs.Children.Add(Row(10, Fill(V(4, T(job.Name, 13.5, FontWeight.Medium).Middle().Tip(job.Name),
+                    T(detail, 11.5, color: Hue.Secondary).Middle().Tip(detail)).VA(VerticalAlignment.Center)),
+                    T(Billing.Money(job.Cost, Cur), 14, FontWeight.SemiBold, Hue.Amber)).Hgt(50));
+            }
+            var left = RoundedCard(groups, 16, Hue.Card, 16);
+            var right = RoundedCard(jobs, 16, Hue.Card, 16);
+            list.Children.Add(st.WideWorkbench ? Row(16, Fill(left), Fill(right)) : V(16, left, right));
+        }
+        var note = Row(6, new Icon("info", 12, Hue.Secondary.B()), Fill(T(Billing.Disclaimer, 11.5, color: Hue.Secondary).Tip(Billing.Disclaimer)));
+        return Rows("62,16,*,12,Auto", metrics, Scroll(list), note);
+    }
 
     static Control SectionTitle(string t) => T(t, 10.5, FontWeight.SemiBold, Hue.Secondary).Margin(2, 0, 0, 0);
 

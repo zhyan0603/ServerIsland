@@ -34,6 +34,7 @@ struct NotchGeometry: Equatable {
     var notchHeight: CGFloat
     var hasNotch: Bool
     var screenFrame: NSRect
+    var wingsOnLeft = false
 
     static func current() -> NotchGeometry {
         guard let screen = NSScreen.islandScreen else {
@@ -48,6 +49,21 @@ struct NotchGeometry: Equatable {
     }
 
     var midX: CGFloat { screenFrame.midX }
+
+    /// Quartz 从主屏左上角往下计。只看状态栏层的窗口位置，避开右侧已有的图标。
+    func rightWingOverlapsStatusItem() -> Bool {
+        guard let primary = NSScreen.screens.first,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                       kCGNullWindowID) as? [[String: Any]] else { return false }
+        let wing = CGRect(x: midX + notchWidth / 2, y: primary.frame.maxY - screenFrame.maxY,
+                          width: IslandLayout.wing + IslandLayout.ear, height: notchHeight)
+        return windows.contains { window in
+            guard window[kCGWindowLayer as String] as? Int == NSWindow.Level.statusBar.rawValue,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+            return frame.intersects(wing)
+        }
+    }
 }
 
 /// 灵动岛形状：顶部两侧是向外弯的"耳朵"（与硬件刘海的反圆角衔接），底部是普通圆角。

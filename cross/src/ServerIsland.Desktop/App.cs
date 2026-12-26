@@ -25,6 +25,7 @@ public sealed class App : Application
     IslandWindow _island = null!;
     PetWindow? _pet;
     SettingsWindow? _settings;
+    public WorkbenchWindow? Workbench { get; private set; }
     TrayController? _tray;
     LoginPrompter _prompter = new();
     DisplayMode? _displayMode;
@@ -64,6 +65,12 @@ public sealed class App : Application
         };
 
         _island = new IslandWindow(_engine, _store, _prompter);
+        _island.State.OpenWorkbench = () =>
+        {
+            var agent = _island.State.IsAgentMode;
+            _island.SetHovering(false);
+            ShowWorkbench(agent);
+        };
         _island.State.OpenSettings = () => { _island.SetHovering(false); ShowSettings(); };
         _island.State.OpenSettingsPage = page =>
         {
@@ -84,7 +91,7 @@ public sealed class App : Application
         _engine.DisplayLink.BleFactory = () => new WinBle(() => Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
             PromptDialog.Ask(L("ServerIsland 副屏", "ServerIsland Display"), L("输入副屏上显示的 6 位配对码", "Enter the 6-digit code shown on the display"), false)));
 #endif
-        _engine.DisplayLink.AgentListChanged += _island.RequestRebuild;
+        _engine.DisplayLink.AgentListChanged += () => { _island.RequestRebuild(); Workbench?.RequestRebuild(); };
         _engine.DisplayLink.SetAgentIslandActive(true);
         _engine.DisplayLink.Start();
         _engine.Start();
@@ -155,6 +162,7 @@ public sealed class App : Application
             _pet?.Refresh();
             _tray?.Update();
             _settings?.EngineChanged();
+            Workbench?.RequestRebuild();
         }, DispatcherPriority.Background);
     }
 
@@ -199,6 +207,21 @@ public sealed class App : Application
         }
         _island.State.Hovering = false;
         _island.Rebuild();
+    }
+
+    public void ShowWorkbench(bool? agent = null)
+    {
+        if (Workbench == null)
+        {
+            Workbench = new WorkbenchWindow(_engine, _store, _prompter);
+            Workbench.State.OpenSettings = ShowSettings;
+            Workbench.State.OpenSettingsPage = _island.State.OpenSettingsPage;
+            Workbench.Closed += (_, _) => Workbench = null;
+        }
+        if (agent is bool mode) Workbench.SelectMode(mode);
+        if (Workbench.WindowState == WindowState.Minimized) Workbench.WindowState = WindowState.Normal;
+        Workbench.Show();
+        Workbench.Activate();
     }
 
     public void ShowSettings()
@@ -317,6 +340,7 @@ public sealed class TrayController
             menu.Items.Add(Item(L($"更新到 v{r.Version}…", $"Update to v{r.Version}…"), () => _app.InstallUpdate(r)));
             menu.Items.Add(new NativeMenuItemSeparator());
         }
+        menu.Items.Add(Item(L("打开工作台", "Open Workbench"), () => _app.ShowWorkbench()));
         menu.Items.Add(Item(L("打开面板", "Open Panel"), _app.TogglePanel));
         menu.Items.Add(Item(L("打开 AgentIsland", "Open AgentIsland"), _app.OpenAgentIsland));
         menu.Items.Add(Item(L("立即刷新", "Refresh Now"), _engine.RefreshAll));

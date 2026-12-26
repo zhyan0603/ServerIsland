@@ -73,6 +73,13 @@ public sealed class IslandState
 
     public event Action? PageChanged;
     public Action OpenSettings = () => { };
+    public Action OpenWorkbench = () => { };
+    public Action<Guid>? OpenWorkbenchHost;
+    public bool Workbench;
+    public bool WideWorkbench;
+    public bool ShortWorkbench;
+    public string WorkbenchQuery = "";
+    public bool? ExpandedAgentSessions;
     /// 打开设置并切到某一页（如费用页的"设置单价"："billing"）。
     public Action<string> OpenSettingsPage = _ => { };
     public Action Unpinned = () => { };

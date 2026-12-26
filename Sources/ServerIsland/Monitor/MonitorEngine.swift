@@ -6,6 +6,11 @@ import Foundation
 final class MonitorEngine: ObservableObject {
     @Published private(set) var snapshots: [UUID: HostSnapshot] = [:]
     @Published var currentEvent: IslandEvent?
+    /// 历史记录变化计数（用于触发状态栏完成数刷新）。
+    @Published private(set) var historyVersion = 0
+    /// 任务完成脉冲（用于触发状态栏完成动画）。
+    struct CompletionPulse: Equatable { var nonce: Int; var count: Int }
+    @Published private(set) var completionPulse: CompletionPulse?
 
     let store: ConfigStore
     let demo: Bool
@@ -84,6 +89,7 @@ final class MonitorEngine: ObservableObject {
         history = HistoryStore(persist: store.persist && !demo)
         costs = CostLedger(persist: store.persist && !demo)
         phonePush = PhonePush(store: store, demo: demo)
+        history.onChange = { [weak self] in self?.historyVersion += 1 }
     }
 
     // MARK: - 生命周期
@@ -1296,6 +1302,9 @@ final class MonitorEngine: ObservableObject {
         DebugLog.log("提醒：\(event.title) · \(event.subtitle)（弹窗 \(store.settings.islandAlerts) 声音 \(store.settings.soundEnabled)"
                      + (quiet ? " · 勿扰时段" : "") + "）")
         onEvent?(event)
+        if event.kind == .finished && !event.isAgent {
+            triggerCompletionPulse(count: 1)
+        }
         if quiet { return }
         if store.settings.soundEnabled, event.kind != .started {
             SoundPlayer.shared.play(event.kind == .failed ? .failure : (event.kind == .warning ? .warning : .success),
@@ -1558,6 +1567,18 @@ final class MonitorEngine: ObservableObject {
 
     var totalRunning: Int { snapshots.values.reduce(0) { $0 + $1.runningCount } }
     var totalPending: Int { snapshots.values.reduce(0) { $0 + $1.pendingCount } }
+    func completedCount(in window: StatusBarWindow, now: Date = Date(), calendar: Calendar = .current) -> Int {
+        let cutoff = window.cutoff(from: now, calendar: calendar)
+        let ids = store.settings.hosts.filter(\.enabled).map(\.id)
+        return history.completedCount(for: ids, since: cutoff)
+    }
+    func todayCompletedCount(now: Date = Date(), calendar: Calendar = .current) -> Int {
+        completedCount(in: .today, now: now, calendar: calendar)
+    }
+    func triggerCompletionPulse(count: Int = 1) {
+        let next = (completionPulse?.nonce ?? 0) + 1
+        completionPulse = CompletionPulse(nonce: next, count: max(1, count))
+    }
     var hasProblem: Bool { snapshots.values.contains { $0.health.isProblem } }
     var isRefreshing: Bool { snapshots.values.contains { $0.isRefreshing } }
     var isRefreshingAgents: Bool {
@@ -1615,6 +1636,11 @@ final class MonitorEngine: ObservableObject {
         let new = DemoData.snapshot(for: host, tick: demoTick, previous: old)
         snapshots[host.id] = new
         if host.kind.isScheduler, costs.entries.isEmpty { costs.replaceAll(DemoData.costEntries(host: host.id)) }
+        if host.kind.isScheduler, history.entries(for: host.id).isEmpty {
+            let now = Date()
+            history.record(host.id, HistoryEntry(id: "8811912", name: "relax_Li3PS4_pbe", state: "COMPLETED", elapsed: 7560, endedAt: now.addingTimeInterval(-1800)))
+            history.record(host.id, HistoryEntry(id: "8811913", name: "phonon_LiCoO2_222", state: "COMPLETED", elapsed: 2520, endedAt: now.addingTimeInterval(-600)))
+        }
         if demoTick % 30 == 0, host.kind.isScheduler {
             let e = IslandEvent(kind: demoTick % 60 == 0 ? .failed : .finished,
                                 title: demoTick % 60 == 0 ? "eval_mmlu 失败" : "pretrain_7b 已完成",

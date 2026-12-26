@@ -33,6 +33,7 @@ final class PhonePush: ObservableObject {
     /// key 被企业微信拒绝（93000）：暂停推送，直到改 key 或测试成功。
     @Published private(set) var keyRejected = false
     @Published private(set) var hasKey = false
+    let weChatBot: WeChatBotPush
 
     private let store: ConfigStore
     private let demo: Bool
@@ -45,7 +46,12 @@ final class PhonePush: ObservableObject {
         self.store = store
         self.demo = demo
         hasKey = (!demo || Self.demoPush) && Keychain.hasSecret(Self.keychainAccount)
+        weChatBot = WeChatBotPush(demo: demo)
     }
+
+    var weComActive: Bool { settings.enabled && hasKey && !keyRejected }
+    var weChatActive: Bool { settings.wechatEnabled && weChatBot.canPush }
+    var isAnyActive: Bool { weComActive || weChatActive }
 
     private var settings: PhonePushSettings { store.settings.phonePush }
 
@@ -110,7 +116,7 @@ final class PhonePush: ObservableObject {
 
     /// 由 MonitorEngine.flush 调用，传入这一轮的全部任务事件（还没按刘海的提醒设置过滤）。
     func consider(_ batch: [IslandEvent], host: HostConfig, watchedPIDs: Set<String> = []) {
-        guard settings.enabled, hasKey, !keyRejected, !demo || Self.demoPush else { return }
+        guard isAnyActive, !demo || Self.demoPush else { return }
         guard !host.muted else { return }
         let all = store.settings
         let quiet = settings.followQuietHours && all.isQuiet()
@@ -151,7 +157,7 @@ final class PhonePush: ObservableObject {
 
     /// Agent 会话的提醒（AgentMonitor 发现"需要确认 / 回答完了 / 出错"时调用）。
     func agent(_ s: AgentSession) {
-        guard settings.wantsAgents, hasKey, !keyRejected, !demo else { return }
+        guard settings.wantsAgents, isAnyActive, !demo else { return }
         if let hid = s.hostID, store.host(hid)?.muted == true { return }
         let attention = s.state == .attention
         if attention ? !settings.agentAttention : !settings.agentDone { return }
@@ -190,7 +196,13 @@ final class PhonePush: ObservableObject {
         let items = pending
         pending.removeAll()
         let messages = items.count <= 2 && room >= items.count ? items.map(\.text) : [Self.merged(items, hosts: store.settings.hosts)]
-        for m in messages { await send(m, retry: true) }
+        for m in messages {
+            if weComActive { await send(m, retry: true) }
+            if weChatActive {
+                if !weComActive { sentAt.append(Date()) }
+                await weChatBot.send(m, retry: true)
+            }
+        }
     }
 
     // MARK: - 发送

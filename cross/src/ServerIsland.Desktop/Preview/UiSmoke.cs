@@ -117,7 +117,44 @@ public static class UiSmoke
                     Errors.Add($"8-back-to-island: window y={island.Position.Y}, was {_dockedY} before pet mode");
                 return island;
             }),
-            (0.2, "9-settings", () => app.ShowSettings(), () => app.Settings),
+            (0.2, "8a-workbench-server", () => app.ShowWorkbench(false), () =>
+            {
+                if (app.Workbench == null || !app.Workbench.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(t => t.Text == engine.Snapshots[store.Settings.Hosts[0].Id].Jobs.Last().Name))
+                    Errors.Add("Workbench server job list missing");
+                return app.Workbench;
+            }),
+            (0.2, "8b-workbench-agent", () => app.ShowWorkbench(true), () =>
+            {
+                var window = app.Workbench!;
+                var labels = window.GetVisualDescendants().OfType<TextBlock>().ToList();
+                var usage = labels.FirstOrDefault(t => t.Text is "Token 用量" or "Token Usage");
+                var sessions = labels.FirstOrDefault(t => t.Text?.StartsWith("会话 ") == true || t.Text?.StartsWith("Sessions ·") == true);
+                if (usage?.TranslatePoint(default, window) is not { } top ||
+                    sessions?.TranslatePoint(default, window) is not { } bottom || bottom.Y <= top.Y)
+                    Errors.Add("Workbench sessions should appear below token usage");
+                return window;
+            }),
+            (0.2, "8c-workbench-search", () =>
+            {
+                var query = DemoData.AgentSessions.First(s => s.Plan.Total > 0).Plan.Now;
+                app.Workbench!.GetVisualDescendants().OfType<TextBox>().Single().Text = query;
+            }, () =>
+            {
+                var window = app.Workbench!;
+                if (window.State.ExpandedAgentSessions != true || !window.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(t => t.Text is "会话 1" or "Sessions · 1"))
+                    Errors.Add("Searching the current plan step should show one session");
+                return window;
+            }),
+            (0.2, "8d-workbench-clear", () => app.Workbench!.GetVisualDescendants().OfType<TextBox>().Single().Text = "", () =>
+            {
+                if (app.Workbench!.State.ExpandedAgentSessions != null ||
+                    !app.Workbench.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text is "Token 用量" or "Token Usage"))
+                    Errors.Add("Clearing search should restore both sections");
+                return app.Workbench;
+            }),
+            (0.2, "9-settings", () => { app.Workbench?.Close(); app.ShowSettings(); }, () => app.Settings),
         };
         _step = 0;
         void Next()

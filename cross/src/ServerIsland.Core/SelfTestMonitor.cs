@@ -139,10 +139,10 @@ public static class SelfTestMonitor
         var added = ConfigTransfer.Apply(cur, imp, ConfigTransfer.Mode.AddHosts);
         check(added.Hosts.Select(h => h.Alias).SequenceEqual(["a1", "jump", "b1", "c1"]) && added.DefaultInterval == cur.DefaultInterval,
               "导入导出：只添加新的服务器（连接目标相同的跳过），其它设置不动");
-        // Mac 版导出的文件（大写 UUID、日期是距 2001 年的秒数、没有跨平台版专有的字段）
-        var fromMac = ConfigTransfer.Read("""{"hosts":[{"alias":"hpc","id":"0A1B2C3D-0000-4000-8000-000000000001","kind":"slurm"}],"quietHours":true,"quietStart":1320,"quietEnd":420,"starredJobs":[{"hostID":"0A1B2C3D-0000-4000-8000-000000000001","jobID":"9","since":782700000}]}""");
-        check(fromMac.Hosts.Single().Kind == HostKind.Slurm && fromMac.QuietHours && fromMac.QuietLabel == "22:00–07:00" && fromMac.StarredJobs.Single().JobID == "9",
-              "导入导出：读取 Mac 版导出的设置");
+        // Mac 版导出的文件（大写 UUID、日期是距 2001 年的秒数、包含 Mac 专有的 displayMode=statusBar）
+        var fromMac = ConfigTransfer.Read("""{"hosts":[{"alias":"hpc","id":"0A1B2C3D-0000-4000-8000-000000000001","kind":"slurm"}],"displayMode":"statusBar","quietHours":true,"quietStart":1320,"quietEnd":420,"starredJobs":[{"hostID":"0A1B2C3D-0000-4000-8000-000000000001","jobID":"9","since":782700000}]}""");
+        check(fromMac.Hosts.Single().Kind == HostKind.Slurm && fromMac.DisplayMode == DisplayMode.Island && fromMac.QuietHours && fromMac.QuietLabel == "22:00–07:00" && fromMac.StarredJobs.Single().JobID == "9",
+              "导入导出：读取 Mac 版导出的设置（兼容 statusBar 显示方式）");
 
         // —— 配置文件：首次启动 / 正常 / 损坏（先备份） ——
         var dir = Path.Combine(Path.GetTempPath(), "si-config-test-" + Guid.NewGuid().ToString("N"));

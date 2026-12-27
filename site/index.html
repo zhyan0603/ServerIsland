@@ -88,8 +88,8 @@
       <span lang="zh">也有 <a href="#download">Windows 和 Linux 版</a></span><span lang="en">Also on <a href="#download">Windows and Linux</a></span>
     </p>
     <p class="fine">
-      <span lang="zh">免费开源（GPL-3.0）· <span data-dl-req-zh>macOS 14 及以上</span> · v<span class="js-version">0.8.0</span></span>
-      <span lang="en">Free & open source (GPL-3.0) · <span data-dl-req-en>macOS 14+</span> · v<span class="js-version">0.8.0</span></span>
+      <span lang="zh">免费开源（GPL-3.0）· <span data-dl-req-zh>macOS 14 及以上</span> · v<span class="js-version">0.8.1</span></span>
+      <span lang="en">Free & open source (GPL-3.0) · <span data-dl-req-en>macOS 14+</span> · v<span class="js-version">0.8.1</span></span>
     </p>
   </div>
 
@@ -146,8 +146,8 @@
 <!-- Tako -->
 <section class="section tako-section reveal">
   <h2><span lang="zh">还有一只小章鱼</span><span lang="en">And a tiny octopus</span></h2>
-  <p class="section-lead"><span lang="zh">Tako 住在刘海里，心情跟着服务器走：在跑就忙，全完成了就开心，出错了会变红。</span>
-     <span lang="en">Tako lives in the notch and mirrors your servers: busy while jobs run, happy when they finish, red when something fails.</span></p>
+  <p class="section-lead"><span lang="zh">Tako 住在刘海里，心情跟着服务器走；切到桌面小章鱼模式时，还支持薄荷软糖（2.5D）与 2D 像素双风格、视线跟随和左右贴边探头。</span>
+     <span lang="en">Tako lives in the notch and mirrors your servers — and in Desktop Pet mode, switch between Mint Gummy (2.5D) and 2D Pixel styles with pointer gaze and left/right edge auto-peek.</span></p>
   <div class="moods">
     <figure><canvas class="tako" data-mood="idle" data-size="64" width="64" height="64"></canvas><figcaption><span lang="zh">空闲</span><span lang="en">idle</span></figcaption></figure>
     <figure><canvas class="tako" data-mood="working" data-size="64" width="64" height="64"></canvas><figcaption><span lang="zh">在跑</span><span lang="en">working</span></figcaption></figure>
@@ -171,7 +171,7 @@
       <ul class="ticks">
         <li><span lang="zh">读取 ~/.ssh/config，跳板机、密钥都照常生效；也能手动填写</span><span lang="en">Reads ~/.ssh/config — ProxyJump and keys just work, or enter hosts manually</span></li>
         <li><span lang="zh">支持密码、密钥 + 密码、动态口令；登录后连接一直保持</span><span lang="en">Supports passwords, key + password and OTP — log in once, stay connected</span></li>
-        <li><span lang="zh">每台机器可单独暂停、静音、设间隔；macOS / Windows / Linux 均可选桌面小章鱼模式</span><span lang="en">Pause, mute or tune interval per server; desktop pet mode on macOS, Windows &amp; Linux</span></li>
+        <li><span lang="zh">每台机器可单独暂停、静音、设间隔；三端均支持刘海、薄荷软糖桌宠、纯状态栏 / 托盘模式与独立工作台</span><span lang="en">Pause, mute or tune per server; Notch, Mint Gummy desktop pet, Menu Bar / Tray-Only &amp; Workbench on all platforms</span></li>
       </ul>
     </div>
     <figure class="shot"><img data-shot="expanded" alt="ServerIsland expanded panel" loading="lazy"></figure>
@@ -191,8 +191,8 @@
     <div class="feature-text">
       <span class="eyebrow">03</span>
       <h3><span lang="zh">完成、失败或卡住，刘海和手机都会告诉你</span><span lang="en">Alerts in the notch — and on your phone</span></h3>
-      <p><span lang="zh">任务结束时刘海弹出提示，成功和失败是两种不同的提示音；进度长时间不动（阈值可调）也能发卡住提醒。没开作业记录的集群，也会按计算软件的输出判断正常结束还是提前退出。还能只提醒关注（⭐）的任务、设勿扰时段，或通过企业微信推送到手机。</span>
-         <span lang="en">When a job ends, the notch pops up with distinct sounds for success and failure — plus optional stalled-job alerts with a configurable threshold. Even without job accounting, it checks the software's own output. Alert for starred jobs only, set quiet hours, or push to your phone via WeCom.</span></p>
+      <p><span lang="zh">任务结束时刘海弹出提示，成功和失败是两种不同的提示音；进度长时间不动（阈值可调）也能发卡住提醒。没开作业记录的集群，也会按计算软件的输出判断正常结束还是提前退出。还能只提醒关注（⭐）的任务、设勿扰时段，或通过微信龙虾 Bot 扫码 / 企业微信推送到手机。</span>
+         <span lang="en">When a job ends, the notch pops up with distinct sounds for success and failure — plus optional stalled-job alerts with a configurable threshold. Even without job accounting, it checks the software's own output. Alert for starred jobs only, set quiet hours, or push to your phone via WeChat ClawBot QR scan or WeCom.</span></p>
     </div>
     <figure class="shot stack">
       <img data-shot="toast" alt="Finished alert" loading="lazy">
@@ -203,9 +203,9 @@
   <div class="feature flip reveal">
     <div class="feature-text">
       <span class="eyebrow">04</span>
-      <h3><span lang="zh">点开就是详情、曲线、日志和费用</span><span lang="en">Details, curves, logs and cost — one click away</span></h3>
-      <p><span lang="zh">作业信息、工作目录、实时刷新的日志末尾与训练 / 收敛曲线，一键复制路径、<code>tail -f</code> 或在终端打开目录；开启计费后按分区单价估算机时花费。取消任务默认关闭；打开后也要长按、二次确认，执行前还会在服务器上再核对一遍。</span>
-         <span lang="en">Job info, working directory, live log tail and training / convergence curves; copy the path, a <code>tail -f</code> command or open a terminal in one click, and optionally estimate compute costs per partition. Cancelling is off by default — and takes a long press, confirmation and a server-side re-check.</span></p>
+      <h3><span lang="zh">点开就是详情、曲线、工作台和「给 AI」排障</span><span lang="en">Details, curves, Workbench &amp; "For AI" diagnostics</span></h3>
+      <p><span lang="zh">作业信息、工作目录、实时刷新的日志末尾与训练 / 收敛曲线，一键复制路径、<code>tail -f</code> 或点「给 AI」复制 Markdown 排障上下文；打开独立工作台可看单机大屏、预计完成时间轴 / 日历与费用估算。取消任务默认关闭，开启后也需长按、二次确认并由服务器核对。</span>
+         <span lang="en">Job info, working directory, live log tail and training / convergence curves — copy paths, <code>tail -f</code>, or click "For AI" for Markdown diagnostics. Open the Workbench window for single-host dashboards, Finish Schedule Gantt / calendar and cost estimates. Cancelling stays off by default with a three-step safety check.</span></p>
     </div>
     <figure class="shot"><img data-shot="detail-confirm" alt="Job detail with cancel confirmation" loading="lazy"></figure>
   </div>
@@ -361,7 +361,7 @@
   </span>
 </footer>
 
-<script src="js/config.js?v=20261213b"></script>
+<script src="js/config.js?v=20261227a"></script>
 <script src="js/tako.js?v=20261213b"></script>
 <script src="js/main.js?v=20261213b"></script>
 <script async src="//busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script>

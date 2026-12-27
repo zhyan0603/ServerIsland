@@ -82,9 +82,10 @@
         <div class="feat"><b><span lang="zh">真实的计算进度</span><span lang="en">Real progress</span></b><p><span lang="zh">NEP、WPT、HyFF、TorchNEP、MACE、DeePMD-kit、GPUMD、VASP、LAMMPS 自动识别，显示进度、速度、预计剩余时间和曲线。</span><span lang="en">NEP, WPT, HyFF, TorchNEP, MACE, DeePMD-kit, GPUMD, VASP and LAMMPS are recognised automatically, with progress, speed, ETA and curves.</span></p></div>
         <div class="feat"><b><span lang="zh">听得见的提醒</span><span lang="en">Alerts you can hear</span></b><p><span lang="zh">完成和失败不同的提示音；没有作业记录的集群也能判断是正常结束还是提前退出。</span><span lang="en">Different sounds for success and failure; it can tell a clean finish from an early exit even without job accounting.</span></p></div>
         <div class="feat"><b><span lang="zh">安全，轻量</span><span lang="en">Safe and light</span></b><p><span lang="zh">服务器上什么都不装，每次刷新一个 SSH 通道；取消任务要三道确认；密码默认不保存。</span><span lang="en">Nothing installed on servers, one SSH channel per refresh, a three-step cancel, passwords not stored by default.</span></p></div>
-        <div class="feat"><b><span lang="zh">离开电脑也知道</span><span lang="en">Away from your desk</span></b><p><span lang="zh">给重要的任务点个 ☆，结束或失败时推送到手机的企业微信 / 微信。</span><span lang="en">Star the jobs that matter and get a WeCom / WeChat message on your phone when they finish or fail.</span></p></div>
+        <div class="feat"><b><span lang="zh">离开电脑也知道</span><span lang="en">Away from your desk</span></b><p><span lang="zh">给重要的任务点个 ☆，结束或失败时通过微信龙虾 Bot（个人微信扫码）或企业微信推送到手机。</span><span lang="en">Star the jobs that matter and get pushed on your phone via WeChat ClawBot (personal WeChat QR scan) or WeCom when they finish or fail.</span></p></div>
         <div class="feat"><b><span lang="zh">花了多少钱</span><span lang="en">What it cost</span></b><p><span lang="zh">按分区填单价，按调度系统分配的资源估算每个作业、每天、每月的费用。</span><span lang="en">Set a price per partition and see estimated costs per job, per day and per month from what the scheduler allocated.</span></p></div>
         <div class="feat"><b>AgentIsland</b><p><span lang="zh">一键切换查看本机（CC Switch / 本地日志）与远端服务器的 AI 编程助手 Token 用量、模型费用与性能、实时会话和计划进度。</span><span lang="en">Switch modes to inspect local (CC Switch / logs) and remote AI coding agent usage, model cost &amp; speed, live sessions and task plans.</span></p></div>
+        <div class="feat"><b><span lang="zh">独立工作台与一键给 AI 排障</span><span lang="en">Workbench &amp; "For AI" diagnostics</span></b><p><span lang="zh">大屏卡片 / 列表总览、单机仪表盘、预计完成时间轴 / 日历与浅深双主题；任务详情和失败历史支持一键复制 Markdown 排障上下文给 AI。</span><span lang="en">Standalone Workbench with card/list views, single-host dashboard, Finish Schedule Gantt / calendar and Light/Dark themes — plus one-click "For AI" Markdown diagnostics on job details and failures.</span></p></div>
         <div class="feat"><b><span lang="zh">7 天历史与失败线索</span><span lang="en">7-day history &amp; failure clues</span></b><p><span lang="zh">跨服务器保留 7 天已完成与失败记录，汇总通过率、总用时与估算费用，失败任务可直接展开日志末尾。</span><span lang="en">Cross-server 7-day history with pass rate, total time and cost summaries, plus expandable failure log tails.</span></p></div>
       </div>
       <figure class="shot"><img data-shot="expanded" alt="Expanded panel with a Slurm cluster and a GPU workstation" loading="lazy"></figure>
@@ -199,8 +200,8 @@
       <figure class="shot"><img data-shot="toast-failed" alt="Failed alert" loading="lazy"></figure>
 
       <h3 id="push"><span lang="zh">推送到手机</span><span lang="en">Phone push</span></h3>
-      <p><span lang="zh">在 设置 → 手机推送 里粘贴企业微信群机器人的 Webhook 地址，任务结束、失败时由电脑发一条消息到群里，手机上的企业微信（开了"微信插件"的话普通微信也行）就会收到。手机不连服务器、不耗电；电脑睡眠时不推送。</span>
-         <span lang="en">Paste a WeCom group bot's webhook under Settings → Phone Push and your computer posts a message when jobs finish or fail; your phone gets it in WeCom (or in WeChat, with WeCom's WeChat plugin). The phone never connects to your servers and uses no battery for it; nothing is sent while the computer sleeps.</span></p>
+      <p><span lang="zh">在 设置 → 手机推送 里，既可以扫码绑定<b>微信龙虾 Bot（iLink）</b>直接推给个人微信，也可以粘贴<b>企业微信群机器人</b>的 Webhook（两者可并行启用）。任务结束、失败时由电脑发消息，手机不连服务器、不耗电；电脑睡眠时不推送。</span>
+         <span lang="en">Under Settings → Phone Push, you can bind personal WeChat via QR scan with <b>WeChat ClawBot (iLink)</b>, paste a <b>WeCom group bot</b> webhook, or enable both in parallel. Your computer sends messages when jobs finish or fail — your phone never connects to your servers and uses no battery; nothing is sent while the computer sleeps.</span></p>
       <ul>
         <li><span lang="zh"><b>默认只推送关注的任务</b>：平时人在电脑前看刘海就够了，要离开、或者有重要的任务时点个 ☆。也可以推送全部任务，或者和刘海提醒一样；完成、失败、结果未知、开始运行、磁盘警告、以及 AI 编程助手的 Agent 提醒都能单独开关。</span>
             <span lang="en"><b>Starred jobs only by default</b>: at your desk the island is enough; star the jobs you care about before you step away. You can also push all jobs or follow the island's alert settings, and switch finished, failed, unknown, started, disk warnings and AI agent alerts on or off.</span></li>
@@ -221,8 +222,8 @@
             <span lang="en"><b>Details</b> from <code>scontrol</code> (or <code>sacct</code> for long-finished jobs) and <code>/proc</code>: state, times, nodes, resources, working directory, full command.</span></li>
         <li><span lang="zh"><b>日志末尾</b>：自动找到作业的 StdOut / StdErr，或进程输出重定向到的文件，每 4 秒刷新最后 40 行；报错行标红，警告标黄。输出直接打到终端（tmux / screen）时会告诉你为什么读不到。</span>
             <span lang="en"><b>Log tail</b>: finds the job's StdOut / StdErr or the file a process writes to and refreshes the last 40 lines every 4 s, with errors in red and warnings in amber. If output goes to a terminal (tmux / screen), it tells you why there's nothing to read.</span></li>
-        <li><span lang="zh"><b>一键复制</b>：作业号、路径、完整命令，以及一条可以在终端里实时看日志的 <code>ssh … tail -f</code> 命令；还可以直接在终端里 ssh 到工作目录。</span>
-            <span lang="en"><b>One-click copies</b> of IDs, paths, full commands and a ready <code>ssh … tail -f</code> command — or open a terminal straight into the working directory.</span></li>
+        <li><span lang="zh"><b>一键复制与「给 AI」排障</b>：作业号、路径、完整命令和 <code>ssh … tail -f</code> 均可一键复制，或直接打开终端到工作目录；在详情页和失败历史里点<b>给 AI</b>，还能零额外 SSH 复制包含作业元信息、计算进度和日志 / 报错末尾的 Markdown 排障上下文。</span>
+            <span lang="en"><b>One-click copies &amp; "For AI" diagnostics</b>: copy IDs, paths, full commands and a ready <code>ssh … tail -f</code> command, or open a terminal straight into the folder. Click <b>For AI</b> on Job Details or failed History entries to copy Markdown diagnostics (metadata, progress and log/error tail) with zero extra SSH calls.</span></li>
         <li><span lang="zh"><b>取消</b>：默认关闭，按服务器开启；按住 1.5 秒 → 再确认一次（写明要执行的命令）→ 服务器上核对任务名称、所有者和启动时间，对不上就不执行。进程先发 TERM，没退出可以再强制结束。</span>
             <span lang="en"><b>Cancel</b>: off by default, enabled per server; hold 1.5 s → confirm (the exact command is shown) → the server re-checks name, owner and start time and refuses on any mismatch. Processes get TERM first, with a force-kill if they don't exit.</span></li>
       </ul>
@@ -257,7 +258,7 @@
 
     <section id="tako">
       <h2>Tako</h2>
-      <p><span lang="zh">刘海里的像素小章鱼，心情跟着服务器走：</span><span lang="en">The pixel octopus in the notch mirrors your servers:</span></p>
+      <p><span lang="zh">刘海和菜单栏保留像素小章鱼，心情跟着服务器走；桌面小章鱼模式还可切换到<b>薄荷软糖（2.5D）</b>风格，支持小 / 中 / 大尺寸、视线跟随、拖拽回弹、双击转圈、内置状态道具（机柜灯、沙漏、完成打印机、报错火花），以及左右边缘贴边半隐藏：</span><span lang="en">The notch and menu bar keep pixel art Tako mirroring your servers; Desktop Pet mode also offers the <b>Mint Gummy (2.5D)</b> style with Small / Medium / Large sizes, pointer gaze, drag bounce, double-click spin, built-in status props (rack lights, hourglass, checkmark printer, sparking rack) and optional left/right Edge Auto-Peek:</span></p>
       <div class="moods">
         <figure><canvas class="tako" data-mood="idle" data-size="48" width="48" height="48"></canvas><figcaption><span lang="zh">空闲，偶尔眨眼</span><span lang="en">idle, blinks</span></figcaption></figure>
         <figure><canvas class="tako" data-mood="working" data-size="48" width="48" height="48"></canvas><figcaption><span lang="zh">有任务在跑</span><span lang="en">jobs running</span></figcaption></figure>
@@ -271,7 +272,7 @@
       <h2><span lang="zh">三个平台</span><span lang="en">Three platforms</span></h2>
       <table>
         <tr><th></th><th>macOS</th><th>Windows</th><th>Linux</th></tr>
-        <tr><td><span lang="zh">显示</span><span lang="en">Display</span></td><td><span lang="zh">贴着刘海的灵动岛，或可拖动的桌面小章鱼</span><span lang="en">Island around the notch, or a draggable desktop pet</span></td><td colspan="2"><span lang="zh">屏幕顶部的灵动岛，或桌面小章鱼（可拖动）；托盘图标</span><span lang="en">Island at the top of the screen or a draggable desktop pet; tray icon</span></td></tr>
+        <tr><td><span lang="zh">显示</span><span lang="en">Display</span></td><td><span lang="zh">贴着刘海的灵动岛、可拖动桌面小章鱼（薄荷软糖 / 像素）、纯状态栏计数，以及独立工作台</span><span lang="en">Notch island, draggable desktop pet (Mint Gummy / Pixel), menu-bar-only counters &amp; Workbench</span></td><td colspan="2"><span lang="zh">顶部灵动岛、可拖动桌面小章鱼（薄荷软糖 / 像素）、仅托盘模式，以及独立工作台</span><span lang="en">Top island, draggable desktop pet (Mint Gummy / Pixel), tray-only mode &amp; Workbench</span></td></tr>
         <tr><td>SSH</td><td><span lang="zh">系统 ssh，复用连接</span><span lang="en">System ssh, shared connection</span></td><td><span lang="zh">内置 SSH（读取 .ssh\config 和 known_hosts），也可以改用系统 ssh</span><span lang="en">Built-in SSH (reads .ssh\config and known_hosts), or the system ssh</span></td><td><span lang="zh">系统 ssh，复用连接</span><span lang="en">System ssh, shared connection</span></td></tr>
         <tr><td><span lang="zh">提醒</span><span lang="en">Alerts</span></td><td><span lang="zh">弹窗、提示音、系统通知、手机推送</span><span lang="en">Pop-up, sounds, notifications, phone push</span></td><td><span lang="zh">弹窗、提示音、手机推送</span><span lang="en">Pop-up, sounds, phone push</span></td><td><span lang="zh">弹窗、提示音、系统通知、手机推送</span><span lang="en">Pop-up, sounds, notifications, phone push</span></td></tr>
         <tr><td><span lang="zh">配置</span><span lang="en">Settings file</span></td><td colspan="3"><span lang="zh">同一种格式，可以互相拷贝</span><span lang="en">Same format everywhere — copy it across</span></td></tr>
@@ -305,7 +306,7 @@
   </span>
 </footer>
 
-<script src="js/config.js?v=20261213b"></script>
+<script src="js/config.js?v=20261227a"></script>
 <script src="js/tako.js?v=20261213b"></script>
 <script src="js/main.js?v=20261213b"></script>
 <script async src="//busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script>

@@ -9,11 +9,6 @@ enum SelfTestMonitor {
               && IslandLayout.prefersAgentMode(running: 0, states: [.attention])
               && !IslandLayout.prefersAgentMode(running: 0, states: [.done, .error]),
               "刘海默认页：有服务器任务时优先服务器，空闲时显示正在工作或待处理的 Agent")
-        let left = NotchGeometry(notchWidth: 180, notchHeight: 32, hasNotch: true, screenFrame: .zero, wingsOnLeft: true)
-        let collapsed = IslandLayout.spec(mode: .collapsed, geometry: left, contentHeight: 0)
-        check(collapsed.offsetX + collapsed.size.width / 2 == left.notchWidth / 2
-              && IslandLayout.spec(mode: .expanded, geometry: left, contentHeight: 0).offsetX == 0,
-              "刘海让位：收起时右边界与硬件刘海对齐，展开时仍居中")
         do {
             let decoded = try? JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
             var light = AppSettings(); light.workbenchTheme = .light

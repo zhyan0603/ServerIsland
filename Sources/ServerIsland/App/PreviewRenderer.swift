@@ -34,12 +34,11 @@ enum PreviewRenderer {
         /// bare：不画桌面，只留黑色的岛（透明背景），README 截图用，之后裁掉透明边。
         func shot(_ name: String, hovering: Bool, width: CGFloat = 820, height: CGFloat,
                   bare: Bool = false, floating: Bool = false, agentMode: Bool = false,
-                  agentTab: AgentIslandPage.Tab = .usage, wingsOnLeft: Bool = false) {
+                  agentTab: AgentIslandPage.Tab = .usage) {
             let vm = IslandViewModel()
             vm.geometry = floating
                 ? NotchGeometry(notchWidth: 0, notchHeight: 32, hasNotch: false, screenFrame: geometry.screenFrame)
                 : geometry
-            vm.geometry.wingsOnLeft = wingsOnLeft
             vm.floating = floating
             vm.hovering = hovering
             vm.isAgentMode = agentMode
@@ -171,8 +170,6 @@ enum PreviewRenderer {
         }
 
         shot("collapsed", hovering: false, height: 120)
-        shot("collapsed-left", hovering: false, width: 1080, height: 120, wingsOnLeft: true)
-        shot("agents-collapsed-left", hovering: false, width: 1080, height: 120, agentMode: true, wingsOnLeft: true)
         engine.currentEvent = IslandEvent(kind: .finished, title: L("NEP 训练完成", "NEP training finished"),
                                           subtitle: L("20,000 代 · nep-train", "20,000 gen · nep-train"),
                                           hostName: L("4090 工作站", "4090 Workstation"))

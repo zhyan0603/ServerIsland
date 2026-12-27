@@ -25,7 +25,7 @@
   <a href="https://github.com/zhyan0603/ServerIsland/graphs/contributors"><img src="https://img.shields.io/github/contributors/zhyan0603/ServerIsland?style=flat-square&color=brightgreen&label=Contributors" alt="Contributors"></a>
 </p>
 
-<p style="text-align: justify;"><strong>ServerIsland</strong> puts your remote computations in the MacBook notch — or on your desktop as a draggable Tako pet across macOS, Windows and Linux. It watches Slurm and PBS clusters and plain Linux servers over SSH and shows your jobs, GPUs and the <em>live progress</em> of VASP, LAMMPS, GPUMD, NEP and more in a Dynamic-Island-style panel, plus a built-in <strong>AgentIsland</strong> mode for local and remote AI coding agent usage and live sessions — with nothing installed on the server. It is built for people who spend their days in computational materials science, chemistry and physics, and are tired of typing <code>squeue</code> and <code>tail -f</code> every twenty minutes.</p>
+<p style="text-align: justify;"><strong>ServerIsland</strong> puts your remote computations in the MacBook notch — or on your desktop as a draggable Tako pet, compact menu-bar / tray counters, or a full Workbench window across macOS, Windows and Linux. It watches Slurm and PBS clusters and plain Linux servers over SSH and shows your jobs, GPUs and the <em>live progress</em> of VASP, LAMMPS, GPUMD, NEP and more in a Dynamic-Island-style panel, plus a built-in <strong>AgentIsland</strong> mode for local and remote AI coding agent usage and live sessions — with nothing installed on the server. It is built for people who spend their days in computational materials science, chemistry and physics, and are tired of typing <code>squeue</code> and <code>tail -f</code> every twenty minutes.</p>
 
 <p align="center">
   <a href="https://zhyan0603.github.io/ServerIsland/"><img src="./docs/hero-en.png" width="100%" alt="ServerIsland: the collapsed notch, a 'NEP training finished' alert, and the expanded panel with one card per server"></a>
@@ -34,19 +34,20 @@
 
 ## Features
 
-- **Every Server at a Glance**: Hover the notch to see one card per server — running / pending counts, CPU, memory and GPUs. Idle servers fold into a single line, and both Notch / Island and Desktop Pet modes are supported.
+- **Every Server at a Glance**: Hover the notch to see one card per server — running / pending counts, CPU, memory and GPUs. Idle servers fold into a single line, with three display modes across macOS, Windows and Linux: **Notch / Island**, **Desktop Pet**, and **Menu Bar / Tray-Only** (custom metric order, completed time window, completion highlight pulse, and optional pop-up on errors).
+- **Full Workbench & Copy Diagnostics for AI**: Open a dedicated Workbench window for card/list overviews, single-host dashboards, a **Finish Schedule** Gantt timeline & 7/14/28-day calendar, Light/Dark/System themes, quick filters and keyboard shortcuts. Click **For AI** on Job Details or failed History error tails to copy clean Markdown diagnostics with zero extra SSH calls.
 - **Built-in AgentIsland**: Flip a switch in the header to view local (CC Switch / local logs) and remote (read-only SSH) AI coding agent token usage, 24h / 7d / 30d trends, model cost and performance, plus live sessions and plan checklists for Claude Code, Codex, OpenCode, Antigravity and more.
 - **Real Progress, Not Just "RUNNING"**: Detects NEP, WPT, HyFF, TorchNEP, MACE, DeePMD-kit, GPUMD, VASP and LAMMPS from the job's working directory and shows progress, speed and ETA, plus loss curves, VASP relaxation energy / max-force curves and NEB barrier profiles.
 - **Slurm and PBS Done Right**: Job arrays as one segmented bar, pending reasons in plain words, free CPUs / GPUs / DCUs per Slurm partition (sortable by GPU / CPU with a Free Only filter), and 7 days of cross-server history with working folders and failure log previews. PBS Pro, OpenPBS and Torque work too.
 - **Only What You Care About**: Limit a server to jobs and processes under certain folders, e.g. `~/projects/LLZO`.
 - **Alerts You Can Hear**: A notch pop-up with distinct sounds for success and failure, plus configurable stalled-job alerts (30m – 4h) — it can tell a clean finish from an early exit even without Slurm accounting. Alert for starred jobs only, set quiet hours, and toggle Agent desktop alerts per event (hover to jump straight to Sessions).
-- **On Your Phone, Too**: Paste a WeCom group bot's webhook and starred jobs (or all of them) send a detailed message to WeCom / WeChat when they finish or fail — sent by your computer, so your phone never connects to the servers.
+- **On Your Phone, Too**: Supports both **WeChat ClawBot (personal WeChat QR scan)** and **WeCom group bot webhooks** in parallel, sending detailed alerts from your computer when starred (or all) jobs finish or fail — your phone never connects to the servers, and credentials live only in the system keychain / credential store.
 - **What It Cost**: Set a price per partition and see estimated costs per job, per day and per month from what the scheduler allocated.
 - **Your Own Programs, Too**: Write a custom rule (a file name + a keyword or regex) and test it against a real directory right from Settings.
 - **Zero Footprint**: No agent, no daemon, no root. One SSH channel per server per poll, reusing a single connection; your `~/.ssh/config` just works — or type the address, user, port and key into Settings if you never wrote one.
 - **Any Login**: Key, password, key + password, or one-time codes, optionally through one or more jump hosts — each hop asks and reports errors on its own.
 - **Safe by Default**: Cancelling is off unless enabled per server, and then needs a long press, a confirmation and a server-side re-check. Passwords and one-time codes are typed into a native dialog and not stored by default; tick “Remember” to keep a password in the system keychain (one-time codes are never stored).
-- **Tako**: A pixel octopus lives in the notch — busy while jobs run, happy when they finish, red when something breaks.
+- **Tako**: Pixel art in the notch and menu bar, plus a draggable desktop pet in **Mint Gummy (2.5D)** or **2D Pixel** style with Small / Medium / Large sizes, gaze following, drag bounce, double-click spin, built-in status props, a right-click menu and optional left/right Edge Auto-Peek.
 
 ## Supported Software
 
@@ -98,7 +99,7 @@ Download the package for your platform from **[Releases](https://github.com/zhya
 - **Windows**: unzip anywhere and double-click `ServerIsland.exe`. If you see "Windows protected your PC", click **More info → Run anyway**.
 - **Linux**: `tar xzf ServerIsland-*.tar.gz && ./ServerIsland`. On GNOME, install the AppIndicator extension so the tray icon shows up.
 
-macOS, Windows and Linux all support switching between the Notch / Island and the draggable Desktop Pet Tako (*Settings → General → Display Style*) — handy on external displays or non-notch screens, with a menu-bar / tray icon either way.
+macOS, Windows and Linux all support switching between **Notch / Island**, the draggable **Desktop Pet Tako** (Mint Gummy / 2D Pixel), and **Menu Bar / Tray-Only** mode (*Settings → General → Display Mode*), plus opening the standalone **Workbench** window anytime.
 
 ## Usage
 

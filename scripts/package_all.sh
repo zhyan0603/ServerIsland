@@ -28,7 +28,7 @@ echo "━━ 3/3 替换本机的 Mac 版"
 ./scripts/install_local.sh --no-build
 
 echo
-echo "安装包（版本 $V）："
+echo "安装包（版本 ${V}）："
 for f in "build/ServerIsland-$V.dmg" "build/ServerIsland-$V-win-x64.zip" "build/ServerIsland-$V-linux-x64.tar.gz"; do
   printf '  %-42s %6s  %s\n' "$f" "$(du -h "$f" | cut -f1)" "$(shasum -a 256 "$f" | cut -d' ' -f1)"
 done

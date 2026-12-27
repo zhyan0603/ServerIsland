@@ -25,7 +25,7 @@
   <a href="https://github.com/zhyan0603/ServerIsland/graphs/contributors"><img src="https://img.shields.io/github/contributors/zhyan0603/ServerIsland?style=flat-square&color=brightgreen&label=Contributors" alt="Contributors"></a>
 </p>
 
-<p style="text-align: justify;"><strong>ServerIsland</strong> 把你的远程计算装进 MacBook 的刘海里，也可以变成可拖动的桌面小章鱼（macOS、Windows、Linux 均支持）。它通过 SSH 查看 Slurm、PBS 集群和普通 Linux 服务器，把作业、GPU 占用，以及 VASP、LAMMPS、GPUMD、NEP 等软件的<em>实时进度</em>放进一个"灵动岛"式的面板，并内置一键切换的 <strong>AgentIsland</strong> 面板用于查看本机与远端 AI 编程助手的 Token 用量与实时会话——服务器上什么都不用装。它为每天和计算材料、计算化学、计算物理打交道的人而做，让你不用再每隔二十分钟敲一遍 <code>squeue</code> 和 <code>tail -f</code>。</p>
+<p style="text-align: justify;"><strong>ServerIsland</strong> 把你的远程计算装进 MacBook 的刘海里，也可以变成可拖动的桌面小章鱼、精简的状态栏 / 托盘计数，或展开成独立的工作台窗口（macOS、Windows、Linux 均支持）。它通过 SSH 查看 Slurm、PBS 集群和普通 Linux 服务器，把作业、GPU 占用，以及 VASP、LAMMPS、GPUMD、NEP 等软件的<em>实时进度</em>放进一个"灵动岛"式的面板，并内置一键切换的 <strong>AgentIsland</strong> 面板用于查看本机与远端 AI 编程助手的 Token 用量与实时会话——服务器上什么都不用装。它为每天和计算材料、计算化学、计算物理打交道的人而做，让你不用再每隔二十分钟敲一遍 <code>squeue</code> 和 <code>tail -f</code>。</p>
 
 <p align="center">
   <a href="https://zhyan0603.github.io/ServerIsland/"><img src="./docs/hero-zh.png" width="100%" alt="ServerIsland：收起的刘海、“NEP 训练完成”提醒，以及每台服务器一张卡片的展开面板"></a>
@@ -34,19 +34,20 @@
 
 ## 功能
 
-- **一眼看完所有服务器**：鼠标移到刘海上，每台服务器一张卡片：运行数、排队数、CPU、内存、GPU。空闲的机器自动合并成一行；支持刘海 / 灵动岛与桌面小章鱼两种显示方式。
+- **一眼看完所有服务器**：鼠标移到刘海上，每台服务器一张卡片：运行数、排队数、CPU、内存、GPU。空闲的机器自动合并成一行；支持**刘海 / 灵动岛**、**桌面小章鱼**与**纯状态栏 / 托盘**三种显示方式（状态栏支持自定义指标顺序、完成时间窗、完成薄荷绿呼吸动效与异常自动弹窗）。
+- **独立工作台（Workbench）与一键排障给 AI**：从刘海或菜单栏打开大屏工作台，支持卡片 / 列表总览、单机仪表盘、**预计完成排期**（甘特时间轴与 7/14/28 天日历）、浅色 / 深色 / 跟随系统主题与快捷筛选 / 快捷键；在任务详情与失败历史里点一下「给 AI」，即可零额外 SSH 复制结构化 Markdown 排障上下文。
 - **内置 AgentIsland**：点一下顶部切换，在同一个刘海里查看本机（CC Switch / 本地日志）和远端服务器（只读 SSH）的 AI 编程助手 Token 用量、24 小时 / 7 天 / 30 天趋势、模型费用与性能，以及 Claude Code、Codex、OpenCode、Antigravity 等工具的实时会话和计划进度。
 - **真实进度，而不只是 "RUNNING"**：按工作目录里的文件识别 NEP、WPT、HyFF、TorchNEP、MACE、DeePMD-kit、GPUMD、VASP、LAMMPS，显示进度、速度和剩余时间，还有 loss 曲线，VASP 结构优化的能量 / 最大力曲线与 NEB 能垒图。
 - **好好对待 Slurm 和 PBS**：数组作业合并成一条分段进度条；排队原因翻译成人话；按需查看 Slurm 各分区的空闲 CPU / GPU / DCU（支持按 GPU / CPU 排序和仅看有空闲）；保留 7 天跨服务器历史记录，带工作目录和失败日志末尾预览。PBS Pro、OpenPBS、Torque 也支持。
 - **只看你关心的**：可以让一台服务器只显示某些目录（比如 `~/projects/LLZO`）下的作业和进程。
 - **听得见的提醒**：刘海弹窗，成功和失败是两种提示音，进度长时间不动（30 分钟 – 4 小时可调）也能发卡住提醒；就算集群没开作业记录，也能分辨正常结束还是提前退出。支持只提醒关注的任务、勿扰时段，以及可分项勾选的 Agent 桌面提醒（弹窗悬停直达会话页）。
-- **手机上也能收到**：粘贴企业微信群机器人的 Webhook，关注的任务（或全部任务）结束、失败时，会给企业微信 / 微信发一条详细的消息。消息由电脑发出，手机不连服务器。
+- **手机上也能收到**：同时支持**微信龙虾 Bot（个人微信扫码绑定）**与**企业微信群机器人 Webhook** 两条推送渠道，关注的任务（或全部任务）结束、失败时由电脑发送详细消息，手机不连服务器；凭据只存系统钥匙串 / 凭据库。
 - **花了多少钱**：按分区填单价，按调度系统分配的资源估算每个作业、每天、每月的费用。
 - **你自己的程序也行**：写一条自定义规则（文件名 + 关键字或正则），在设置里就能对着服务器上的真实目录当场测试。
 - **服务器上零负担**：不装 agent、不跑守护进程、不要 root。每台机器每轮一个 SSH 通道，并复用同一条连接；`~/.ssh/config` 照常生效，没写过也可以在设置里直接填地址、用户名、端口和私钥。
 - **各种登录方式**：密钥、密码、密钥 + 密码、动态口令都支持；可以经过一级或多级跳板机，每一跳分别询问、分别报错。
 - **默认就安全**：取消任务默认关闭，要按服务器单独打开；打开后也要长按、二次确认，执行前还会在服务器上再核对一次。密码 / 动态口令用原生对话框输入，默认不保存；勾选“记住密码”时只存进系统钥匙串（动态口令从不保存）。
-- **Tako**：刘海里住着一只像素小章鱼，任务在跑时手舞足蹈，完成了开心蹦跶，出错了会变红。
+- **Tako**：刘海和菜单栏住着像素小章鱼，桌面小章鱼还提供**薄荷软糖（2.5D）**与 **2D 像素**两种风格、小 / 中 / 大三档尺寸、视线跟随、拖拽回弹、双击转圈、内置状态道具，以及左右边缘贴边半隐藏。
 
 ## 支持的计算软件
 
@@ -98,7 +99,7 @@
 - **Windows**：解压到任意位置，双击 `ServerIsland.exe`。如果出现"Windows 已保护你的电脑"，点 **更多信息 → 仍要运行**。
 - **Linux**：`tar xzf ServerIsland-*.tar.gz && ./ServerIsland`。GNOME 需要装 AppIndicator 扩展才能看到托盘图标。
 
-macOS、Windows 和 Linux 都支持在 *设置 → 通用 → 显示方式* 中切换“刘海 / 灵动岛”和可拖动的“桌面小章鱼 Tako”，外接显示器或无刘海屏幕同样顺手，且均有菜单栏 / 托盘图标。
+macOS、Windows 和 Linux 都支持在 *设置 → 通用 → 显示方式* 中切换“刘海 / 灵动岛”、可拖动的“桌面小章鱼 Tako”（薄荷软糖 / 2D 像素）和“状态栏 / 仅托盘”三种形态，也可随时打开独立的“工作台”大屏窗口。
 
 ## 使用
 

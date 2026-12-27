@@ -1,10 +1,15 @@
 # Changelog
 
+## v0.8.1 — 2026-12-27
+
+- **macOS notch symmetry fix**: removed the automatic left-shift collapsed layout so the collapsed island always stays symmetrically centered around the hardware notch instead of falsely shifting left due to macOS status-bar layer windows.
+- **Docs & website**: updated `README.md`, `README.en.md` and the website (home page, user guide and feature tour) to cover Workbench, Finish Schedule, Copy Diagnostics for AI, WeChat ClawBot QR push, Menu Bar / Tray-Only display mode, and Mint Gummy Tako.
+
 ## v0.8.0 — 2026-12-26
 
 - **Mint Gummy Tako Desktop Pet (macOS, Windows & Linux)**
   - Choose `Mint Gummy` or `2D Pixel` in Settings or the pet’s right-click menu. The new 2.5D style has a rounded silhouette, soft highlights and short waving arms. Tako looks toward the pointer, tilts when dragged, bounces on landing and spins when petted, and rotates between built-in status props (server rack lights when running, amber hourglass when queued, checkmark printer on completion, and sparking rack on failure) alongside keyboard/coffee/sleep/star poses. The notch and menu bar keep their original pixel art.
-  - Added desktop pet **size presets** (`Small` / `Medium` / `Large`), **right-click context menu** (Open Workbench, Switch ServerIsland ↔ AgentIsland, Refresh Now, Pet Tako, Style/Size/Edge Auto-Peek/Display Mode, Settings), and optional **Edge Auto-Peek** (tucks halfway off left/right/bottom screen edges when idle and slides out on hover, pin, or alerts).
+  - Added desktop pet **size presets** (`Small` / `Medium` / `Large`), **right-click context menu** (Open Workbench, Switch ServerIsland ↔ AgentIsland, Refresh Now, Pet Tako, Style/Size/Edge Auto-Peek/Display Mode, Settings), and optional **Edge Auto-Peek** (tucks halfway off left/right screen edges when idle and slides out on hover, pin, or alerts).
 - **WeChat ClawBot (iLink) phone push channel (macOS, Windows & Linux)** ([#10](https://github.com/zhyan0603/ServerIsland/pull/10)): bind personal WeChat via QR scan alongside WeCom webhooks, with credentials stored only in the system keychain / credential store and an inline QR renderer.
 - **Menu Bar / Tray-Only display mode (macOS, Windows & Linux)** ([#11](https://github.com/zhyan0603/ServerIsland/pull/11)): compact status counters with configurable completed time window and optional pop-up on job failures or server errors.
 - **Workbench Phase 2 & productivity upgrades (macOS, Windows & Linux)**:

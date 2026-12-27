@@ -180,6 +180,7 @@
         <tr><th><span lang="zh">位置</span><span lang="en">Where</span></th><th><span lang="zh">作用</span><span lang="en">What it does</span></th></tr>
         <tr><td><span lang="zh">顶部 ServerIsland ⇆</span><span lang="en">Top ServerIsland ⇆</span></td><td><span lang="zh">在 ServerIsland（服务器）与 AgentIsland（AI 助手）之间切换</span><span lang="en">Switch between ServerIsland (servers) and AgentIsland (AI agents)</span></td></tr>
         <tr><td><span lang="zh">顶部 ☰ / 🪙</span><span lang="en">Top ☰ / 🪙</span></td><td><span lang="zh">全部任务（跨服务器搜索、关注筛选、近 7 天历史与失败日志摘要）/ 计费汇总（开启计费后出现）</span><span lang="en">All Jobs (cross-server search, starred filter, 7-day history &amp; failure snippets) / Costs (shown when Billing is on)</span></td></tr>
+        <tr><td><span lang="zh">顶部工作台按钮</span><span lang="en">Top Workbench button</span></td><td><span lang="zh">打开独立大屏工作台：支持卡片 / 列表总览、单机大屏、预计完成甘特时间轴与 7/14/28 天日历、浅色 / 深色 / 自动主题及窗内快捷键（<code>⌘/Ctrl+F</code>、<code>⌘/Ctrl+R</code>、<code>⌘/Ctrl+1–5</code>）</span><span lang="en">Open the standalone Workbench window: card/list overview, single-host dashboard, Finish Schedule Gantt &amp; 7/14/28-day calendar, Light/Dark/System themes and shortcuts (<code>⌘/Ctrl+F</code>, <code>⌘/Ctrl+R</code>, <code>⌘/Ctrl+1–5</code>)</span></td></tr>
         <tr><td><span lang="zh">顶部 ⏱ 1m</span><span lang="en">Top ⏱ 1m</span></td><td><span lang="zh">所有服务器的刷新间隔；也可以改成"仅手动刷新"</span><span lang="en">Refresh interval for all servers, or "Manual refresh only"</span></td></tr>
         <tr><td><span lang="zh">顶部 📌</span><span lang="en">Top 📌</span></td><td><span lang="zh">固定面板：鼠标移开也不收起</span><span lang="en">Pin: keep the panel open when the mouse leaves</span></td></tr>
         <tr><td><span lang="zh">顶部 ↻ / ⚙</span><span lang="en">Top ↻ / ⚙</span></td><td><span lang="zh">立即刷新全部 / 打开设置</span><span lang="en">Refresh everything now / open Settings</span></td></tr>
@@ -195,8 +196,8 @@
     <!-- 详情 -->
     <section id="details">
       <h2><span lang="zh">任务详情与取消</span><span lang="en">Job details &amp; cancelling</span></h2>
-      <p><span lang="zh">点开任务可以看到作业信息、工作目录、实时刷新的日志末尾（每 4 秒），识别到计算软件时还有进度、速度、预计剩余时间和曲线。路径、作业号旁边都有复制按钮，"tail -f"按钮会复制一条在终端里实时看日志的命令。</span>
-         <span lang="en">Open a job to see its info, working directory and a live log tail (every 4 s); for recognised software you also get progress, speed, ETA and a curve. Paths and IDs have copy buttons, and "tail -f" copies a command to follow the log in your terminal.</span></p>
+      <p><span lang="zh">点开任务可以看到作业信息、工作目录、实时刷新的日志末尾（每 4 秒），识别到计算软件时还有进度、速度、预计剩余时间和曲线。路径、作业号旁边都有复制按钮，"tail -f"按钮会复制一条在终端里实时看日志的命令；详情页与失败历史里的<b>给 AI</b>按钮还能零额外 SSH 一键复制 Markdown 排障上下文，直接粘给 AI 助手排查报错。</span>
+         <span lang="en">Open a job to see its info, working directory and a live log tail (every 4 s); for recognised software you also get progress, speed, ETA and a curve. Paths and IDs have copy buttons, "tail -f" copies a terminal log-follow command, and the <b>For AI</b> button on Job Details and failed History entries copies clean Markdown diagnostics for pasting into an AI assistant with zero extra SSH calls.</span></p>
       <figure class="shot"><img data-shot="detail-confirm" alt="Job detail with cancel confirmation" loading="lazy"></figure>
       <div class="callout warn"><p><span lang="zh"><b>取消任务默认是关闭的。</b>需要在设置里为这台服务器打开"允许取消任务"；之后在详情页要按住按钮 1.5 秒、再点一次确认，执行前 ServerIsland 还会在服务器上核对任务名称、所有者和启动时间，对不上就不执行。</span>
         <span lang="en"><b>Cancelling is off by default.</b> Turn on "Allow Cancelling" for that server in Settings; then on the job page hold the button for 1.5 s and confirm. Before running anything, ServerIsland re-checks the job's name, owner and start time on the server, and refuses if they don't match.</span></p></div>
@@ -228,9 +229,12 @@
     <!-- 手机推送 -->
     <section id="push">
       <h2><span lang="zh">推送到手机</span><span lang="en">Phone push</span></h2>
-      <p><span lang="zh">离开电脑时也想知道任务跑完没有？ServerIsland 可以在任务结束、失败时，往企业微信群里发一条消息，手机上的企业微信就会响。开了企业微信的"微信插件"后，普通微信里也能收到。消息由电脑发出，手机不连服务器；电脑睡眠时不会推送。</span>
-         <span lang="en">Want to know your jobs are done when you're away? ServerIsland can post to a WeCom group when jobs finish or fail, so WeCom on your phone pings you — or WeChat, with WeCom's WeChat plugin. Messages come from your computer and your phone never connects to the servers; nothing is sent while the computer sleeps.</span></p>
-      <h3><span lang="zh">1. 创建群机器人</span><span lang="en">1. Create a group bot</span></h3>
+      <p><span lang="zh">离开电脑时也想知道任务跑完没有？ServerIsland 支持两条推送渠道（可单独或同时开启）：<b>微信龙虾 Bot（iLink）</b>个人微信扫码绑定，以及<b>企业微信群机器人</b> Webhook（开了企业微信"微信插件"也能在普通微信里收）。消息都由电脑发出，手机不连服务器；电脑睡眠时不会推送。</span>
+         <span lang="en">Want to know your jobs are done when you're away? ServerIsland supports two parallel push channels: <b>WeChat ClawBot (iLink)</b> via personal WeChat QR scan, and <b>WeCom group bot</b> webhooks (which also forward to WeChat via WeCom's WeChat plugin). Messages come from your computer and your phone never connects to the servers; nothing is sent while the computer sleeps.</span></p>
+      <h3><span lang="zh">方式 A：微信龙虾 Bot（个人微信扫码）</span><span lang="en">Option A: WeChat ClawBot (personal WeChat QR)</span></h3>
+      <p><span lang="zh">打开 设置 → <b>手机推送</b> → <b>微信龙虾 Bot</b>，点生成二维码后用微信扫一扫完成绑定，再点"发送测试消息"确认。登录凭据只存在系统钥匙串 / Windows 凭据管理器 / Linux 钥匙圈里，不写进配置文件或日志。</span>
+         <span lang="en">Open Settings → <b>Phone Push</b> → <b>WeChat ClawBot</b>, scan the inline QR code with WeChat to bind, then click "Send Test Message". Credentials live only in the macOS Keychain / Windows Credential Manager / Linux keyring, never in the config file or logs.</span></p>
+      <h3><span lang="zh">方式 B：企业微信群机器人</span><span lang="en">Option B: WeCom group bot</span></h3>
       <ol>
         <li><span lang="zh">手机上安装<b>企业微信</b>，用微信登录，选"创建企业"，类型选"团队"或"其他"，名字随便填。个人就能免费创建，不需要营业执照或认证。</span>
             <span lang="en">Install <b>WeCom</b> on your phone, sign in with WeChat and choose "Create a company" → Team / Other, with any name. It's free for individuals — no business licence or verification.</span></li>
@@ -241,11 +245,11 @@
         <li><span lang="zh">（可选）想在普通微信里收：电脑上打开企业微信管理后台 → 我的企业 → <b>微信插件</b>，用微信扫"邀请关注"的二维码。微信里只能显示纯文本，ServerIsland 发的正好是纯文本。</span>
             <span lang="en">(Optional) To get messages in WeChat: on a computer open the WeCom admin console → My Company → <b>WeChat Plugin</b> and scan the follow code with WeChat. WeChat only shows plain text, which is what ServerIsland sends.</span></li>
       </ol>
-      <h3><span lang="zh">2. 在 ServerIsland 里填上</span><span lang="en">2. Add it to ServerIsland</span></h3>
+      <h3><span lang="zh">在 ServerIsland 里填上（企业微信）</span><span lang="en">Add the WeCom webhook to ServerIsland</span></h3>
       <p><span lang="zh">设置 → <b>手机推送</b>，把 Webhook 地址粘贴进去（整个地址或只粘 key 都行），点"保存"，再点"发送测试消息"，手机上收到就说明好了。key 只存在系统钥匙串 / Windows 凭据管理器 / Linux 钥匙圈里，不写进配置文件和日志。</span>
          <span lang="en">Open Settings → <b>Phone Push</b>, paste the webhook URL (or just its key), click Save, then "Send Test Message". If it arrives on your phone, you're set. The key is kept only in the macOS Keychain / Windows Credential Manager / Linux keyring, never in the settings file or logs.</span></p>
       <figure class="shot narrow"><img data-shot="settings-push" alt="Phone push settings" loading="lazy"></figure>
-      <h3><span lang="zh">3. 推送哪些任务</span><span lang="en">3. Choose what gets pushed</span></h3>
+      <h3><span lang="zh">推送哪些任务</span><span lang="en">Choose what gets pushed</span></h3>
       <ul>
         <li><span lang="zh"><b>默认只推送关注（⭐）的任务</b>。平时人在电脑前看刘海就够了；要离开、或者有一个重要的任务时，给它点个 ☆，结束时手机就会收到。也可以改成"全部任务"或"和刘海提醒一样"。手动监听的进程总是推送。</span>
             <span lang="en"><b>Only starred jobs by default.</b> At your desk the island is enough; before you leave, or for one important job, star it and your phone hears when it ends. You can switch to "All Jobs" or "Same as Island Alerts". Watched processes always push.</span></li>
@@ -379,14 +383,16 @@ GNEP 训练：200/200 epoch · loss 1.23e-2
 
     <!-- 显示方式与 Windows / Linux -->
     <section id="winlinux">
-      <h2><span lang="zh">桌面小章鱼与 Windows / Linux</span><span lang="en">Desktop pet &amp; Windows / Linux</span></h2>
-      <p><span lang="zh">macOS、Windows 和 Linux 都可以在 设置 → 通用 → 显示方式 里切换两种显示形态（外接没有刘海的显示器时也很好用）：</span>
-         <span lang="en">macOS, Windows and Linux all support two display styles under Settings → General → Display Style (handy on external displays without a notch too):</span></p>
+      <h2><span lang="zh">显示方式与 Windows / Linux</span><span lang="en">Display modes &amp; Windows / Linux</span></h2>
+      <p><span lang="zh">macOS、Windows 和 Linux 都可以在 设置 → 通用 → 显示方式 里切换三种形态（外接无刘海显示器或不想常驻灵动岛时都很顺手）：</span>
+         <span lang="en">macOS, Windows and Linux all support three display modes under Settings → General → Display Mode (handy on external displays or when you want a quieter desktop):</span></p>
       <ul>
-        <li><span lang="zh"><b>刘海 / 灵动岛</b>（默认）：macOS 贴着硬件刘海，Windows / Linux 挂在主屏幕顶部正中，鼠标移上去展开。</span>
+        <li><span lang="zh"><b>刘海 / 灵动岛</b>（默认）：macOS 贴着硬件刘海居中显示，Windows / Linux 挂在主屏幕顶部正中，鼠标移上去展开。</span>
             <span lang="en"><b>Notch / Island</b> (default): hugs the hardware notch on macOS or hangs from the top center of your main screen on Windows / Linux — hover to expand.</span></li>
-        <li><span lang="zh"><b>桌面小章鱼</b>：Tako 待在桌面上，可以拖到任何地方；身上的小徽章显示运行数或异常，单击开关面板，双击摸一摸，右键可直接切回 ServerIsland / AgentIsland。</span>
-            <span lang="en"><b>Desktop pet</b>: Tako sits on your desktop and can be dragged anywhere; a little badge shows running jobs or problems. Click to toggle the panel, double-click to pet Tako, and right-click to switch ServerIsland / AgentIsland.</span></li>
+        <li><span lang="zh"><b>桌面小章鱼</b>：Tako 待在桌面上，可自由拖动；支持<b>薄荷软糖（2.5D）</b>与 <b>2D 像素</b>风格、小 / 中 / 大三档尺寸、视线跟随、状态场景道具、可选左右边缘贴边半隐藏。单击开关面板，双击摸一摸，右键菜单可一键切风格、开工作台或切换 ServerIsland / AgentIsland。</span>
+            <span lang="en"><b>Desktop pet</b>: Tako sits on your desktop and can be dragged anywhere, with <b>Mint Gummy (2.5D)</b> or <b>2D Pixel</b> style, Small / Medium / Large sizes, gaze following, built-in status props and optional left/right Edge Auto-Peek. Click to toggle the panel, double-click to pet Tako, and right-click for quick actions.</span></li>
+        <li><span lang="zh"><b>状态栏 / 仅托盘</b>：隐藏刘海与桌宠，只在顶部菜单栏 / 托盘显示紧凑计数（支持自定义「已完成 / 运行中 / 排队中」顺序、完成统计时间窗、任务完成时的薄荷绿呼吸高亮，以及异常时自动临时弹窗）。</span>
+            <span lang="en"><b>Menu Bar / Tray-Only</b>: hides the island and pet and shows compact counters in the menu bar / tray (custom metric order, configurable completed window, soft mint pulse on job completion, and optional temporary pop-up on errors).</span></li>
       </ul>
       <figure class="shot narrow"><img data-shot="cross-pet" alt="Desktop pet mode" loading="lazy"></figure>
       <ul>
@@ -449,7 +455,7 @@ GNEP 训练：200/200 epoch · loss 1.23e-2
   </span>
 </footer>
 
-<script src="js/config.js?v=20261213b"></script>
+<script src="js/config.js?v=20261227a"></script>
 <script src="js/tako.js?v=20261213b"></script>
 <script src="js/main.js?v=20261213b"></script>
 <script async src="//busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script>

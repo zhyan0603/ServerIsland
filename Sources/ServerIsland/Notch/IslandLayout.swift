@@ -11,7 +11,6 @@ enum IslandMode: Equatable {
 /// 不需要先渲染再测量。
 enum IslandLayout {
     static let wing: CGFloat = 62
-    static let ear: CGFloat = 6
     static let expandedMinWidth: CGFloat = 640
     static let toastMinWidth: CGFloat = 420
     static let toastBody: CGFloat = 60
@@ -158,7 +157,6 @@ enum IslandLayout {
         var topRadius: CGFloat
         var bottomRadius: CGFloat
         var scrolls = false
-        var offsetX: CGFloat = 0
     }
 
     static func spec(mode: IslandMode, geometry g: NotchGeometry, contentHeight: CGFloat) -> ShapeSpec {
@@ -168,8 +166,8 @@ enum IslandLayout {
             let w = max(nw, 1)
             return ShapeSpec(size: CGSize(width: w, height: nh), topRadius: 0, bottomRadius: 8)
         case .collapsed:
-            return ShapeSpec(size: CGSize(width: nw + 2 * wing + 2 * ear, height: nh), topRadius: ear, bottomRadius: 10,
-                             offsetX: g.wingsOnLeft ? -(wing + ear) : 0)
+            let ear: CGFloat = 6
+            return ShapeSpec(size: CGSize(width: nw + 2 * wing + 2 * ear, height: nh), topRadius: ear, bottomRadius: 10)
         case .toast:
             let ear: CGFloat = 10
             let w = max(nw + 2 * 120, toastMinWidth)

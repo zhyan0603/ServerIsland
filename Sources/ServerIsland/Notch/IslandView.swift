@@ -111,7 +111,6 @@ struct IslandRootView: View {
             .clipShape(shape)
         }
         .frame(width: spec.size.width, height: spec.size.height)
-        .offset(x: spec.offsetX)
         .opacity(mode == .hidden ? 0 : 1)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: vm.anchorBottom ? .bottom : .top)
         .animation(.spring(response: 0.44, dampingFraction: 0.78), value: spec)
@@ -186,7 +185,7 @@ struct CollapsedWings: View {
             }
             .frame(width: IslandLayout.wing, alignment: .center)
 
-            if !geometry.wingsOnLeft { Spacer(minLength: geometry.notchWidth) }
+            Spacer(minLength: geometry.notchWidth)
 
             Group {
                 if agentMode && attention > 0 {
@@ -234,7 +233,6 @@ struct CollapsedWings: View {
                 }
             }
             .frame(width: IslandLayout.wing, alignment: .center)
-            if geometry.wingsOnLeft { Spacer(minLength: geometry.notchWidth) }
         }
         .frame(height: geometry.notchHeight)
     }

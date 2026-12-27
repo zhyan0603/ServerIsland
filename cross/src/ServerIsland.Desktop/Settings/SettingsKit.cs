@@ -170,7 +170,11 @@ public sealed class SettingsKit(Palette p)
     {
         var b = new Button { Content = title, VerticalAlignment = VerticalAlignment.Center };
         if (accent) b.Classes.Add("accent");
-        if (danger) b.Foreground = Color.Parse("#E5484D").B();
+        if (danger)
+        {
+            bool dark = p.Bg.R < 128;
+            b.Foreground = Color.Parse(dark ? "#FF6B6B" : "#D9383E").B();
+        }
         b.Click += (_, _) => action();
         return b;
     }

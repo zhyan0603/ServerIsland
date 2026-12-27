@@ -3,6 +3,12 @@
 > 给 AI 编码助手（以及新加入的开发者）看的项目说明。**新会话开始时先读这一份，再按需读 `references/` 里的专题文档。**
 > 项目开源（GPL-3.0，版权人 Zihan Yan 和贡献者）。维护者用中文交流。界面文案是中英双语，用 `L("中文", "English")` 写。
 
+## 默认只修改，验证和运行先确认
+
+- 可以阅读相关文件、定位引用、查看 Git 状态和修改差异。改完先简述改动，问维护者是否需要校验、重新编译或在本机测试。可以等多处改动完成后一次进行。
+- 未明确批准时，不运行校验脚本、自检、测试、预览渲染、编译、打包、安装或启动命令，不打开窗口、浏览器，不退出或重启现有程序。没有回复就先停在修改完成这一步。
+- 本轮已明确要求的操作按指定范围执行，无需重复询问。只批准离线校验时不要编译或打开窗口，只批准编译时不要安装或启动。以下命令和专题文档中的验证步骤均按此规则执行。
+
 ## 这是什么
 
 ServerIsland 是一个菜单栏 / 刘海（灵动岛风格）App：通过 SSH 定时查看服务器上的任务和资源，主要场景有三类：
@@ -55,7 +61,7 @@ Sources/ServerIsland/
   Settings/   SettingsView（窗口、侧栏、通用页）、HostDetailView（单台服务器页）、ProgressRulesView（进度识别页、规则编辑与测试）、BillingSettingsView（计费页、分区单价）、PhonePushSettingsView（手机推送页）、SettingsControls（间隔选择、开机启动、标题）
   Shared/     Localization（L()、HelpLabel）、Pet（Tako 精灵）、Theme、Components、Format、SoundPlayer、DebugLog
 Resources/    Info.plist、AppIcon.icns、Sounds/*.wav
-Branding/     logo.svg、menubar.svg（由 scripts/gen_branding.py 生成）及导出的 PNG
+Branding/     logo-day.svg、logo-night.svg 为原稿，logo.svg 为日间兼容副本，另有菜单栏模板和导出的 PNG
 scripts/      build_app.sh、install_local.sh（更新本机安装的 App）、package_all.sh（三平台安装包 + 更新本机）、make_dmg.sh、site_shots.sh（官网截图）、readme_assets.sh（README 素材）、gen_branding.py、gen_sounds.py、render_svg.swift
 remote/       si-progress（放到服务器上的进度上报小工具）
 promo/        发布视频源码（见 references/promo-video.md）
@@ -107,7 +113,7 @@ cross/scripts/build_mac_preview.sh --run              # 打包并在 Mac 上试�
 
 ## 铁律（踩过的坑）
 
-1. **改 UI 后必须渲染预览图看一眼**（`--render-preview`）。离屏渲染器画不出 `ScrollView`、`Menu`、`.link` 按钮，预览时有替代：`IslandPreview.active` / `MaybeScroll`。真机交互（悬停、长按、菜单）没法自动截图，要请用户确认。
+1. **经批准后才渲染 UI 预览**（`--render-preview`）。离屏渲染器画不出 `ScrollView`、`Menu`、`.link` 按钮，预览时有替代：`IslandPreview.active` / `MaybeScroll`。需要真机交互时单独说明范围。
 2. **刘海里的尺寸是确定性的**：`IslandLayout` 的行高要和 `HostCard` 的实际绘制一致，否则展开动画会跳。
 3. **用于匹配服务器输出的字符串不能翻译**（如 `"未找到"`、`"not found"`、`squeue` 前缀判断）。界面文案一律 `L(zh, en)`。
 4. **用 Python 改 Swift 源码时，小心 `\0`、`\n` 被转义成真字符**，出过 NUL 字节事故。优先用 Edit 工具，或者用 raw string。
@@ -118,7 +124,7 @@ cross/scripts/build_mac_preview.sh --run              # 打包并在 Mac 上试�
 9. **用户的真实配置在 `~/Library/Application Support/ServerIsland/config.json`**。改它之前先退出 App，否则会被 App 覆盖。
 10. **不改用户的 `~/.ssh/config`**：手动填写的服务器和跳板机只写进 App 私有的 ssh 配置（`ssh -F`）。**密码默认不保存**，用户勾选“记住密码”时只存系统钥匙串 / 凭据库，绝不写进配置文件或日志；动态口令从不保存。跨平台版在 Mac 上用的是另一个目录（`ServerIsland-Avalonia`），不会碰 Swift 版的配置。
 10. **两个版本的远端脚本必须逐字一致**：改了 Swift 版的脚本，要同步改 C# 版，并按 `cross-platform.md` 做一次逐字比对；C# 里的脚本一律写成原始字符串字面量（`"""…"""`）。
-11. **跨平台版改完界面**：`--render-preview` 看图，再跑 `--ui-smoke`；Windows / Linux 上的真机交互（托盘、点击穿透、悬停）同样要请用户确认。
+11. **跨平台界面验证按批准范围执行**。`--render-preview` 用于离屏预览，`--ui-smoke` 会打开真实窗口，只有明确同意窗口测试后才可运行。
 12. **界面风格、文案、代码规范按 `references/design-guide.md`**，新东西先在两个版本里找现成的写法照着做。
 
 ## 文档索引（`references/`）

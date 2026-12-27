@@ -45,7 +45,7 @@ struct PhonePushSettingsView: View {
                         .foregroundStyle(.orange).font(.callout)
                 }
             } header: {
-                SettingsHeader(title: L("手机推送", "Phone Push"), symbol: "iphone.radiowaves.left.and.right", tint: .green)
+                SettingsHeader(title: L("企业微信", "WeCom"), symbol: "iphone.radiowaves.left.and.right", tint: .green)
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     footnote(L("获取 Webhook：手机企业微信 → 进一个群 → 右上角 ··· → 群机器人 → 添加 → 新创建一个机器人，复制它的 Webhook 地址粘贴到这里。个人也能免费创建企业（团队），不需要认证。",

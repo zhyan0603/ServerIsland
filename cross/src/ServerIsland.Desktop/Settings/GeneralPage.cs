@@ -2,8 +2,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Media.Imaging;
-using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using ServerIsland.Core;
 using ServerIsland.Core.Ssh;
@@ -61,6 +59,7 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
 
     AppSettings S => store.Settings;
     TextBlock? _summary;
+    Image? _appIcon;
     PetView? _pet;
 
     void Touch() => store.Touch();
@@ -79,6 +78,7 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
 
     public void EngineChanged()
     {
+        if (_appIcon != null) _appIcon.Source = App.Logo;
         if (_summary != null) _summary.Text = Summary();
         if (_pet != null && _pet.Mood != engine.PetMood) { _pet.Mood = engine.PetMood; _pet.InvalidateVisual(); }
     }
@@ -92,9 +92,7 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
         col.Children.Add(k.Text(L("通用", "General"), 22, FontWeight.Bold).Margin2(2, 0, 0, 16));
 
         // 概览
-        Control appIcon;
-        try { appIcon = new Image { Source = new Bitmap(AssetLoader.Open(new Uri("avares://ServerIsland/Assets/AppIcon.png"))), Width = 58, Height = 58 }; }
-        catch { appIcon = new Control { Width = 58, Height = 58 }; }
+        _appIcon = new Image { Source = App.Logo, Width = 58, Height = 58, Stretch = Stretch.Uniform };
         _summary = k.Text(Summary(), 12.5, c: k.P.Secondary);
         _pet = new PetView(engine.PetMood, 40);
         var heroTexts = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Children =
@@ -104,7 +102,7 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
             _summary,
         } };
         var hero = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-        hero.Children.Add(appIcon);
+        hero.Children.Add(_appIcon);
         Grid.SetColumn(heroTexts, 1);
         heroTexts.Margin = new Thickness(14, 0, 0, 0);
         hero.Children.Add(heroTexts);
@@ -191,17 +189,52 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
                 S.AutoCheckUpdates, v => { S.AutoCheckUpdates = v; Touch(); }),
         ]));
 
-        // 显示方式（Windows / Linux 上没有硬件刘海，可以选择灵动岛或桌面小章鱼）
-        col.Children.Add(k.Section(L("显示方式", "Display Style"), "pet", Color.Parse("#30D158"), [
-            k.Row(L("显示为", "Show as"), null, k.Segmented([(DisplayMode.Island, L("灵动岛", "Island")), (DisplayMode.Pet, L("桌面小章鱼", "Desktop Pet"))],
-                S.DisplayMode, v => { S.DisplayMode = v; Touch(); })),
-            k.Row(L("灵动岛显示在", "Island Screen"),
+        // 显示方式（Windows / Linux 上可以选择灵动岛、桌面小章鱼或仅常驻系统托盘）
+        var displayRows = new List<Control?>
+        {
+            k.Row(L("显示为", "Show as"), null, k.Segmented([
+                (DisplayMode.Island, L("灵动岛", "Island")),
+                (DisplayMode.Pet, L("桌面小章鱼", "Desktop Pet")),
+                (DisplayMode.StatusBar, L("仅托盘", "Tray Only")),
+            ], S.DisplayMode, v => { S.DisplayMode = v; Touch(); window.RefreshPage(); })),
+        };
+        if (S.DisplayMode == DisplayMode.Pet)
+        {
+            displayRows.Add(k.Row(L("桌宠风格", "Pet Style"), null, k.Segmented([
+                (PetStyle.Voxel3d, PetStyle.Voxel3d.Label()),
+                (PetStyle.Flat2d, PetStyle.Flat2d.Label()),
+            ], S.PetStyle, v => { S.PetStyle = v; Touch(); })));
+            displayRows.Add(k.Row(L("桌宠大小", "Pet Size"), null, k.Segmented([
+                (PetSize.Small, PetSize.Small.Label()),
+                (PetSize.Medium, PetSize.Medium.Label()),
+                (PetSize.Large, PetSize.Large.Label()),
+            ], S.PetSize, v => { S.PetSize = v; Touch(); })));
+            displayRows.Add(k.ToggleRow(L("边缘贴边半隐藏", "Edge Auto-Peek"),
+                L("把小章鱼拖到屏幕左 / 右边缘时自动躲在侧边、探出半个小脑袋扒着屏幕，鼠标移近、固定面板或有提醒时探出。",
+                  "Tucks Tako behind the left or right screen edge with half its head peeking out when dragged near it; pops out on hover, pin, or alerts."),
+                S.PetEdgeDock, v => { S.PetEdgeDock = v; Touch(); }));
+        }
+        else if (S.DisplayMode == DisplayMode.StatusBar)
+        {
+            displayRows.Add(k.Row(L("完成统计范围", "Completed Window"),
+                L("统计多长时间内已完成的任务（显示在托盘提示与菜单顶部）；运行中与排队中始终显示当前活跃任务数。",
+                  "Time window for counting completed jobs (shown in the tray tooltip and menu); running and pending always reflect active jobs."),
+                k.Combo(Enum.GetValues<StatusBarWindow>().Select(w => (w, w.Label())), S.StatusBarWindow, v => { S.StatusBarWindow = v; Touch(); }, 160)));
+            displayRows.Add(k.ToggleRow(L("状态异常时自动弹出", "Pop Up on Errors"),
+                L("当有任务失败、警告或服务器连接异常 / 需要登录时，自动临时弹出面板提醒；关闭或收起后自动回到仅托盘模式。",
+                  "Temporarily pops up the panel when a job fails, warns, or a server disconnects / needs login, then hides back to the system tray."),
+                S.StatusBarPopupOnError, v => { S.StatusBarPopupOnError = v; Touch(); }));
+        }
+        else if (S.DisplayMode == DisplayMode.Island)
+        {
+            displayRows.Add(k.Row(L("灵动岛显示在", "Island Screen"),
                 L("有多块显示器时，灵动岛放在哪块屏幕的顶部。默认是主屏幕；选了某块显示器但它没连接时，也回到主屏幕。",
                   "With several displays, which screen's top edge the island sits on. Default is the main screen; if the chosen display isn't connected, the main screen is used."),
-                k.Combo(ScreenChoices(), S.IslandScreen, v => { S.IslandScreen = v; Touch(); }, 220)),
-            k.Caption(L("灵动岛：挂在屏幕顶部正中（有刘海的 Mac 上贴着刘海），鼠标移上去展开。\n桌面小章鱼：Tako 待在桌面上，可以拖到任何地方；鼠标移上去展开面板，点一下固定。",
-                        "Island: hangs from the top center of the screen (around the notch on Macs that have one) and expands on hover.\nDesktop pet: Tako sits on your desktop and can be dragged anywhere; hover to expand the panel, click to pin it.")),
-        ]));
+                k.Combo(ScreenChoices(), S.IslandScreen, v => { S.IslandScreen = v; Touch(); }, 220)));
+        }
+        displayRows.Add(k.Caption(L("灵动岛：挂在屏幕顶部正中（有刘海的 Mac 上贴着刘海），鼠标移上去展开。\n桌面小章鱼：Tako 待在桌面上，可以拖动，单击开关面板，双击摸一摸。\n仅托盘：隐藏灵动岛和桌宠，只保留系统托盘图标；点击托盘打开面板，异常时可按需临时弹出。",
+                    "Island: hangs from the top center of the screen and expands on hover.\nDesktop pet: Drag Tako to move, click to toggle the panel, or double-click to pet.\nTray only: hides the island and desktop pet, keeping only the tray icon; click to open the panel and optionally pop up on errors.")));
+        col.Children.Add(k.Section(L("显示方式", "Display Style"), "pet", Color.Parse("#30D158"), displayRows));
 
         // 轮询
         col.Children.Add(k.Section(L("轮询", "Refresh"), "refresh", Color.Parse("#0A84FF"), [
@@ -211,9 +244,11 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
         ]));
 
         // 刘海（显示）
+        var collapsedCombo = k.Combo(Enum.GetValues<CollapsedStyle>().Select(c => (c, c.Label())), S.CollapsedStyle, v => { S.CollapsedStyle = v; Touch(); });
+        collapsedCombo.IsEnabled = S.DisplayMode == DisplayMode.Island;
         col.Children.Add(k.Section(L("刘海", "Island"), "display", Color.Parse("#5E5CE6"), [
             k.Row(L("收起时", "When Collapsed"), L("灵动岛收起时两侧小翅膀的显示方式；从不显示时只在屏幕顶端留一条细把手。", "What the collapsed island shows; with Never only a thin handle stays at the top edge."),
-                k.Combo(Enum.GetValues<CollapsedStyle>().Select(c => (c, c.Label())), S.CollapsedStyle, v => { S.CollapsedStyle = v; Touch(); })),
+                collapsedCombo),
             k.Row(L("展开默认模式", "Default Mode"),
                 L("控制灵动岛展开和桌面小章鱼默认进入 ServerIsland 还是 AgentIsland。自动：所有服务器空闲且有 Agent 正在运行或待确认时进入 AgentIsland；也可固定在某一侧，或记住上次切换的模式。在标题按钮上右键可快速切换。",
                   "Choose whether the island and desktop pet open in ServerIsland or AgentIsland. Automatic switches to AgentIsland when all servers are idle and agents are active. Right-click the title pill to switch anytime."),

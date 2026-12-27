@@ -119,9 +119,17 @@
    - **官网与 README 同步更新**：更新 `site/{index,manual,features}.html`、`site/css/style.css`、`scripts/site_shots.sh`、`scripts/readme_compose.py`、`README.md`、`README.en.md`，补齐 AgentIsland、macOS 桌面小章鱼、7 款计算软件、VASP NEB/最大力、7 天跨服务器历史与失败预览、分区筛选与可调卡住提醒。
    - 维护者明确暂不需要：Gemini CLI、无 CC Switch 时的本地价格兜底表、飞书等其他推送渠道、详情页日志筛选、右键复制工作目录。
 
+## 跨平台版与最新轮次（2026-12-26）
+
+37. 2026-12-26（两个版本全面同步 + 薄荷软糖桌宠 + 工作台打磨）：
+   - **跨平台全量对齐**：将微信龙虾 Bot（`QrCode.cs` + `WeChatBotPush.cs` + 扫码设置页）、工作台 Phase 2（浅/深双主题 `Hue.Scope`、单机大屏 `WorkbenchHostView`、预计完成排期 `WorkbenchSchedule`、面包屑返回、升级版服务器卡片）与仅托盘模式（`DisplayMode.StatusBar`）同步到 `cross/`。
+   - **跨平台空闲 CPU 降耗**：`IslandWindow` 折叠/隐藏时停掉 `_liveTimer`/`_watchTimer`/`_macTimer`；`PetView` 合并为共享节拍器、静态缓存画刷并在隐藏/最小化窗口时跳过重绘。
+   - **薄荷软糖 Tako 桌宠（双端同步）**。`Tako3D.swift` / `Tako3D.cs` 用 2.5D 矢量绘制替换了原来的 3D 桌宠，保留 `voxel3d` 设置值。可切回原版像素风格，支持三档尺寸、视线跟随、拖拽回弹、双击转圈、事件气泡、右键菜单和贴边半隐藏。刘海、菜单栏和托盘继续使用像素版。
+   - **一键「复制排障上下文给 AI」+ 工作台顺手度提升（双端同步）**：任务详情页与失败历史错误片段新增 `给 AI` 按钮（零额外 SSH，格式化 Markdown 排障上下文）；工作台新增全部任务快捷筛选胶囊（全部 / 计算软件 / 即将超时 / 已失败）、窗内快捷键（`⌘/Ctrl+F`、`⌘/Ctrl+R`/`F5`、`⌘/Ctrl+1–5`）、卡片/列表偏好持久化、跨平台窗口几何记忆；统一概览/单机内存条负载色，手机推送首节标题改为"企业微信"。
+   - **待真机确认**：Windows / Linux 真机上的微信龙虾 Bot 凭据存取、仅托盘模式交互、软糖桌宠右键菜单/贴边滑动以及空闲 CPU 实测。
+
 ## 跨平台版待办
-- 降低空闲 CPU（Mac 上试用版 3–4%），详见 `cross-platform.md` 的"已知问题"。
-- Linux 真机测试（用户自己测；USB 副屏和 Windows BLE 已在前期接入 `DisplayLink.cs` / `WinBle.cs`）。
+- Linux 真机测试（含 USB 副屏、微信龙虾 Bot 凭据库、仅托盘模式与软糖桌宠交互）。Windows BLE 副屏真机配对测试。
 - 决定：长期保持 Swift（Mac）+ C#（Windows / Linux）两个版本，见 `cross-platform.md` 的"决策记录"。
 
 ## 想法池（用户尚未决定，参见 user-preferences.md）

@@ -121,6 +121,7 @@ public sealed partial class MonitorEngine
         Demo = demo;
         Ssh = ssh ?? SshCommon.Create(store.Settings.SshBackend);
         History = history ?? new HistoryStore(persist: !demo && store.Persist);
+        History.Changed += () => { HistoryVersion++; NotifyChanged(); };
         Costs = new CostLedger(persist: !demo && store.Persist);
         PhonePush = new PhonePush(store, demo);
         _context = SynchronizationContext.Current;
@@ -1468,11 +1469,20 @@ public sealed partial class MonitorEngine
 
     public int TotalRunning => Snapshots.Values.Sum(s => s.RunningCount);
     public int TotalPending => Snapshots.Values.Sum(s => s.PendingCount);
+    public int HistoryVersion { get; private set; }
     public bool HasProblem => Snapshots.Values.Any(s => s.Health.IsProblem);
     public bool HasError => Snapshots.Values.Any(s => s.Health.Kind == HealthKind.Error);
     public bool IsRefreshing => Snapshots.Values.Any(s => s.IsRefreshing);
     public bool IsRefreshingAgents => Store.Settings.Hosts.Any(h => h.Enabled && h.ReadRemoteAgents && Snapshots.GetValueOrDefault(h.Id)?.IsRefreshing == true);
     public long? CachedTodayAgentTokens { get; set; }
+
+    public int CompletedCount(StatusBarWindow window, DateTime? now = null)
+    {
+        var ids = Store.Settings.Hosts.Where(h => h.Enabled).Select(h => h.Id);
+        return History.CompletedCount(ids, window.Cutoff(now));
+    }
+
+    public int CompletedToday => CompletedCount(StatusBarWindow.Today);
 
     /// 收起状态右侧显示的"主任务"：有真实进度的优先，否则取最接近完成的运行中作业。
     public RemoteJob? LeadJob =>

@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.8.0 — 2026-12-26
+
+- **Mint Gummy Tako Desktop Pet (macOS, Windows & Linux)**
+  - Choose `Mint Gummy` or `2D Pixel` in Settings or the pet’s right-click menu. The new 2.5D style has a rounded silhouette, soft highlights and short waving arms. Tako looks toward the pointer, tilts when dragged, bounces on landing and spins when petted, and rotates between built-in status props (server rack lights when running, amber hourglass when queued, checkmark printer on completion, and sparking rack on failure) alongside keyboard/coffee/sleep/star poses. The notch and menu bar keep their original pixel art.
+  - Added desktop pet **size presets** (`Small` / `Medium` / `Large`), **right-click context menu** (Open Workbench, Switch ServerIsland ↔ AgentIsland, Refresh Now, Pet Tako, Style/Size/Edge Auto-Peek/Display Mode, Settings), and optional **Edge Auto-Peek** (tucks halfway off left/right/bottom screen edges when idle and slides out on hover, pin, or alerts).
+- **WeChat ClawBot (iLink) phone push channel (macOS, Windows & Linux)** ([#10](https://github.com/zhyan0603/ServerIsland/pull/10)): bind personal WeChat via QR scan alongside WeCom webhooks, with credentials stored only in the system keychain / credential store and an inline QR renderer.
+- **Menu Bar / Tray-Only display mode (macOS, Windows & Linux)** ([#11](https://github.com/zhyan0603/ServerIsland/pull/11)): compact status counters with configurable completed time window and optional pop-up on job failures or server errors.
+- **Workbench Phase 2 & productivity upgrades (macOS, Windows & Linux)**:
+  - Light / Dark / System workbench theme switcher, `< Parent / Title` breadcrumb back navigation, upgraded server tiles (status accent bar, hover quick actions, multi-GPU array, focus jobs preview), single-host dashboard (`WorkbenchHostView`), and **Finish Schedule** Gantt timeline & 7/14/28-day calendar view.
+  - **Copy Diagnostics for AI**: one-click `For AI` button on Job Details and failed History error tails to copy clean Markdown diagnostics (job metadata, solver progress, and log/error tail) with zero extra SSH calls.
+  - **Quick filter pills & keyboard ergonomics**: one-tap `All` / `Solvers` / `Overrun` / `Failed` chips in Workbench All Jobs, persisted Cards/List overview preference, saved Workbench window bounds on Windows/Linux, and in-window shortcuts (`⌘/Ctrl+F` search, `⌘/Ctrl+R` or `F5` refresh, `⌘/Ctrl+1–5` views, `Esc` / `⌘[` / `Alt+←` back).
+  - Consistent load-based memory gauge tinting across Overview and single-host views, and clearer `WeCom` vs `WeChat ClawBot` section headings in Phone Push settings.
+- **Cross-platform idle CPU optimization**: on-demand `IslandWindow` timers (stopped when collapsed/hidden) and shared `PetView` animation clock with static brush caching.
+
 ## v0.7.0 — 2026-12-22
 
 - **Torque compatibility** ([#9](https://github.com/zhyan0603/ServerIsland/issues/9)): fall back to plain-text qstat output when `-x` returns XML, restoring job details, final states and log paths. Thanks to @yyttrcchj for the report and suggested fix.

@@ -13,7 +13,7 @@ namespace ServerIsland.Desktop.Island;
 /// 详情页的小曲线（NEP loss / VASP 能量和最大力），与 Swift 版 CurveChart.swift 一致。
 public static class CurveChart
 {
-    public static readonly Color[] Colors = [Hue.Mint, Hue.Cyan, Hue.Amber, Hue.Violet];
+    public static Color[] Colors => [Hue.Mint, Hue.Cyan, Hue.Amber, Hue.Violet];
 
     /// compact：两张图并排时省掉右上角的"离子步 N"，标题行放得下。
     public sealed class Selection
@@ -24,9 +24,14 @@ public static class CurveChart
 
     public static Control Build(AppCurve source, bool compact, Selection selection, bool enlarged, Action toggleSize)
     {
+        bool light = Hue.IsLight;
         var holder = new Border();
         var state = selection;
-        void Render() => holder.Child = Content(source, compact, state, enlarged, toggleSize, Render);
+        void Render()
+        {
+            using (Hue.Scope(light))
+                holder.Child = Content(source, compact, state, enlarged, toggleSize, Render);
+        }
         Render();
         return holder;
     }
@@ -178,83 +183,89 @@ public static class CurveChart
             return AppProgress.Sci(v);
         }
 
+        readonly bool _light = Hue.IsLight;
+
         public override void Render(DrawingContext ctx)
         {
-            var size = Bounds.Size;
-            var grid = new Pen(Hue.W(0.06).B(), 0.5);
-            for (int k = 0; k <= 2; k++)
+            using (Hue.Scope(_light))
             {
-                var y = size.Height * k / 2;
-                ctx.DrawLine(grid, new Point(0, y), new Point(size.Width, y));
-            }
-            var b = Bounds2;
-            // NEB：每个中间像点的力（柱子，自己的纵轴，只占下半部分），EDIFFG 虚线画在柱子的纵轴上并在右端标出
-            if (curve.Bars.Count > 0)
-            {
-                double scale = BarScale, area = size.Height * 0.5;
-                double w = Math.Min(14, size.Width / Math.Max(curve.SeriesList.FirstOrDefault()?.Points.Count ?? 2, 2) * 0.35);
-                foreach (var (bx, by) in curve.Bars)
+                var size = Bounds.Size;
+                var grid = new Pen(Hue.Hairline.B(), 0.5);
+                for (int k = 0; k <= 2; k++)
                 {
-                    var x = (bx - b.X) / b.Width * size.Width;
-                    var h = Math.Max(1, by / scale * area);
-                    bool over = curve.Threshold is { } th && by > th;
-                    ctx.DrawRectangle((over ? Hue.Amber : Hue.Mint).WithAlpha(0.32).B(), null, new Rect(x - w / 2, size.Height - h, w, h), 1.5, 1.5);
+                    var y = size.Height * k / 2;
+                    ctx.DrawLine(grid, new Point(0, y), new Point(size.Width, y));
                 }
-                if (curve.Threshold is { } t2)
+                var b = Bounds2;
+                // NEB：每个中间像点的力（柱子，自己的纵轴，只占下半部分），EDIFFG 虚线画在柱子的纵轴上并在右端标出
+                if (curve.Bars.Count > 0)
                 {
-                    var y = size.Height - t2 / scale * area;
-                    ctx.DrawLine(new Pen(Hue.Amber.WithAlpha(0.75).B(), 0.9, new DashStyle([3, 3], 0)), new Point(0, y), new Point(size.Width - 40, y));
-                    var ft = new FormattedText("EDIFFG", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                        new Typeface(Hue.Sans, FontStyle.Normal, FontWeight.SemiBold), 8, Hue.Amber.WithAlpha(0.85).B());
-                    ctx.DrawText(ft, new Point(size.Width - 37, y - ft.Height / 2));
-                }
-            }
-            if (curve.Bars.Count == 0 && curve.Threshold is { } t)
-            {
-                var ty = size.Height - (Ty(t) - b.Y) / b.Height * size.Height;
-                ctx.DrawLine(new Pen(Hue.Amber.WithAlpha(0.75).B(), 0.9, new DashStyle([3, 3], 0)), new Point(0, ty), new Point(size.Width, ty));
-            }
-            for (int i = 0; i < curve.SeriesList.Count; i++)
-            {
-                var pts = curve.SeriesList[i].Points;
-                if (pts.Count < 2) continue;
-                var g = new StreamGeometry();
-                using (var gc = g.Open())
-                {
-                    for (int j = 0; j < pts.Count; j++)
+                    double scale = BarScale, area = size.Height * 0.5;
+                    double w = Math.Min(14, size.Width / Math.Max(curve.SeriesList.FirstOrDefault()?.Points.Count ?? 2, 2) * 0.35);
+                    foreach (var (bx, by) in curve.Bars)
                     {
-                        var x = (pts[j].X - b.X) / b.Width * size.Width;
-                        var y = size.Height - (Ty(pts[j].Y) - b.Y) / b.Height * size.Height;
-                        if (j == 0) gc.BeginFigure(new Point(x, y), false);
-                        else gc.LineTo(new Point(x, y));
+                        var x = (bx - b.X) / b.Width * size.Width;
+                        var h = Math.Max(1, by / scale * area);
+                        bool over = curve.Threshold is { } th && by > th;
+                        ctx.DrawRectangle((over ? Hue.Amber : Hue.Mint).WithAlpha(0.32).B(), null, new Rect(x - w / 2, size.Height - h, w, h), 1.5, 1.5);
                     }
-                    gc.EndFigure(false);
+                    if (curve.Threshold is { } t2)
+                    {
+                        var y = size.Height - t2 / scale * area;
+                        ctx.DrawLine(new Pen(Hue.Amber.WithAlpha(0.75).B(), 0.9, new DashStyle([3, 3], 0)), new Point(0, y), new Point(size.Width - 40, y));
+                        var ft = new FormattedText("EDIFFG", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                            new Typeface(Hue.Sans, FontStyle.Normal, FontWeight.SemiBold), 8, Hue.Amber.WithAlpha(0.85).B());
+                        ctx.DrawText(ft, new Point(size.Width - 37, y - ft.Height / 2));
+                    }
                 }
-                var faint = curve.SeriesList[i].Faint;
-                ctx.DrawGeometry(null, new Pen(Colors[i % Colors.Length].WithAlpha(faint ? 0.45 : 1).B(), faint ? 1 : 1.3,
-                    faint ? new DashStyle([2, 2], 0) : null, lineJoin: PenLineJoin.Round), g);
-                if (curve.SeriesList[i].Markers)
-                    foreach (var (px, py) in pts)
-                        ctx.DrawEllipse(Colors[i % Colors.Length].B(), null,
-                            new Point((px - b.X) / b.Width * size.Width, size.Height - (Ty(py) - b.Y) / b.Height * size.Height), 2.5, 2.5);
-            }
-            if (CursorX is double cursor && size.Width > 0 && curve.SeriesList.Any(s => s.Points.Count > 0))
-            {
-                var target = b.X + b.Width * cursor / size.Width;
-                var nearest = curve.SeriesList.SelectMany(s => s.Points).MinBy(p => Math.Abs(p.X - target));
-                var x = (nearest.X - b.X) / b.Width * size.Width;
-                ctx.DrawLine(new Pen(Hue.Secondary.B(), 1), new Point(x, 0), new Point(x, size.Height));
-                var labels = new List<string> { curve.XLabel + " " + AppProgress.Compact(nearest.X) };
+                if (curve.Bars.Count == 0 && curve.Threshold is { } t)
+                {
+                    var ty = size.Height - (Ty(t) - b.Y) / b.Height * size.Height;
+                    ctx.DrawLine(new Pen(Hue.Amber.WithAlpha(0.75).B(), 0.9, new DashStyle([3, 3], 0)), new Point(0, ty), new Point(size.Width, ty));
+                }
+                var colors = Colors;
                 for (int i = 0; i < curve.SeriesList.Count; i++)
-                    foreach (var pt in curve.SeriesList[i].Points.Where(p => p.X == nearest.X).Take(1))
+                {
+                    var pts = curve.SeriesList[i].Points;
+                    if (pts.Count < 2) continue;
+                    var g = new StreamGeometry();
+                    using (var gc = g.Open())
                     {
-                        labels.Add($"{curve.SeriesList[i].Name} {pt.Y:G7}");
-                        ctx.DrawEllipse(Colors[i % Colors.Length].B(), null, new Point(x, size.Height * (1 - (Ty(pt.Y) - b.Y) / b.Height)), 2.5, 2.5);
+                        for (int j = 0; j < pts.Count; j++)
+                        {
+                            var x = (pts[j].X - b.X) / b.Width * size.Width;
+                            var y = size.Height - (Ty(pts[j].Y) - b.Y) / b.Height * size.Height;
+                            if (j == 0) gc.BeginFigure(new Point(x, y), false);
+                            else gc.LineTo(new Point(x, y));
+                        }
+                        gc.EndFigure(false);
                     }
-                var text = new FormattedText(string.Join(" · ", labels), System.Globalization.CultureInfo.CurrentCulture,
-                    FlowDirection.LeftToRight, new Typeface(Hue.Mono), 10, Hue.Text.B()) { MaxTextWidth = size.Width };
-                ctx.DrawRectangle(Brushes.Black, null, new Rect(0, 0, text.Width, text.Height));
-                ctx.DrawText(text, new Point(0, 0));
+                    var faint = curve.SeriesList[i].Faint;
+                    ctx.DrawGeometry(null, new Pen(colors[i % colors.Length].WithAlpha(faint ? 0.45 : 1).B(), faint ? 1 : 1.3,
+                        faint ? new DashStyle([2, 2], 0) : null, lineJoin: PenLineJoin.Round), g);
+                    if (curve.SeriesList[i].Markers)
+                        foreach (var (px, py) in pts)
+                            ctx.DrawEllipse(colors[i % colors.Length].B(), null,
+                                new Point((px - b.X) / b.Width * size.Width, size.Height - (Ty(py) - b.Y) / b.Height * size.Height), 2.5, 2.5);
+                }
+                if (CursorX is double cursor && size.Width > 0 && curve.SeriesList.Any(s => s.Points.Count > 0))
+                {
+                    var target = b.X + b.Width * cursor / size.Width;
+                    var nearest = curve.SeriesList.SelectMany(s => s.Points).MinBy(p => Math.Abs(p.X - target));
+                    var x = (nearest.X - b.X) / b.Width * size.Width;
+                    ctx.DrawLine(new Pen(Hue.Secondary.B(), 1), new Point(x, 0), new Point(x, size.Height));
+                    var labels = new List<string> { curve.XLabel + " " + AppProgress.Compact(nearest.X) };
+                    for (int i = 0; i < curve.SeriesList.Count; i++)
+                        foreach (var pt in curve.SeriesList[i].Points.Where(p => p.X == nearest.X).Take(1))
+                        {
+                            labels.Add($"{curve.SeriesList[i].Name} {pt.Y:G7}");
+                            ctx.DrawEllipse(colors[i % colors.Length].B(), null, new Point(x, size.Height * (1 - (Ty(pt.Y) - b.Y) / b.Height)), 2.5, 2.5);
+                        }
+                    var text = new FormattedText(string.Join(" · ", labels), System.Globalization.CultureInfo.CurrentCulture,
+                        FlowDirection.LeftToRight, new Typeface(Hue.Mono), 10, Hue.Text.B()) { MaxTextWidth = size.Width };
+                    ctx.DrawRectangle(Hue.TooltipBg.B(), new Pen(Hue.CardBorder.B(), 0.5), new RoundedRect(new Rect(0, 0, text.Width + 6, text.Height + 4), 4));
+                    ctx.DrawText(text, new Point(3, 2));
+                }
             }
         }
     }

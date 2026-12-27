@@ -115,7 +115,7 @@ public sealed partial class IslandPages
             rows.Children.Add(header);
             rows.Children.Add(divider);
             rows.Children.Add(body);
-            return RoundedCard(rows, 16, Hue.Card, 0);
+            return st.Workbench ? WorkbenchPanel(rows, 16, 0) : RoundedCard(rows, 16, Hue.Card, 0);
         }
         if (!st.Workbench) return PanelFor(st.AgentSessionsTab);
         if (st.ExpandedAgentSessions is bool expanded) return PanelFor(expanded);

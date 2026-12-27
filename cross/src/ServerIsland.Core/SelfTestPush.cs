@@ -83,5 +83,7 @@ public static class SelfTestPush
                   && PhonePush.Duration(3600) == "1 小时", "推送：时长格式");
         }
         finally { Lang.Setting = saved; }
+
+        SelfTestWeChatBot.Run(check);
     }
 }

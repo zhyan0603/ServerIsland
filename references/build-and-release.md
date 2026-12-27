@@ -17,8 +17,9 @@ swift build                     # 调试构建：.build/debug/ServerIsland
 `install_local.sh` 会先退出正在运行的 ServerIsland（包括在 Mac 上试用的跨平台版），只编译本机的架构，设置不受影响；装好后删掉 `build/ServerIsland.app`，免得启动台 / 聚焦搜索里出现两个 ServerIsland（`.metadata_never_index` 对普通文件夹不起作用）。
 
 **一次打三个平台**：`./scripts/package_all.sh` 依次运行 `make_dmg.sh`（通用二进制 DMG）、`cross/scripts/publish.sh`（win-x64 zip、linux-x64 tar.gz），再用 `install_local.sh --no-build` 把刚打好的通用版装到 /Applications，最后打印三个包的大小和 SHA-256（写进发布说明）。Info.plist 和 `cross/Directory.Build.props` 的版本号不一致时直接报错。
-`build_app.sh` 会把 Info.plist、AppIcon.icns、`Resources/Sounds/`、菜单栏 PNG 复制进 .app。
-App 是非沙盒的，因为要读 `~/.ssh`、调用 ssh，所以**上不了 Mac App Store**。`Info.plist` 里设置了 `LSUIElement=true`，App 不在 Dock 里显示。
+`build_app.sh` 和 `make_dmg.sh` 会把 Info.plist、AppIcon.icns、日夜 Logo PNG、`Resources/Sounds/`、菜单栏 PNG 复制进 .app。App 默认采用 `LSUIElement=true`，打开设置或工作台时显示 Dock 图标。
+
+本机构建可通过环境变量 `SIGN_IDENTITY` 指定固定签名身份，`install_local.sh` 会沿用。未指定时仍用 ad-hoc 签名，更新后 macOS 可能要求重新授权。副屏蓝牙授权失效时，在设置 → 副屏点击「授权蓝牙」。
 
 ## DMG（方案 A，当前在用）
 

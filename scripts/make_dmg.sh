@@ -50,7 +50,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/ServerIsland"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp Resources/AppIcon.icns Branding/logo-1024.png Branding/logo-night-1024.png "$APP/Contents/Resources/"
 cp -R Resources/Sounds "$APP/Contents/Resources/Sounds"
 cp Branding/menubar.png Branding/menubar@2x.png "$APP/Contents/Resources/"
 
@@ -110,4 +110,4 @@ if [[ -n "${SIGN_IDENTITY:-}" ]]; then
   fi
 fi
 
-echo "✓ 已生成 $DMG（$(du -h "$DMG" | cut -f1)）"
+echo "✓ 已生成 ${DMG}（$(du -h "$DMG" | cut -f1)）"

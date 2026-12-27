@@ -53,7 +53,9 @@ enum PreviewRenderer {
                     if !floating || hovering || engine.currentEvent != nil {
                         IslandRootView(vm: vm, engine: engine, store: store)
                     }
-                    if floating { DesktopPetView(engine: engine, store: store, agentOverride: agentMode ? true : false) }
+                    if floating {
+                        DesktopPetView(engine: engine, store: store, motion: DesktopPetMotion(), agentOverride: agentMode ? true : false)
+                    }
                     if floating && hovering { Spacer().frame(height: 24) }
                 }
             }
@@ -68,7 +70,7 @@ enum PreviewRenderer {
             }
         }
 
-        // 宠物表情一览
+        // 宠物表情一览（像素 + 薄荷软糖，保留既有预览文件名）
         let pets = HStack(spacing: 28) {
             ForEach([PetMood.idle, .working, .waiting, .happy, .sad, .worried, .sprint, .wave, .training, .sparkle, .bubble, .sprout, .flower, .music, .coffee, .moon], id: \.self) { m in
                 VStack(spacing: 10) {
@@ -84,6 +86,90 @@ enum PreviewRenderer {
             try? png.write(to: url.appendingPathComponent("pets.png"))
         }
 
+        let moods3D: [(PetMood, PetRole, String, Double)] = [
+            (.idle, .server, "idle", -0.24),
+            (.working, .server, "working", -0.22),
+            (.happy, .server, "happy", 0.24),
+            (.sad, .server, "sad", -0.18),
+            (.sprint, .server, "sprint", -0.30),
+            (.wave, .server, "wave", -0.20),
+            (.coffee, .server, "coffee", -0.24),
+            (.music, .server, "music", 0.22),
+            (.flower, .server, "flower", -0.22),
+            (.sprout, .server, "sprout", 0.20),
+            (.moon, .server, "moon", -0.22),
+            (.working, .agent, "agent", 0.28),
+        ]
+        let scenes3D: [(PetMood, Tako3DScene, String)] = [
+            (.working, .serverRack, "rack"),
+            (.waiting, .hourglass, "hourglass"),
+            (.happy, .printer, "printer"),
+            (.sad, .rackCrash, "crash"),
+        ]
+        let pets3D = VStack(spacing: 18) {
+            HStack(spacing: 20) {
+                ForEach(0..<6, id: \.self) { i in
+                    let item = moods3D[i]
+                    VStack(spacing: 8) {
+                        Tako3DView(mood: item.0, role: item.1, size: 76, tick: 3, yaw: item.3, pitch: 0.26)
+                        Text(item.2).font(.system(size: 12, design: .monospaced)).foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+            }
+            HStack(spacing: 20) {
+                ForEach(6..<12, id: \.self) { i in
+                    let item = moods3D[i]
+                    VStack(spacing: 8) {
+                        Tako3DView(mood: item.0, role: item.1, size: 76, tick: 3, yaw: item.3, pitch: 0.26)
+                        Text(item.2).font(.system(size: 12, design: .monospaced)).foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+            }
+            HStack(spacing: 20) {
+                ForEach(0..<scenes3D.count, id: \.self) { i in
+                    let item = scenes3D[i]
+                    VStack(spacing: 8) {
+                        Tako3DView(mood: item.0, role: .server, scene: item.1, size: 76, tick: 3, yaw: -0.16, pitch: 0.13)
+                        Text(item.2).font(.system(size: 12, design: .monospaced)).foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+            }
+        }
+        .padding(28).background(Color(red: 0.08, green: 0.09, blue: 0.13))
+        let pr3d = ImageRenderer(content: pets3D); pr3d.scale = 2
+        if let img = pr3d.nsImage, let tiff = img.tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: url.appendingPathComponent("pets-3d.png"))
+        }
+
+        // 软糖桌宠、徽章、贴右边偷看与浅色桌面
+        let petDemo = VStack(spacing: 16) {
+            HStack(spacing: 24) {
+                DesktopPetView(engine: engine, store: store, motion: DesktopPetMotion(), agentOverride: false,
+                               previewBubble: PetBubble(icon: "checkmark", text: L("完成", "Done"), tint: Theme.mint, expiresAt: .distantFuture))
+                DesktopPetView(engine: engine, store: store, motion: DesktopPetMotion(), agentOverride: true,
+                               previewBubble: PetBubble(icon: "heart.fill", text: "", tint: Color(red: 1, green: 0.48, blue: 0.65), expiresAt: .distantFuture))
+                DesktopPetView(engine: engine, store: store, motion: DesktopPetMotion(), agentOverride: false, previewPeek: .right)
+                    .overlay(Rectangle().fill(Color.white.opacity(0.25)).frame(width: 1), alignment: .trailing)
+            }
+            .padding(20).background(Color(red: 0.10, green: 0.12, blue: 0.18), in: RoundedRectangle(cornerRadius: 14))
+
+            HStack(spacing: 24) {
+                DesktopPetView(engine: engine, store: store, motion: DesktopPetMotion(), agentOverride: false)
+                DesktopPetView(engine: engine, store: store, motion: DesktopPetMotion(), agentOverride: false, previewPeek: .right)
+                    .overlay(Rectangle().fill(Color.black.opacity(0.18)).frame(width: 1), alignment: .trailing)
+                PetView(mood: .idle, size: 52, animated: false, showGlow: false)
+                    .frame(width: 78, height: 78)
+            }
+            .padding(20).background(Color.white, in: RoundedRectangle(cornerRadius: 14))
+        }
+        .padding(20).background(Color(red: 0.08, green: 0.09, blue: 0.13))
+        let pdr = ImageRenderer(content: petDemo); pdr.scale = 2
+        if let img = pdr.nsImage, let tiff = img.tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: url.appendingPathComponent("desktop-pet-3d.png"))
+        }
+
         shot("collapsed", hovering: false, height: 120)
         shot("collapsed-left", hovering: false, width: 1080, height: 120, wingsOnLeft: true)
         shot("agents-collapsed-left", hovering: false, width: 1080, height: 120, agentMode: true, wingsOnLeft: true)
@@ -97,7 +183,8 @@ enum PreviewRenderer {
         shot("toast-failed", hovering: false, height: 150)
         engine.currentEvent = nil
         shot("expanded", hovering: true, height: 560)
-        shot("desktop-pet", hovering: false, width: 64, height: 64, bare: true, floating: true)
+        let petDim = store.settings.petSize.windowSize
+        shot("desktop-pet", hovering: false, width: petDim, height: petDim, bare: true, floating: true)
         shot("desktop-pet-panel", hovering: true, height: 700, floating: true)
 
         // README 动图用的三帧：同一尺寸的 收起 → 完成提示 → 展开（scripts/readme_gif.sh 拼成 GIF）

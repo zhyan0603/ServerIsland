@@ -26,8 +26,10 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
         st.Page = to;
     }
 
-    static Control PageHeader(string title, string subtitle, Action onBack, Control? trailing)
+    Control PageHeader(string title, string subtitle, Action onBack, Control? trailing)
     {
+        if (st.Workbench)
+            return Row(10, Fill(T(subtitle, 12, color: Hue.Secondary).Middle()), trailing).Hgt(28);
         var titles = V(1, T(title, 13.5, FontWeight.SemiBold).Middle(), T(subtitle, 10.5, color: Hue.Tertiary).Middle());
         return Row(10, IconButton("chevronLeft", L("返回", "Back"), onBack), Fill(titles), trailing).Hgt(30);
     }
@@ -84,6 +86,10 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
         if (job.Source != JobSource.ProgressFile)
             trailing.Children.Add(CopyButton(job.Id, job.Source == JobSource.Process ? L("复制 PID", "Copy PID") : L("复制作业号", "Copy job ID"),
                                              job.Source == JobSource.Process ? "PID" : L("作业号", "Job ID")));
+        trailing.Children.Add(CopyButton(DebugContext.Format(host, job, s.Detail),
+            L("复制排障上下文（作业信息、软件进度与日志末尾），可直接粘贴给 AI 排查",
+              "Copy diagnostics (job info, solver progress, and log tail) to paste into an AI assistant"),
+            L("给 AI", "For AI"), "sparkles"));
         var sc = Hue.For(job.State);
         trailing.Children.Add(Capsule(T(job.State.Label(), 10, FontWeight.Bold, sc), sc.WithAlpha(0.15), 7, 2.5));
         trailing.Children.Add(IconButton("refresh", L("刷新详情", "Refresh details"), () => _ = LoadDetail(host, job, s), spinning: s.Loading));
@@ -563,11 +569,11 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
                     SmallIconButton("terminal", L("在终端中打开目录", "Open directory in Terminal"), () => Shell.OpenShellInTerminal(host, dir)))
                     .Margin(inset, 0, 0, 0));
             if (e.ErrorTail is { Length: > 0 } tail)
-                row.Children.Add(ErrorTailBox(tail, expanded, $"{host.Id}|{e.Id}", st.RequestRebuild, 11.5).Margin(inset, 0, 0, 0));
+                row.Children.Add(ErrorTailBox(tail, expanded, $"{host.Id}|{e.Id}", st.RequestRebuild, 11.5, DebugContext.Format(host, e)).Margin(inset, 0, 0, 0));
             rows.Children.Add(new Border { Height = 1, Background = Hue.Hairline.B() });
             rows.Children.Add(row.Margin(0, 10, 0, 10));
         }
-        return RoundedCard(rows, 16, Hue.Card, 16);
+        return WorkbenchPanel(rows, 16, 16);
     }
 
     static Control HistoryRow(HostConfig host, HistoryEntry e, double? cost, bool billing, string currency, HashSet<string> expandedErrors, Action rebuild)
@@ -618,7 +624,7 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
         }
         if (e.ErrorTail is { Length: > 0 } tail)
         {
-            var box = ErrorTailBox(tail, expandedErrors, e.Id, rebuild);
+            var box = ErrorTailBox(tail, expandedErrors, e.Id, rebuild, aiContext: DebugContext.Format(host, e));
             box.Margin = new Thickness(30, 0, 0, 0);
             col.Children.Add(box);
         }
@@ -689,7 +695,8 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
     /// 只用轮询已经拿到的快照，不额外连接服务器。筛选条件存在 st.Jobs 里，打开详情再返回时保留。
     public Control AllJobs(Action<HostConfig, RemoteJob> open)
     {
-        var s = st.StateFor(() => new AllJobsState());
+        var s = st.StateFor(() => new AllJobsState { ShowHistory = st.JobsInitialHistory });
+        st.JobsInitialHistory = false;
         var f = st.Jobs;
         var hosts = engine.OrderedHosts;
         var groups = hosts
@@ -809,8 +816,6 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
         else if (workbenchJobs)
         {
             filters.Children.Add(T(L($"{count} 条", $"{count} rows"), 12, color: Hue.Secondary));
-            if (f.Status != JobsStatus.All || f.StarredOnly)
-                filters.Children.Add(Chip(L("清除筛选", "Reset"), true, () => Set(f with { Status = JobsStatus.All, StarredOnly = false }), "xmark"));
         }
         else
         {
@@ -827,6 +832,31 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
         }
         var filterRow = Row(4, workbenchFocus ? T(L("当前提醒", "Current Alerts"), 15, FontWeight.SemiBold) : filters, Spacer, HostFilterMenu(hosts.Select(h => h.Host).ToList(), f.Host, id => Set(st.Jobs with { Host = id })),
             workbenchJobs || workbenchHistory || workbenchFocus ? search : T(L($"{count} 项", $"{count} items"), 10.5, color: Hue.Tertiary));
+        Control filterBar = filterRow;
+        if (workbenchJobs)
+        {
+            bool anyActive = f.Status != JobsStatus.All || f.StarredOnly || f.SolverOnly || f.OverrunOnly;
+            var quickPills = H(6,
+                Chip(L("全部", "All"), !anyActive,
+                    () => Set(f with { Status = JobsStatus.All, StarredOnly = false, SolverOnly = false, OverrunOnly = false })),
+                Chip(L("计算软件", "Solvers"), f.SolverOnly,
+                    () => Set(f with { SolverOnly = !f.SolverOnly }), "cpu", Hue.Cyan)
+                    .Tip(L("仅显示已识别进度的计算软件任务（VASP / GPUMD / NEP / LAMMPS 等）",
+                           "Show only jobs with recognized solver progress (VASP / GPUMD / NEP / LAMMPS, etc.)")),
+                Chip(L("即将超时", "Overrun"), f.OverrunOnly,
+                    () => Set(f with { OverrunOnly = !f.OverrunOnly }), "warning", Hue.Amber)
+                    .Tip(L("按当前速度预计无法在时限内完成的任务", "Jobs projected to exceed their time limit at the current rate")),
+                Chip(L("已失败", "Failed"), false, () =>
+                {
+                    s.ShowHistory = true;
+                    s.HistoryOutcome = 2;
+                    st.RequestRebuild();
+                }, "xmark", Hue.Coral)
+                    .Tip(L("查看近 7 天失败或超时的任务", "Jump to failed or timed-out jobs in the last 7 days")),
+                anyActive ? Chip(L("清除筛选", "Reset"), true,
+                    () => Set(f with { Status = JobsStatus.All, StarredOnly = false, SolverOnly = false, OverrunOnly = false }), "xmark") : null);
+            filterBar = V(8, filterRow, quickPills);
+        }
 
         var list = new StackPanel { Spacing = st.Workbench ? 14 : s.ShowHistory ? 4 : IslandLayout.JobGap, Margin = new Thickness(st.Workbench ? 0 : 6, 0) };
         if (workbenchFocus)
@@ -938,7 +968,7 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
                             engine.IsStarred(host.Id, job.Id), () => engine.ToggleStar(h.Id, job))
                         .Hgt(workbenchJobs ? 49 : IslandLayout.JobRow).Op(host.Paused ? 0.45 : 1));
                 }
-                if (workbenchJobs) list.Children.Add(RoundedCard(target, 16, Hue.Card, 16));
+                if (workbenchJobs) list.Children.Add(WorkbenchPanel(target, 16, 16));
             }
         }
         var scroll = Scroll(list);
@@ -946,8 +976,8 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
         scroll.ScrollChanged += (_, _) => s.ScrollOffset = scroll.Offset;
         Dispatcher.UIThread.Post(() => scroll.Offset = restore, DispatcherPriority.Loaded);
         if (!st.Workbench && !compact && s.ShowHistory && historyItems.Count > 0)
-            return Rows("Auto,10,Auto,8,Auto,10,*", header, filterRow, HistorySummaryBar(historyItems), scroll);
-        return Rows("Auto,10,Auto,10,*", header, filterRow, scroll);
+            return Rows("Auto,10,Auto,8,Auto,10,*", header, filterBar, HistorySummaryBar(historyItems), scroll);
+        return Rows("Auto,10,Auto,10,*", header, filterBar, scroll);
     }
 
     static Grid AttentionSummary(List<MonitorEngine.FocusItem> items)
@@ -977,7 +1007,7 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
                 T(L("任务长时间无输出、预计超时或磁盘使用率过高时，提醒会显示在这里。",
                     "Alerts appear here for stalled jobs, likely time overruns and high disk usage."), 12.5, color: Hue.Secondary)
                     .HA(HorizontalAlignment.Center));
-            list.Children.Add(RoundedCard(empty, 16, Hue.Card, 52));
+            list.Children.Add(WorkbenchPanel(empty, 16, 52));
         }
         foreach (bool disk in new[] { false, true })
         {
@@ -998,7 +1028,7 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
                     if (item.Job != null) open(item.Host, item.Job);
                     else st.OpenWorkbenchHost?.Invoke(item.Host.Id);
                 }) {
-                    Normal = Colors.Transparent, Hover = Hue.W(0.06), CornerRadius = new CornerRadius(8), Height = 64,
+                    Normal = Colors.Transparent, Hover = Hue.SurfaceHover, CornerRadius = new CornerRadius(8), Height = 64,
                     Child = Row(12, RoundedCard(new Icon(disk ? "drive" : "warning", 16, tint.B()), 16, tint.WithAlpha(0.12), 8).Hgt(32),
                         Fill(V(5, T(title, 14, FontWeight.SemiBold).Middle().Tip(title), T(detail, 12, color: Hue.Secondary).Middle())
                             .VA(VerticalAlignment.Center)),
@@ -1006,7 +1036,7 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
                         new Icon("chevronRight", 11, Hue.Tertiary.B()))
                 });
             }
-            list.Children.Add(RoundedCard(panel, 16, Hue.Card, 16));
+            list.Children.Add(WorkbenchPanel(panel, 16, 16));
         }
     }
 
@@ -1088,14 +1118,14 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
         }
         if (e.ErrorTail is { Length: > 0 } tail)
         {
-            var box = ErrorTailBox(tail, expandedErrors, $"{host.Id}|{e.Id}", rebuild);
+            var box = ErrorTailBox(tail, expandedErrors, $"{host.Id}|{e.Id}", rebuild, aiContext: DebugContext.Format(host, e));
             box.Margin = new Thickness(28, 0, 0, 0);
             col.Children.Add(box);
         }
         return RoundedCard(col, 10, Hue.Card, 0).WithPadding(10, 6);
     }
 
-    static Border ErrorTailBox(string tail, HashSet<string> expandedErrors, string key, Action rebuild, double size = 9.5)
+    static Border ErrorTailBox(string tail, HashSet<string> expandedErrors, string key, Action rebuild, double size = 9.5, string? aiContext = null)
     {
         bool expanded = expandedErrors.Contains(key);
         int lineCount = tail.Split('\n').Length;
@@ -1119,6 +1149,11 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
                 Normal = Colors.Transparent, Hover = Hue.W(0.08), CornerRadius = new CornerRadius(4), Padding = new Thickness(3),
             }.Tip(expanded ? L("收起错误详情", "Collapse error tail") : L("展开完整片段", "Expand error tail")));
         }
+        if (aiContext != null)
+            actions.Children.Add(CopyButton(aiContext,
+                L("复制排障上下文（任务信息与错误片段），可直接粘贴给 AI 排查",
+                  "Copy diagnostics (job info and error tail) to paste into an AI assistant"),
+                L("给 AI", "For AI"), "sparkles"));
         actions.Children.Add(CopyButton(tail, L("复制错误片段", "Copy error tail")));
         return new Border
         {

@@ -29,10 +29,15 @@ public sealed class IslandWindow : Window
     IDisposable? _expandTimer, _collapseTimer;
     readonly DispatcherTimer _liveTimer, _watchTimer;
     bool _petHover;
+    /// 仅托盘模式下因异常或点击托盘临时弹出面板。
+    bool _statusBarPopupActive;
+    HashSet<Guid> _knownProblemHosts = [];
+    IDisposable? _statusHideTimer;
 
     /// 桌宠模式：面板浮在小章鱼旁边。返回小章鱼窗口在屏幕上的矩形（物理像素）。
     public Func<PixelRect?>? FloatingAnchor;
     bool Floating => FloatingAnchor != null;
+    bool StatusBarMode => _store.Settings.DisplayMode == DisplayMode.StatusBar;
 
     public IslandWindow(MonitorEngine engine, ConfigStore store, ILoginPrompter prompter)
     {
@@ -71,14 +76,18 @@ public sealed class IslandWindow : Window
 
         _liveTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) =>
         {
-            if (_mode != IslandMode.Expanded) return;
+            if (_mode != IslandMode.Expanded || !IsVisible) { UpdateTimers(); return; }
             _live?.Tick();
             if (State.IsAgentMode) _views.RefreshAgentUsage();
         });
-        _liveTimer.Start();
-        // 保险：菜单关闭后鼠标可能已经不在窗口上，收不到 PointerExited；展开期间每 0.25 秒用系统光标位置核对一次。
+        // 保险：菜单关闭后鼠标可能已经不在窗口上，收不到 PointerExited；仅在展开期间每 0.25 秒核对一次，收起或隐藏后停表。
         _watchTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => CheckPointer());
-        _watchTimer.Start();
+        Closed += (_, _) =>
+        {
+            _liveTimer.Stop();
+            _watchTimer.Stop();
+            _macTimer?.Stop();
+        };
     }
 
     Rect _inputRect;
@@ -128,7 +137,26 @@ public sealed class IslandWindow : Window
             if (inside) OnPointer(p);
             else if (_pointer != null) OnPointer(null);
         });
-        _macTimer.Start();
+        UpdateTimers();
+    }
+
+    /// 按需启停后台计时器：折叠或隐藏（桌宠收起 / 仅托盘模式）时不空转，降低空闲 CPU。
+    void UpdateTimers()
+    {
+        bool visible = IsVisible;
+        bool wantLive = visible && _mode == IslandMode.Expanded;
+        if (wantLive && !_liveTimer.IsEnabled) _liveTimer.Start();
+        else if (!wantLive && _liveTimer.IsEnabled) _liveTimer.Stop();
+
+        bool wantWatch = visible && State.Hovering;
+        if (wantWatch && !_watchTimer.IsEnabled) _watchTimer.Start();
+        else if (!wantWatch && _watchTimer.IsEnabled) _watchTimer.Stop();
+
+        if (_macTimer != null)
+        {
+            if (visible && !_macTimer.IsEnabled) _macTimer.Start();
+            else if (!visible && _macTimer.IsEnabled) _macTimer.Stop();
+        }
     }
 
     public void Reposition()
@@ -191,16 +219,83 @@ public sealed class IslandWindow : Window
 
     IslandMode CurrentMode()
     {
-        var mode = IslandLayout.Mode(State.Hovering, _engine, _store.Settings.CollapsedStyle,
+        var style = StatusBarMode ? CollapsedStyle.Never : _store.Settings.CollapsedStyle;
+        var mode = IslandLayout.Mode(State.Hovering, _engine, style,
             agentMode: IslandLayout.PrefersAgentMode(_engine, _store.Settings));
-        // 桌宠模式：收起状态由小章鱼自己显示，面板窗口只在提示 / 展开时出现。
-        if (Floating && mode is IslandMode.Collapsed or IslandMode.Hidden) return IslandMode.Hidden;
+        // 桌宠 / 仅托盘模式：收起状态不显示面板窗口，只在提示 / 展开时出现。
+        if ((Floating || StatusBarMode) && mode is IslandMode.Collapsed or IslandMode.Hidden) return IslandMode.Hidden;
         return mode;
+    }
+
+    public void ApplyStatusBarMode(bool on)
+    {
+        _statusHideTimer?.Dispose();
+        _statusHideTimer = null;
+        _statusBarPopupActive = false;
+        _knownProblemHosts = CurrentProblemHosts();
+        State.StatusBarMode = on;
+        if (on)
+        {
+            SetHovering(false);
+            if (IsVisible) Hide();
+        }
+        UpdateTimers();
+    }
+
+    HashSet<Guid> CurrentProblemHosts() =>
+        _engine.OrderedHosts.Where(x => x.Snap.Health.IsProblem).Select(x => x.Host.Id).ToHashSet();
+
+    /// 仅托盘模式下检查异常事件和主机断连：开启"状态异常时自动弹出"时临时显示面板，收起后自动隐藏。
+    public void CheckStatusBarPopups()
+    {
+        var nowProblems = CurrentProblemHosts();
+        var added = nowProblems.Except(_knownProblemHosts).Any();
+        _knownProblemHosts = nowProblems;
+        if (!StatusBarMode) return;
+
+        var ev = _engine.CurrentEvent;
+        if (ev != null && _store.Settings.StatusBarPopupOnError && ev.Kind is EventKind.Failed or EventKind.Warning)
+        {
+            _statusHideTimer?.Dispose();
+            _statusHideTimer = null;
+            _statusBarPopupActive = true;
+            Reposition();
+            if (!IsVisible) { Show(); _shownOnce = false; }
+        }
+        else if (added && _store.Settings.StatusBarPopupOnError)
+        {
+            _statusHideTimer?.Dispose();
+            _statusHideTimer = null;
+            _statusBarPopupActive = true;
+            Reposition();
+            if (!IsVisible) { Show(); _shownOnce = false; }
+            State.Pinned = true;
+            SetHovering(true);
+            return;
+        }
+        else if (ev == null && _statusBarPopupActive && !State.Hovering)
+        {
+            ScheduleHideStatusBarPopup();
+        }
+    }
+
+    void ScheduleHideStatusBarPopup()
+    {
+        if (_statusHideTimer != null) return;
+        _statusHideTimer = DispatcherTimer.RunOnce(() =>
+        {
+            _statusHideTimer = null;
+            if (!StatusBarMode || !_statusBarPopupActive || State.Hovering || _engine.CurrentEvent != null) return;
+            _statusBarPopupActive = false;
+            if (IsVisible) Hide();
+            UpdateTimers();
+        }, TimeSpan.FromSeconds(0.35));
     }
 
     public void Rebuild()
     {
         State.Floating = Floating;
+        State.StatusBarMode = StatusBarMode;
         _surface.Floating = Floating;
         if (!Floating && _surface.AnchorBottom) Reposition();
         var hosts = _engine.CardHosts;
@@ -214,8 +309,20 @@ public sealed class IslandWindow : Window
 
         if (Floating)
         {
-            if (mode == IslandMode.Hidden) { if (IsVisible) Hide(); State.Hovering = false; return; }
+            if (mode == IslandMode.Hidden) { if (IsVisible) Hide(); State.Hovering = false; UpdateTimers(); return; }
             PositionNearPet();
+            if (!IsVisible) { Show(); _shownOnce = false; }
+        }
+        else if (StatusBarMode)
+        {
+            if (mode == IslandMode.Hidden || !_statusBarPopupActive)
+            {
+                if (IsVisible) Hide();
+                if (!State.Hovering) _statusBarPopupActive = false;
+                UpdateTimers();
+                return;
+            }
+            Reposition();
             if (!IsVisible) { Show(); _shownOnce = false; }
         }
 
@@ -240,6 +347,7 @@ public sealed class IslandWindow : Window
         _live = scope;
         _surface.SetContent(content, fancy: (modeChanged || toastChanged) && mode is IslandMode.Expanded or IslandMode.Toast);
         UpdateInputRegion();
+        UpdateTimers();
     }
 
     // MARK: - 输入区域与悬停
@@ -280,7 +388,7 @@ public sealed class IslandWindow : Window
         }
         else
         {
-            if (p is { } pt && TriggerRect().Contains(pt)) ScheduleExpand();
+            if (!Floating && p is { } pt && TriggerRect().Contains(pt)) ScheduleExpand();
             else CancelExpand();
         }
     }
@@ -289,14 +397,9 @@ public sealed class IslandWindow : Window
     public void SetPetHover(bool on)
     {
         _petHover = on;
-        if (on)
-        {
-            if (!State.Hovering) ScheduleExpand(0.25);
-            else CancelCollapse();
-        }
+        if (on) CancelCollapse();
         else
         {
-            CancelExpand();
             if (State.Hovering && _pointer == null && !State.Pinned && State.MenusOpen == 0) ScheduleCollapse();
         }
     }
@@ -317,14 +420,14 @@ public sealed class IslandWindow : Window
         if (inside) CancelCollapse(); else ScheduleCollapse();
     }
 
-    void ScheduleExpand(double delay = 0.14)
+    void ScheduleExpand()
     {
         if (_expandTimer != null) return;
         _expandTimer = DispatcherTimer.RunOnce(() =>
         {
             _expandTimer = null;
-            if ((_pointer is { } p && TriggerRect().Contains(p)) || _petHover) SetHovering(true);
-        }, TimeSpan.FromSeconds(delay));
+            if (!Floating && _pointer is { } p && TriggerRect().Contains(p)) SetHovering(true);
+        }, TimeSpan.FromSeconds(0.14));
     }
 
     void CancelExpand()
@@ -386,11 +489,19 @@ public sealed class IslandWindow : Window
             }
             _engine.DismissEvent();
         }
+        if (!on && StatusBarMode && _statusBarPopupActive && _engine.CurrentEvent == null)
+            ScheduleHideStatusBarPopup();
         Rebuild();
     }
 
     public void OpenAgentMode()
     {
+        if (StatusBarMode)
+        {
+            _statusHideTimer?.Dispose();
+            _statusHideTimer = null;
+            _statusBarPopupActive = true;
+        }
         State.Page = IslandPage.List;
         State.SelectAgentMode(true);
         State.Pinned = true;
@@ -401,6 +512,12 @@ public sealed class IslandWindow : Window
     public void TogglePinned()
     {
         if (State.Hovering) { State.Pinned = false; SetHovering(false); return; }
+        if (StatusBarMode)
+        {
+            _statusHideTimer?.Dispose();
+            _statusHideTimer = null;
+            _statusBarPopupActive = true;
+        }
         State.Pinned = true;
         SetHovering(true);
     }

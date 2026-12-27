@@ -41,7 +41,7 @@
   - worried：冒汗。
 - 帧率 2–3 fps（TimelineView），几乎不占资源。`MonitorEngine.petMood` 根据整体状态决定心情。
 - **同一张网格还用在三个地方**，改造型时要一起改：
-  - `scripts/gen_branding.py`（logo 和菜单栏图标）；
+  - `scripts/gen_branding.py`（菜单栏图标）；
   - `promo/index.html`（宣传视频）；
   - 还有 `Components.swift` 里的 `LogoGlyph`（旧的，已不在刘海头部使用）。
 
@@ -77,10 +77,12 @@
 
 | 资源 | 生成方式 |
 |---|---|
-| `Branding/logo.svg`、`menubar.svg` | `python3 scripts/gen_branding.py`（Tako 网格 + 5×7 像素字体 "ServerIsland"） |
-| `Branding/logo-1024.png` | `swift scripts/render_svg.swift Branding/logo.svg Branding/logo-1024.png 1024` |
+| `Branding/logo.svg`、`site/assets/logo.svg`、`menubar.svg` | `python3 scripts/gen_branding.py` 同步日间副本并生成独立的菜单栏剪影 |
+| `Branding/logo-1024.png` | `swift scripts/render_svg.swift Branding/logo-day.svg Branding/logo-1024.png 1024`，README 引用此图，官网另导出 64 和 256 像素版本 |
+| `Branding/logo-night-1024.png` | `swift scripts/render_svg.swift Branding/logo-night.svg Branding/logo-night-1024.png 1024` |
+| 跨平台窗口图标和 Windows EXE 图标 | `python3 cross/scripts/gen_icons.py` 从两份 1024 像素 PNG 生成，托盘状态图标独立 |
 | 菜单栏 PNG | 同上，尺寸 18 和 36（`menubar.png`、`menubar@2x.png`） |
 | `Resources/AppIcon.icns` | 用 sips 生成 16/32/128/256/512 及其 @2x 的 iconset，再执行 `iconutil -c icns build/AppIcon.iconset -o Resources/AppIcon.icns` |
 | `Resources/Sounds/*.wav` | `python3 scripts/gen_sounds.py`：success 是上行的 E6→B6"叮咚"，failure 是下行的 A4→E4，warning 是 D5 敲两下 |
 
-logo 现在的构图：Tako（px=26，y0=226）下方是像素字 ServerIsland（每格 10px，ty0=650，薄荷绿→蓝渐变），背景是夜空、星点和像素海浪。**用户要求过去掉 Tako 上方的进度条和岛，并加上文字。**
+`Branding/logo-day.svg` 和 `Branding/logo-night.svg` 是原稿。应用内图标按设备当地时间在 08:00 切到白天版、20:00 切到夜晚版，独立于系统主题。静态图标统一用白天版。

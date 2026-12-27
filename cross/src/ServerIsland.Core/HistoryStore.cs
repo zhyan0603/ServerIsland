@@ -35,6 +35,7 @@ public sealed class HistoryStore
     /// false：演示模式、自检、--diagnose 等临时引擎，只在内存里记，不碰真实的文件。
     readonly bool _persist;
     readonly object _lock = new();
+    public event Action? Changed;
 
     public HistoryStore(bool persist = true, string? directory = null)
     {
@@ -73,6 +74,7 @@ public sealed class HistoryStore
             Prune();
             Save();
         }
+        Changed?.Invoke();
     }
 
     public void UpdateErrorTail(Guid host, string id, string tail)
@@ -102,6 +104,20 @@ public sealed class HistoryStore
         {
             _entries.Clear();
             Save();
+        }
+        Changed?.Invoke();
+    }
+
+    /// 统计指定服务器在某时刻之后正常完成的任务数（托盘 / 工作台统计用）。
+    public int CompletedCount(IEnumerable<Guid> hostIDs, DateTime cutoff)
+    {
+        lock (_lock)
+        {
+            int sum = 0;
+            foreach (var id in hostIDs)
+                if (_entries.TryGetValue(id, out var list))
+                    sum += list.Count(e => e.EndedAt >= cutoff && e.JobState == JobState.Completed);
+            return sum;
         }
     }
 

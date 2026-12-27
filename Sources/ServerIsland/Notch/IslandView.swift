@@ -40,6 +40,7 @@ final class IslandViewModel: ObservableObject {
     var openWorkbench: () -> Void = {}
     @Published var workbenchHost: UUID?
     @Published var workbenchScheduleMode: WorkbenchSchedulePage.Mode = .timeline
+    @Published var focusSearchTrigger = 0
     var jobsInitialHistory = false
 
     func contentHeight(_ hosts: [(HostConfig, HostSnapshot)], fold: Bool) -> CGFloat {

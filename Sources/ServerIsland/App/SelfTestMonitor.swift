@@ -1414,6 +1414,30 @@ enum SelfTestMonitor {
             results.items.append((preHandshakeOK && usbDedupOK && unforwardedLocalOK && quietLocalOK
                                   && mutedBothSkipOK && failFallbackOK && bleDedupOK && disconnectLocalOK && moodSnapOK,
                                   "副屏通知去重（USB/BLE 握手、服务器与本地/远端 Agent、失败回退、勿扰/静音）与 Tako 细分心情"))
+
+            // 6) 复制排障上下文给 AI（运行中详情 + 失败历史）与桌宠设置向后兼容
+            let diagHost = HostConfig(alias: "hpc-demo", displayName: "HPC Demo", kind: .slurm)
+            var diagJob = RemoteJob(id: "88120", name: "vasp_relax", state: .running, source: .slurm)
+            diagJob.elapsed = 3660; diagJob.limit = 86400; diagJob.workdir = "/home/demo/vasp"
+            var diagDetail = JobDetail()
+            diagDetail.stderr = .init(path: "/home/demo/vasp/err.log", lines: ["ERROR: ZBRENT fatal"])
+            let mdJob = DebugContext.format(host: diagHost, job: diagJob, detail: diagDetail)
+            let diagEntry = HistoryEntry(id: "88119", name: "oom_run", state: "OUT_OF_MEMORY", elapsed: 1200,
+                                         endedAt: Date(), exitCode: "0:125", dir: "/home/demo/oom", errorTail: "oom_kill event")
+            let mdHist = DebugContext.format(host: diagHost, entry: diagEntry)
+            let debugCtxOK = mdJob.contains("vasp_relax") && mdJob.contains("`88120`") && mdJob.contains("ZBRENT fatal")
+                && mdHist.contains("oom_run") && mdHist.contains("0:125") && mdHist.contains("oom_kill event")
+            results.items.append((debugCtxOK, "复制排障上下文给 AI：任务详情与失败历史 Markdown 格式"))
+
+            let gummyOK = Tako3DView.selfTestCheck()
+            let cfgLegacy = try? JSONDecoder().decode(AppSettings.self, from: Data(#"{"hosts":[],"petStyle":"voxel3d"}"#.utf8))
+            let cfgCompat = try? JSONDecoder().decode(AppSettings.self, from: Data(#"{"hosts":[]}"#.utf8))
+            let cfgCustom = try? JSONDecoder().decode(AppSettings.self, from: Data(#"{"hosts":[],"petStyle":"flat2d","petSize":"large","petEdgeDock":true,"workbenchOverviewCards":false}"#.utf8))
+            let petCfgOK = cfgCompat?.petStyle == .voxel3d && cfgCompat?.petSize == .medium
+                && cfgCompat?.petEdgeDock == false && cfgCompat?.workbenchOverviewCards == true
+                && cfgCustom?.petStyle == .flat2d && cfgCustom?.petSize == .large
+                && cfgCustom?.petEdgeDock == true && cfgCustom?.workbenchOverviewCards == false
+            results.items.append((gummyOK && petCfgOK && cfgLegacy?.petStyle == .voxel3d, "薄荷软糖 Tako 透明背景、薄荷色与桌宠设置向后兼容"))
             sem.signal()
         }
         while sem.wait(timeout: .now()) == .timedOut { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }

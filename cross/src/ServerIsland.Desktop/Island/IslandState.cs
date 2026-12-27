@@ -25,6 +25,10 @@ public sealed class IslandState
     public NotchGeometry Geometry = NotchGeometry.Virtual;
     /// 桌宠模式：面板浮在小章鱼旁边，不和屏幕顶边衔接。
     public bool Floating;
+    /// 仅托盘模式：平时不显示刘海和桌宠，只在点击托盘或异常弹出时临时出现。
+    public bool StatusBarMode;
+    /// 全部任务页打开时是否默认切到历史标签（工作台点击"今日完成"时为 true）。
+    public bool JobsInitialHistory;
     /// 打开详情时的任务快照（任务结束后仍能看到详情）。
     public RemoteJob? PinnedJob;
     /// 菜单 / 右键菜单打开期间鼠标会移到形状外，此时不要收起。
@@ -75,11 +79,52 @@ public sealed class IslandState
     public Action OpenSettings = () => { };
     public Action OpenWorkbench = () => { };
     public Action<Guid>? OpenWorkbenchHost;
+    public Guid? WorkbenchHost;
+    public bool ScrollToHostJobs;
     public bool Workbench;
     public bool WideWorkbench;
     public bool ShortWorkbench;
     public string WorkbenchQuery = "";
     public bool? ExpandedAgentSessions;
+
+    /// 工作台顶部是否显示返回按钮：进入单台服务器或任意二级详情页时显示，侧栏一级页面不显示。
+    public bool CanWorkbenchGoBack
+    {
+        get
+        {
+            if (IsAgentMode) return false;
+            return Page.Kind switch
+            {
+                PageKind.Job or PageKind.History or PageKind.Partitions or PageKind.Picker => true,
+                PageKind.List => WorkbenchHost != null,
+                PageKind.Jobs or PageKind.Costs => ReturnPage != null,
+                _ => false,
+            };
+        }
+    }
+
+    public bool WorkbenchGoBack()
+    {
+        if (!CanWorkbenchGoBack) return false;
+        if (ReturnPage is { } ret)
+        {
+            ReturnPage = null;
+            Page = ret;
+            return true;
+        }
+        if (Page.Kind != PageKind.List)
+        {
+            Page = IslandPage.List;
+            return true;
+        }
+        if (WorkbenchHost != null)
+        {
+            WorkbenchHost = null;
+            RequestRebuild();
+            return true;
+        }
+        return false;
+    }
     /// 打开设置并切到某一页（如费用页的"设置单价"："billing"）。
     public Action<string> OpenSettingsPage = _ => { };
     public Action Unpinned = () => { };
@@ -155,11 +200,13 @@ public sealed class PartitionsState : PageStateBase
 public enum JobsStatus { All, Running, Pending, Array }
 
 /// 全部任务页的筛选条件。放在 IslandState 里：从这里打开详情再返回时保持不变。
-public sealed record JobsFilter(string Query = "", Guid? Host = null, JobsStatus Status = JobsStatus.All, bool StarredOnly = false, bool Focus = false, bool Timeline = false, bool CalendarView = true, int Horizon = 7, DateTime? SelectedDay = null)
+public sealed record JobsFilter(string Query = "", Guid? Host = null, JobsStatus Status = JobsStatus.All, bool StarredOnly = false, bool SolverOnly = false, bool OverrunOnly = false, bool Focus = false, bool Timeline = false, bool CalendarView = true, int Horizon = 7, DateTime? SelectedDay = null)
 {
     public bool Matches(RemoteJob j, bool starred, string hostName)
     {
         if (StarredOnly && !starred) return false;
+        if (SolverOnly && j.App == null) return false;
+        if (OverrunOnly && j.OverrunSamples < 3) return false;
         switch (Status)
         {
             case JobsStatus.Running when j.RunningUnits == 0: return false;

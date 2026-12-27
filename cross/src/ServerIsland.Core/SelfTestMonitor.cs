@@ -139,10 +139,43 @@ public static class SelfTestMonitor
         var added = ConfigTransfer.Apply(cur, imp, ConfigTransfer.Mode.AddHosts);
         check(added.Hosts.Select(h => h.Alias).SequenceEqual(["a1", "jump", "b1", "c1"]) && added.DefaultInterval == cur.DefaultInterval,
               "导入导出：只添加新的服务器（连接目标相同的跳过），其它设置不动");
-        // Mac 版导出的文件（大写 UUID、日期是距 2001 年的秒数、包含 Mac 专有的 displayMode=statusBar）
-        var fromMac = ConfigTransfer.Read("""{"hosts":[{"alias":"hpc","id":"0A1B2C3D-0000-4000-8000-000000000001","kind":"slurm"}],"displayMode":"statusBar","quietHours":true,"quietStart":1320,"quietEnd":420,"starredJobs":[{"hostID":"0A1B2C3D-0000-4000-8000-000000000001","jobID":"9","since":782700000}]}""");
-        check(fromMac.Hosts.Single().Kind == HostKind.Slurm && fromMac.DisplayMode == DisplayMode.Island && fromMac.QuietHours && fromMac.QuietLabel == "22:00–07:00" && fromMac.StarredJobs.Single().JobID == "9",
-              "导入导出：读取 Mac 版导出的设置（兼容 statusBar 显示方式）");
+        // Mac 版导出的文件（大写 UUID、日期是距 2001 年的秒数、包含 displayMode=statusBar 与 workbenchTheme）
+        var fromMac = ConfigTransfer.Read("""{"hosts":[{"alias":"hpc","id":"0A1B2C3D-0000-4000-8000-000000000001","kind":"slurm"}],"displayMode":"statusBar","statusBarWindow":"h3","workbenchTheme":"light","quietHours":true,"quietStart":1320,"quietEnd":420,"starredJobs":[{"hostID":"0A1B2C3D-0000-4000-8000-000000000001","jobID":"9","since":782700000}]}""");
+        var unknownMode = ConfigTransfer.Read("""{"hosts":[],"displayMode":"futureMode"}""");
+        check(fromMac.Hosts.Single().Kind == HostKind.Slurm && fromMac.DisplayMode == DisplayMode.StatusBar && fromMac.StatusBarWindow == StatusBarWindow.H3
+              && fromMac.WorkbenchTheme == WorkbenchTheme.Light && unknownMode.DisplayMode == DisplayMode.Island
+              && fromMac.QuietHours && fromMac.QuietLabel == "22:00–07:00" && fromMac.StarredJobs.Single().JobID == "9",
+              "导入导出：读取 Mac 版导出的设置（statusBar / workbenchTheme 与未知显示方式回退）");
+
+        // —— 状态栏 / 仅托盘配置迁移、时间窗统计与工作台外观持久化 ——
+        {
+            var def = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{}", Json.Options)!;
+            var light = new AppSettings { WorkbenchTheme = WorkbenchTheme.Light };
+            var rt = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(light, Json.Options), Json.Options)!;
+            check(def.WorkbenchTheme == WorkbenchTheme.System && rt.WorkbenchTheme == WorkbenchTheme.Light,
+                  "工作台外观：缺省跟随系统，浅色/深色可正常持久化");
+
+            var migrated = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("""{"statusBarMetric":"runningPending"}""", Json.Options)!;
+            var legacyUnfin = System.Text.Json.JsonSerializer.Deserialize<AppSettings>("""{"statusBarItems":["completed","unfinished","completed"]}""", Json.Options)!;
+            var rewritten = System.Text.Json.JsonSerializer.Serialize(migrated, Json.Options);
+            check(migrated.StatusBarItems.SequenceEqual([StatusBarItem.Running, StatusBarItem.Pending])
+                  && legacyUnfin.StatusBarItems.SequenceEqual([StatusBarItem.Completed, StatusBarItem.Pending])
+                  && !rewritten.Contains("statusBarMetric"),
+                  "状态栏设置：兼容旧 statusBarMetric 与 unfinished 迁移并去重");
+
+            var hs = new HistoryStore(persist: false);
+            var h1 = Guid.NewGuid();
+            var now = new DateTime(2026, 12, 23, 15, 0, 0);
+            hs.Record(h1, new HistoryEntry { Id = "1", Name = "a", State = "COMPLETED", EndedAt = now.AddMinutes(-30) });
+            hs.Record(h1, new HistoryEntry { Id = "2", Name = "b", State = "COMPLETED", EndedAt = now.AddHours(-2) });
+            hs.Record(h1, new HistoryEntry { Id = "3", Name = "c", State = "FAILED", EndedAt = now.AddMinutes(-10) });
+            hs.Record(h1, new HistoryEntry { Id = "4", Name = "d", State = "COMPLETED", EndedAt = now.AddDays(-2) });
+            check(hs.CompletedCount([h1], StatusBarWindow.H1.Cutoff(now)) == 1
+                  && hs.CompletedCount([h1], StatusBarWindow.H3.Cutoff(now)) == 2
+                  && hs.CompletedCount([h1], StatusBarWindow.Today.Cutoff(now)) == 2
+                  && hs.CompletedCount([h1], StatusBarWindow.D7.Cutoff(now)) == 3,
+                  "状态栏统计：按 1h / 3h / 今天 / 7d 窗口准确统计正常完成数");
+        }
 
         // —— 配置文件：首次启动 / 正常 / 损坏（先备份） ——
         var dir = Path.Combine(Path.GetTempPath(), "si-config-test-" + Guid.NewGuid().ToString("N"));
@@ -1337,5 +1370,26 @@ public static class SelfTestMonitor
         check(preHandshakeOk && usbDedupOk && unforwardedLocalOk && quietLocalOk
               && mutedBothSkipOk && failFallbackOk && bleDedupOk && disconnectLocalOk && moodSnapOk,
               "副屏通知去重（USB/BLE 握手、服务器与本地/远端 Agent、失败回退、勿扰/静音）与 Tako 细分心情");
+
+        // 6) 复制排障上下文给 AI 与桌宠 / 工作台新增设置项向后兼容
+        var diagHost = new HostConfig { Alias = "hpc-demo", DisplayName = "HPC Demo", Kind = HostKind.Slurm };
+        var diagJob = new RemoteJob { Id = "88120", Name = "vasp_relax", State = JobState.Running, Source = JobSource.Slurm, Elapsed = 3660, Limit = 86400, Workdir = "/home/demo/vasp" };
+        var diagDetail = new JobDetail { Stderr = new JobDetail.LogTail { Path = "/home/demo/vasp/err.log", Lines = ["ERROR: ZBRENT fatal"] } };
+        var mdJob = DebugContext.Format(diagHost, diagJob, diagDetail);
+        var diagEntry = new HistoryEntry { Id = "88119", Name = "oom_run", State = "OUT_OF_MEMORY", Elapsed = 1200, EndedAt = DateTime.Now, ExitCode = "0:125", Dir = "/home/demo/oom", ErrorTail = "oom_kill event" };
+        var mdHist = DebugContext.Format(diagHost, diagEntry);
+        check(mdJob.Contains("vasp_relax") && mdJob.Contains("`88120`") && mdJob.Contains("ZBRENT fatal")
+              && mdHist.Contains("oom_run") && mdHist.Contains("0:125") && mdHist.Contains("oom_kill event"),
+              "复制排障上下文给 AI：任务详情与失败历史 Markdown 格式");
+
+        var cfgCompat = ConfigTransfer.Read("""{"hosts":[]}""");
+        var cfgCustom = ConfigTransfer.Read("""{"hosts":[],"petStyle":"flat2d","petSize":"large","petEdgeDock":true,"workbenchOverviewCards":false,"workbenchW":1280,"workbenchH":860}""");
+        var cfgLegacy = ConfigTransfer.Read("""{"hosts":[],"petStyle":"voxel3d"}""");
+        check(cfgLegacy.PetStyle == PetStyle.Voxel3d && cfgCompat.PetStyle == PetStyle.Voxel3d && cfgCompat.PetSize == PetSize.Medium
+              && !cfgCompat.PetEdgeDock && cfgCompat.WorkbenchOverviewCards
+              && cfgCustom.PetStyle == PetStyle.Flat2d && cfgCustom.PetSize == PetSize.Large
+              && cfgCustom.PetEdgeDock && !cfgCustom.WorkbenchOverviewCards
+              && cfgCustom.WorkbenchW == 1280 && cfgCustom.WorkbenchH == 860,
+              "桌宠（软糖/像素/尺寸/贴边）与工作台偏好设置向后兼容且与 Mac 版互通");
     }
 }

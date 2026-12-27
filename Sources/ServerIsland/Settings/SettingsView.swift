@@ -88,62 +88,66 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $selection) {
-                Section {
-                    SidebarRow(title: L("通用", "General"), subtitle: L("轮询、提醒、提示音", "Refresh, alerts, sounds"),
-                               symbol: "gearshape.fill", tint: .gray)
-                        .tag(SettingsPage.general)
-                    SidebarRow(title: L("进度识别", "Progress Detection"),
-                               subtitle: store.settings.progressRules.isEmpty ? L("内置软件、自定义规则", "Built-in apps, custom rules")
-                                   : L("\(store.settings.progressRules.count) 条自定义规则", "\(store.settings.progressRules.count) custom rules"),
-                               symbol: "wand.and.stars", tint: .indigo)
-                        .tag(SettingsPage.rules)
-                    SidebarRow(title: L("计费", "Billing"),
-                               subtitle: store.settings.billingEnabled ? L("已开启 · 估算费用", "On · cost estimates") : L("按卡时估算花费", "Estimate GPU-hour costs"),
-                               symbol: "creditcard.fill", tint: .orange)
-                        .tag(SettingsPage.billing)
-                    SidebarRow(title: L("手机推送", "Phone Push"),
-                               subtitle: engine.phonePush.isAnyActive
-                                   ? L("已开启 · ", "On · ") + store.settings.phonePush.scope.shortLabel
-                                   : L("任务结束推送到微信", "Job alerts to WeChat / WeCom"),
-                               symbol: "iphone.radiowaves.left.and.right", tint: .green)
-                        .tag(SettingsPage.push)
-                    SidebarRow(title: L("Agent", "Agents"), subtitle: L("会话、钩子、桌面提醒", "Sessions, hooks, desktop alerts"),
-                               symbol: "terminal.fill", tint: .orange)
-                        .tag(SettingsPage.agents)
-                    // 外接副屏：只有在通用页底部打开以后才出现。
-                    if store.settings.usbDisplay {
-                        SidebarRow(title: L("副屏", "Display"),
-                                   subtitle: engine.displayLink?.connected == true ? L("已连接", "Connected") : L("ESP32 小屏幕", "ESP32 screen"),
-                                   symbol: "display", tint: .teal)
-                            .tag(SettingsPage.display)
+            VStack(spacing: 0) {
+                List(selection: $selection) {
+                    Section {
+                        SidebarRow(title: L("通用", "General"), subtitle: L("轮询、提醒、提示音", "Refresh, alerts, sounds"),
+                                   symbol: "gearshape.fill", tint: .gray)
+                            .tag(SettingsPage.general)
+                        SidebarRow(title: L("进度识别", "Progress Detection"),
+                                   subtitle: store.settings.progressRules.isEmpty ? L("内置软件、自定义规则", "Built-in apps, custom rules")
+                                       : L("\(store.settings.progressRules.count) 条自定义规则", "\(store.settings.progressRules.count) custom rules"),
+                                   symbol: "wand.and.stars", tint: .indigo)
+                            .tag(SettingsPage.rules)
+                        SidebarRow(title: L("计费", "Billing"),
+                                   subtitle: store.settings.billingEnabled ? L("已开启 · 估算费用", "On · cost estimates") : L("按卡时估算花费", "Estimate GPU-hour costs"),
+                                   symbol: "creditcard.fill", tint: .orange)
+                            .tag(SettingsPage.billing)
+                        SidebarRow(title: L("手机推送", "Phone Push"),
+                                   subtitle: engine.phonePush.isAnyActive
+                                       ? L("已开启 · ", "On · ") + store.settings.phonePush.scope.shortLabel
+                                       : L("任务结束推送到微信", "Job alerts to WeChat / WeCom"),
+                                   symbol: "iphone.radiowaves.left.and.right", tint: .green)
+                            .tag(SettingsPage.push)
+                        SidebarRow(title: L("Agent", "Agents"), subtitle: L("会话、钩子、桌面提醒", "Sessions, hooks, desktop alerts"),
+                                   symbol: "terminal.fill", tint: .orange)
+                            .tag(SettingsPage.agents)
+                        // 外接副屏：只有在通用页底部打开以后才出现。
+                        if store.settings.usbDisplay {
+                            SidebarRow(title: L("副屏", "Display"),
+                                       subtitle: engine.displayLink?.connected == true ? L("已连接", "Connected") : L("ESP32 小屏幕", "ESP32 screen"),
+                                       symbol: "display", tint: .teal)
+                                .tag(SettingsPage.display)
+                        }
+                        if let page = LocalExtensions.type?.settingsPage(store: store) {
+                            SidebarRow(title: page.title, subtitle: page.subtitle, symbol: page.symbol, tint: page.tint)
+                                .tag(SettingsPage.local)
+                        }
                     }
-                    if let page = LocalExtensions.type?.settingsPage(store: store) {
-                        SidebarRow(title: page.title, subtitle: page.subtitle, symbol: page.symbol, tint: page.tint)
-                            .tag(SettingsPage.local)
+                    Section {
+                        ForEach(store.settings.hosts) { host in
+                            HostSidebarRow(host: host, snap: engine.snapshots[host.id])
+                                .tag(SettingsPage.host(host.id))
+                                .contextMenu { orderMenu(host.id) }
+                        }
+                        .onMove { from, to in store.settings.hosts.move(fromOffsets: from, toOffset: to) }
+                        // 侧栏样式的列表不画 footer，提示放成一行不能选中的小字
+                        if store.settings.hosts.count > 1 {
+                            Text(L("拖动或右键可调整顺序", "Drag or right-click to reorder"))
+                                .font(.caption2).foregroundStyle(.tertiary)
+                                .help(L("刘海里也按这个顺序显示", "The island uses the same order"))
+                                .selectionDisabled()
+                        }
+                    } header: {
+                        Text(L("服务器", "Servers"))
                     }
                 }
-                Section {
-                    ForEach(store.settings.hosts) { host in
-                        HostSidebarRow(host: host, snap: engine.snapshots[host.id])
-                            .tag(SettingsPage.host(host.id))
-                            .contextMenu { orderMenu(host.id) }
-                    }
-                    .onMove { from, to in store.settings.hosts.move(fromOffsets: from, toOffset: to) }
-                    // 侧栏样式的列表不画 footer，提示放成一行不能选中的小字
-                    if store.settings.hosts.count > 1 {
-                        Text(L("拖动或右键可调整顺序", "Drag or right-click to reorder"))
-                            .font(.caption2).foregroundStyle(.tertiary)
-                            .help(L("刘海里也按这个顺序显示", "The island uses the same order"))
-                            .selectionDisabled()
-                    }
-                } header: {
-                    Text(L("服务器", "Servers"))
-                }
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 210, ideal: 230)
-            .safeAreaInset(edge: .bottom) {
+                .listStyle(.sidebar)
+                .frame(maxHeight: .infinity)
+                .clipped()
+
+                Divider()
+
                 VStack(spacing: 6) {
                     Button { showingAdd = true } label: {
                         Label(L("添加服务器", "Add Server"), systemImage: "plus.circle.fill")
@@ -164,6 +168,7 @@ struct SettingsView: View {
                 }
                 .padding(12)
             }
+            .navigationSplitViewColumnWidth(min: 210, ideal: 230)
         } detail: {
             Group {
                 switch selection {
@@ -367,6 +372,7 @@ extension GeneralSettingsView {
 }
 
 struct GeneralSettingsView: View {
+    @ObservedObject private var appLogo = AppLogo.shared
     @ObservedObject var store: ConfigStore
     @ObservedObject var engine: MonitorEngine
     @State private var confirmClearLog = false
@@ -394,8 +400,8 @@ struct GeneralSettingsView: View {
         Form {
             Section {
                 HStack(spacing: 14) {
-                    Image(nsImage: NSApp.applicationIconImage)
-                        .resizable().frame(width: 58, height: 58)
+                    Image(nsImage: appLogo.image)
+                        .resizable().scaledToFit().frame(width: 58, height: 58)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("ServerIsland").font(.system(size: 20, weight: .bold, design: .rounded))
                         Text(L("版本 ", "Version ") + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"))
@@ -457,6 +463,21 @@ struct GeneralSettingsView: View {
                     Text(L("状态栏", "Menu Bar")).tag(DisplayMode.statusBar)
                 }
                 .pickerStyle(.segmented)
+                if store.settings.displayMode == .pet {
+                    Picker(L("桌宠风格", "Pet Style"), selection: $store.settings.petStyle) {
+                        ForEach(PetStyle.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Picker(L("桌宠大小", "Pet Size"), selection: $store.settings.petSize) {
+                        ForEach(PetSize.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle(isOn: $store.settings.petEdgeDock) {
+                        HelpLabel(L("边缘贴边半隐藏", "Edge Auto-Peek"),
+                                  help: L("把小章鱼拖到屏幕左 / 右边缘时自动躲在侧边、探出半个小脑袋扒着屏幕，鼠标移近、固定面板或有提醒时探出。",
+                                          "Tucks Tako behind the left or right screen edge with half its head peeking out when dragged near it; pops out on hover, pin, or alerts."))
+                    }
+                }
                 if store.settings.displayMode == .statusBar {
                     StatusBarItemsEditor(items: $store.settings.statusBarItems)
                     Picker(selection: $store.settings.statusBarWindow) {

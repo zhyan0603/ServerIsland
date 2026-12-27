@@ -18,6 +18,10 @@ public sealed class App : Application
 {
     public static bool AskPassMode;
     public static WindowIcon? WindowIcon;
+    internal static Bitmap? Logo { get; private set; }
+    readonly Dictionary<bool, (Bitmap Image, WindowIcon? Icon)> _logos = new();
+    bool? _dayLogo;
+    IDisposable? _logoTimer;
     public static App? Instance;
 
     ConfigStore _store = null!;
@@ -29,14 +33,55 @@ public sealed class App : Application
     TrayController? _tray;
     LoginPrompter _prompter = new();
     DisplayMode? _displayMode;
+    DispatcherTimer? _statusWindowTimer;
 
     public override void Initialize()
     {
         Styles.Add(new FluentTheme());
         RequestedThemeVariant = ThemeVariant.Default;
         Name = "ServerIsland";
-        try { WindowIcon = new WindowIcon(AssetLoader.Open(new Uri("avares://ServerIsland/Assets/AppIcon.png"))); } catch { }
         Instance = this;
+        RefreshLogo();
+    }
+
+    void RefreshLogo()
+    {
+        // .NET 会缓存本地时区。跨平台版没有统一的唤醒和时区通知，定期重读并对齐切换时刻。
+        TimeZoneInfo.ClearCachedData();
+        var now = DateTime.Now;
+        bool day = now.Hour is >= 8 and < 20;
+        if (!Preview.PreviewRenderer.Active)
+        {
+            var next = now.Date.AddHours(now.Hour < 8 ? 8 : day ? 20 : 32);
+            var delay = Math.Clamp((next - now).TotalMilliseconds, 1, 15000);
+            _logoTimer = DispatcherTimer.RunOnce(RefreshLogo, TimeSpan.FromMilliseconds(delay));
+        }
+        if (day != _dayLogo)
+        {
+            try
+            {
+                if (!_logos.TryGetValue(day, out var logo))
+                {
+                    var name = day ? "AppIcon.png" : "AppIconNight.png";
+                    using var source = AssetLoader.Open(new Uri($"avares://ServerIsland/Assets/{name}"));
+                    var bitmap = new Bitmap(source);
+                    // 无原生窗口的渲染后端仍然要显示设置页 Logo。
+                    logo = (bitmap, Preview.PreviewRenderer.Active ? null : new WindowIcon(bitmap));
+                    _logos[day] = logo;
+                }
+                var previous = WindowIcon;
+                WindowIcon = logo.Icon;
+                Logo = logo.Image;
+                _dayLogo = day;
+                if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+                    foreach (var window in desktop.Windows)
+                        if (window.Icon == previous) window.Icon = WindowIcon;
+                _settings?.EngineChanged();
+                if (OperatingSystem.IsMacOS() && !Preview.PreviewRenderer.Active)
+                    MacNative.SetDockIcon(day ? "logo-1024.png" : "logo-night-1024.png");
+            }
+            catch (Exception ex) { DebugLog.Log("Logo: " + ex.Message); }
+        }
     }
 
     public override void OnFrameworkInitializationCompleted()
@@ -60,6 +105,7 @@ public sealed class App : Application
         _engine.PlaySound = Sound.Play;
         _engine.EventEmitted += e =>
         {
+            Dispatcher.UIThread.Post(() => _pet?.OnEvent(e));
             if (_store.Settings.SystemNotifications && !demo && e.Kind != EventKind.Started && Notifier.Supported)
                 Notifier.Post(e, _store.Settings.SoundEnabled || _store.Settings.IsQuiet());
         };
@@ -95,7 +141,7 @@ public sealed class App : Application
         _engine.DisplayLink.SetAgentIslandActive(true);
         _engine.DisplayLink.Start();
         _engine.Start();
-        desktop.Exit += (_, _) => _store.SaveNow();
+        desktop.Exit += (_, _) => { _logoTimer?.Dispose(); _store.SaveNow(); };
 
         if (Preview.UiSmoke.Directory != null) Preview.UiSmoke.Run(this, _engine, _store, _island);
 
@@ -158,6 +204,7 @@ public sealed class App : Application
         Dispatcher.UIThread.Post(() =>
         {
             _refreshQueued = false;
+            _island.CheckStatusBarPopups();
             _island.RequestRebuild();
             _pet?.Refresh();
             _tray?.Update();
@@ -176,6 +223,7 @@ public sealed class App : Application
             _engine.SetSshBackend(_backend);
         }
         ApplyDisplayMode();
+        _pet?.ApplySettings();
         if (_store.Settings.IslandScreen != _islandScreen)
         {
             _islandScreen = _store.Settings.IslandScreen;
@@ -191,10 +239,22 @@ public sealed class App : Application
         var mode = _store.Settings.DisplayMode;
         if (mode == _displayMode) return;
         _displayMode = mode;
+        if (mode == DisplayMode.StatusBar)
+        {
+            _island.FloatingAnchor = null;
+            _pet?.Hide();
+            _island.ApplyStatusBarMode(true);
+            _statusWindowTimer ??= new DispatcherTimer(TimeSpan.FromSeconds(60), DispatcherPriority.Background, (_, _) => _tray?.Update());
+            _statusWindowTimer.Start();
+            return;
+        }
+        _statusWindowTimer?.Stop();
+        _island.ApplyStatusBarMode(false);
         if (mode == DisplayMode.Pet)
         {
-            _pet ??= new PetWindow(_engine, _store, _island);
+            _pet ??= new PetWindow(_engine, _store, _island, () => ShowWorkbench(_island.State.IsAgentMode), ShowSettings);
             _island.FloatingAnchor = () => _pet.IsVisible ? _pet.ScreenRect : null;
+            _pet.ApplySettings();
             _pet.Show();
             _island.Hide();
         }
@@ -290,6 +350,15 @@ public sealed class TrayController
         Update();
     }
 
+    public static string StatusSummary(StatusBarWindow window, int completed, int running, int pending)
+    {
+        var donePart = window == StatusBarWindow.Today
+            ? L($"今日已完成 {completed}", $"{completed} done today")
+            : L($"{window.ShortLabel()}已完成 {completed}", $"{completed} done ({window.ShortLabel()})");
+        return L($"{donePart} · 运行 {running} · 排队 {pending}",
+                 $"{donePart} · {running} running · {pending} pending");
+    }
+
     public void Update()
     {
         bool alert = _engine.HasError;
@@ -298,13 +367,28 @@ public sealed class TrayController
             _lastAlert = alert;
             _icon.Icon = alert ? _alert : _normal;
         }
-        _icon.ToolTipText = "ServerIsland · " + L($"运行 {_engine.TotalRunning} · 排队 {_engine.TotalPending}", $"{_engine.TotalRunning} running · {_engine.TotalPending} pending");
+        if (_store.Settings.DisplayMode == DisplayMode.StatusBar)
+        {
+            var w = _store.Settings.StatusBarWindow;
+            _icon.ToolTipText = "ServerIsland — " + StatusSummary(w, _engine.CompletedCount(w), _engine.TotalRunning, _engine.TotalPending);
+        }
+        else
+        {
+            _icon.ToolTipText = "ServerIsland · " + L($"运行 {_engine.TotalRunning} · 排队 {_engine.TotalPending}", $"{_engine.TotalRunning} running · {_engine.TotalPending} pending");
+        }
         if (_icon.Menu is { } m) BuildMenu(m);
     }
 
     void BuildMenu(NativeMenu menu)
     {
         menu.Items.Clear();
+        if (_store.Settings.DisplayMode == DisplayMode.StatusBar)
+        {
+            var w = _store.Settings.StatusBarWindow;
+            var summary = "✓ " + StatusSummary(w, _engine.CompletedCount(w), _engine.TotalRunning, _engine.TotalPending);
+            menu.Items.Add(new NativeMenuItem(summary) { IsEnabled = false });
+            menu.Items.Add(new NativeMenuItemSeparator());
+        }
         var hosts = _engine.OrderedHosts;
         if (hosts.Count == 0) menu.Items.Add(new NativeMenuItem(L("还没有添加服务器", "No servers yet")) { IsEnabled = false });
         foreach (var (host, snap) in hosts)

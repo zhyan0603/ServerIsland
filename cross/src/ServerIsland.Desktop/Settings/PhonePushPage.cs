@@ -1,28 +1,33 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using ServerIsland.Core;
+using ServerIsland.Desktop.Ui;
 using static ServerIsland.Core.Lang;
 
 namespace ServerIsland.Desktop.Settings;
 
-/// 设置 → 手机推送：企业微信群机器人的 key、推送哪些任务、消息详细程度、勿扰。与 Swift 版 PhonePushSettingsView 对应。
+/// 设置 → 手机推送：企业微信群机器人 + 微信龙虾 Bot（iLink）、推送哪些任务、消息详细程度、勿扰。与 Swift 版 PhonePushSettingsView + WeChatBotSection 对应。
 public sealed class PhonePushPage(SettingsWindow window, SettingsKit k, ConfigStore store, MonitorEngine engine)
 {
     public static readonly Color Tint = Color.Parse("#34C759");
     /// 正在"更换"key（跨页面重建保留）。
     static bool _editing;
     static bool _testing;
+    static bool _testingWeChat;
     static string? _inputError;
 
     PhonePush Push => engine.PhonePush;
+    WeChatBotPush Bot => engine.PhonePush.WeChatBot;
     PhonePushSettings S => store.Settings.PhonePush;
     void Touch() => store.Touch();
 
-    /// 发送结果、key 被拒绝时刷新页面。返回取消订阅的动作。
+    /// 发送结果、扫码状态变化时刷新页面。返回取消订阅的动作（离开页面或关窗时由 SettingsWindow 取消扫码）。
     public Action Attach()
     {
+        if (Bot.HasCredentials) Bot.EnsureLoaded();
         void OnChanged() => Dispatcher.UIThread.Post(() => { window.SidebarChanged(); window.RefreshPage(); });
         Push.Changed += OnChanged;
         return () => Push.Changed -= OnChanged;
@@ -64,11 +69,14 @@ public sealed class PhonePushPage(SettingsWindow window, SettingsKit k, ConfigSt
         if (Push.KeyRejected)
             rows.Add(k.Text("⚠ " + L("企业微信拒绝了这个 key，推送已暂停。请重新复制机器人的 Webhook 地址。",
                                      "WeCom rejected this key and pushing is paused. Copy the bot's webhook URL again."), 12.5, c: Color.Parse("#E8890C"), wrap: true));
-        col.Children.Add(k.Section(L("手机推送", "Phone Push"), "phone", Tint, rows,
+        col.Children.Add(k.Section(L("企业微信", "WeCom"), "phone", Tint, rows,
             L("获取 Webhook：手机企业微信 → 进一个群 → 右上角 ··· → 群机器人 → 添加 → 新创建一个机器人，复制它的 Webhook 地址粘贴到这里。个人也能免费创建企业（团队），不需要认证。\n",
               "Get a webhook: WeCom on your phone → open a group → ··· → Group Bots → Add → create a bot, then paste its webhook URL here. Anyone can create a free team; no verification needed.\n")
             + L("key 只存在系统凭据库里（Windows 凭据管理器 / Linux 的 Secret Service），不写进配置文件和日志。拿到 Webhook 地址的人都能往群里发消息，不要发给别人。",
                 "The key is kept only in the system credential store (Windows Credential Manager / Secret Service on Linux), never in the settings file or logs. Anyone with the webhook URL can post to the group, so keep it private.")));
+
+        // —— 微信龙虾 Bot（iLink） ——
+        col.Children.Add(BuildWeChatSection());
 
         // —— 推送内容 ——
         var kinds = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
@@ -178,5 +186,168 @@ public sealed class PhonePushPage(SettingsWindow window, SettingsKit k, ConfigSt
         var right = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right, Children = { line } };
         if (_inputError is { } err) right.Children.Add(k.Text(err, 11.5, c: Color.Parse("#E5484D"), wrap: true));
         return k.Row(L("企业微信机器人", "WeCom bot"), null, right);
+    }
+
+    Control BuildWeChatSection()
+    {
+        void EnableAfterBind()
+        {
+            if (!S.WechatEnabled) { S.WechatEnabled = true; Touch(); window.SidebarChanged(); }
+        }
+        void StartBind() => Bot.StartBind(EnableAfterBind);
+        void StartRefresh() => Bot.RefreshSession(EnableAfterBind);
+
+        var rows = new List<Control?>
+        {
+            k.ToggleRow(L("推送到微信（龙虾 Bot）", "Push to WeChat (ClawBot)"),
+                L("扫码绑定微信龙虾机器人后，由这台电脑直接把提醒发到你的微信。与企业微信群机器人相互独立，可以同时开启；共用下方的推送内容、合并与勿扰设置。",
+                  "Bind a WeChat ClawBot via QR code so this computer sends alerts directly to your WeChat. Works alongside the WeCom bot and shares the filter, batching, and quiet-hours settings below."),
+                S.WechatEnabled, v => { S.WechatEnabled = v; Touch(); window.SidebarChanged(); }),
+            WeChatBindRow(StartBind, StartRefresh),
+        };
+
+        if (Bot.State.Kind == WeChatBotPush.BindStateKind.WaitingScan && Bot.State.QrContent is { Length: > 0 } qrContent)
+        {
+            var qrStack = new StackPanel { Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6) };
+            if (QrCode.Encode(qrContent) is { } matrix)
+            {
+                qrStack.Children.Add(new Border
+                {
+                    Background = Brushes.White,
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Child = new QrCodeView(matrix) { Width = 168, Height = 168 },
+                });
+            }
+            qrStack.Children.Add(k.Caption(Bot.State.Scanned
+                ? L("已在微信扫码，请在手机上点击确认", "QR scanned — tap Confirm on your phone")
+                : L("请使用微信扫描上方二维码", "Scan this QR code with WeChat")).HA(HorizontalAlignment.Center));
+            rows.Add(qrStack);
+        }
+
+        if (Bot.HasCredentials && Bot.IsActivated && !Bot.State.IsBusy)
+        {
+            var box = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            if (Bot.Status is { } st)
+                box.Children.Add(k.Text((st.Ok ? "✓ " : "⚠ ") + Format.Relative(st.Date) + " · " + st.Message, 12.5,
+                    c: st.Ok ? Color.Parse("#2EAD87") : Color.Parse("#E8890C")).VAlign(VerticalAlignment.Center));
+            var test = k.Button(_testingWeChat ? L("发送中…", "Sending…") : L("发送测试消息", "Send Test Message"), async () =>
+            {
+                _testingWeChat = true;
+                window.RefreshPage();
+                await Bot.SendTest();
+                _testingWeChat = false;
+                window.RefreshPage();
+            });
+            test.IsEnabled = !_testingWeChat;
+            box.Children.Add(test);
+            rows.Add(k.Row(L("测试", "Test"), null, box));
+        }
+
+        if (Bot.TokenExpired)
+            rows.Add(k.Text("⚠ " + L("微信登录态已过期，推送已暂停。请点击“重新扫码”完成绑定。",
+                                     "WeChat session expired and pushing is paused. Click Re-scan to bind again."), 12.5, c: Color.Parse("#E8890C"), wrap: true));
+        else if (Bot.ContextExpired)
+            rows.Add(k.Text("⚠ " + L("微信会话上下文已失效，推送已暂停。请点击“刷新会话”并在微信向机器人发一句话。",
+                                     "WeChat context expired and pushing is paused. Click Refresh Session and send any message to the bot in WeChat."), 12.5, c: Color.Parse("#E8890C"), wrap: true));
+
+        return k.Section(L("微信龙虾 Bot", "WeChat ClawBot"), "message", Tint, rows,
+            L("绑定步骤：点击“扫码绑定” → 用微信扫码并确认 → 在微信向机器人发送任意一句话完成激活。\n",
+              "Setup: click Bind via QR Code → scan and confirm in WeChat → send any message to the bot in WeChat to activate.\n")
+            + L("凭据只存在系统凭据库里（Windows 凭据管理器 / Linux 的 Secret Service），不写进配置文件和日志；平时不挂后台长连接，只在激活或刷新会话时短时拉取。",
+                "Credentials are kept only in the system credential store (Windows Credential Manager / Secret Service on Linux), never in the settings file or logs. No persistent background connection is kept."));
+    }
+
+    Control WeChatBindRow(Action startBind, Action startRefresh)
+    {
+        var right = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
+        switch (Bot.State.Kind)
+        {
+            case WeChatBotPush.BindStateKind.LoadingQr:
+                right.Children.Add(new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, Spacing = 8,
+                    Children = { new MiniSpinner(12), k.Text(L("正在获取二维码…", "Loading QR code…"), 12.5, c: k.P.Secondary).VAlign(VerticalAlignment.Center),
+                                 k.Button(L("取消", "Cancel"), Bot.CancelBind) },
+                });
+                break;
+            case WeChatBotPush.BindStateKind.WaitingScan:
+                right.Children.Add(new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, Spacing = 8,
+                    Children = { new MiniSpinner(12), k.Text(Bot.State.Scanned
+                        ? L("已扫码，请在微信点击确认…", "Scanned — confirm in WeChat…")
+                        : L("等待微信扫码…", "Waiting for scan…"), 12.5, c: k.P.Secondary).VAlign(VerticalAlignment.Center),
+                        k.Button(L("取消", "Cancel"), Bot.CancelBind) },
+                });
+                break;
+            case WeChatBotPush.BindStateKind.WaitingActivation:
+                right.Children.Add(new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, Spacing = 8,
+                    Children = { new MiniSpinner(12), k.Text(L("请在微信向机器人发一句话激活…", "Send any message to the bot in WeChat…"), 12.5, c: k.P.Secondary).VAlign(VerticalAlignment.Center),
+                                 k.Button(L("取消", "Cancel"), Bot.CancelBind) },
+                });
+                break;
+            case WeChatBotPush.BindStateKind.Failed:
+                var failBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+                if (Bot.HasCredentials) failBtns.Children.Add(k.Button(L("刷新会话", "Refresh Session"), startRefresh));
+                failBtns.Children.Add(k.Button(L("重新扫码", "Scan Again"), startBind));
+                right.Children.Add(failBtns);
+                if (!string.IsNullOrEmpty(Bot.State.Error))
+                    right.Children.Add(k.Text(Bot.State.Error, 11.5, c: Color.Parse("#E8890C"), wrap: true));
+                break;
+            default:
+                if (Bot.HasCredentials)
+                {
+                    var box = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                    if (Bot.IsActivated)
+                    {
+                        box.Children.Add(k.Text(L("已绑定 ", "Bound ") + (Bot.MaskedId ?? "****"), 12.5, c: k.P.Secondary, mono: true).VAlign(VerticalAlignment.Center));
+                        box.Children.Add(k.Button(L("刷新会话", "Refresh Session"), startRefresh));
+                    }
+                    else
+                    {
+                        box.Children.Add(k.Text(L("待激活", "Needs activation"), 12.5, c: Color.Parse("#E8890C")).VAlign(VerticalAlignment.Center));
+                        box.Children.Add(k.Button(L("等待激活", "Activate"), startRefresh));
+                    }
+                    box.Children.Add(k.Button(L("重新扫码", "Re-scan"), startBind));
+                    box.Children.Add(k.Button(L("解绑", "Unbind"), async () =>
+                    {
+                        if (!await PromptDialog.Confirm(L("解除微信龙虾 Bot 绑定？", "Unbind WeChat ClawBot?"),
+                                L("将从凭据库删除保存的凭据，之后不再通过微信推送。", "Saved credentials will be removed from the credential store and WeChat pushing will stop."),
+                                L("解绑", "Unbind"), L("取消", "Cancel"))) return;
+                        Bot.Unbind();
+                        window.SidebarChanged();
+                        window.RefreshPage();
+                    }, danger: true));
+                    right.Children.Add(box);
+                }
+                else
+                {
+                    right.Children.Add(k.Button(L("扫码绑定", "Bind via QR Code"), startBind));
+                }
+                break;
+        }
+        return k.Row(L("微信机器人", "WeChat bot"), null, right);
+    }
+
+    sealed class QrCodeView(bool[,] modules) : Control
+    {
+        public override void Render(DrawingContext ctx)
+        {
+            int n = modules.GetLength(0);
+            const int quiet = 2;
+            int total = n + 2 * quiet;
+            double cell = Math.Min(Bounds.Width, Bounds.Height) / total;
+            double ox = (Bounds.Width - cell * total) / 2;
+            double oy = (Bounds.Height - cell * total) / 2;
+            ctx.FillRectangle(Brushes.White, new Rect(Bounds.Size));
+            for (int r = 0; r < n; r++)
+                for (int c = 0; c < n; c++)
+                    if (modules[r, c])
+                        ctx.FillRectangle(Brushes.Black, new Rect(ox + (c + quiet) * cell, oy + (r + quiet) * cell, cell + 0.2, cell + 0.2));
+        }
     }
 }

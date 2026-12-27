@@ -255,6 +255,7 @@ struct CopyButton: View {
     var value: String
     var help: String
     var label: String? = nil
+    var icon: String = "doc.on.doc"
     @State private var copied = false
     @State private var hovering = false
 
@@ -266,7 +267,7 @@ struct CopyButton: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                Image(systemName: copied ? "checkmark" : icon)
                     .font(.system(size: 9.5, weight: .semibold))
                 if let label { Text(copied ? L("已复制", "Copied") : label).font(Theme.rounded(10, .medium)) }
             }

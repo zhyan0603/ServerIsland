@@ -19,6 +19,9 @@ public static class MacNative
     [DllImport(ObjC)] static extern IntPtr objc_getClass(string name);
     [DllImport(ObjC)] static extern IntPtr sel_registerName(string name);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] static extern IntPtr Msg(IntPtr r, IntPtr s);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] static extern IntPtr MsgObject(IntPtr r, IntPtr s, IntPtr value);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] static extern IntPtr MsgString(IntPtr r, IntPtr s, [MarshalAs(UnmanagedType.LPUTF8Str)] string value);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] static extern void SetObject(IntPtr r, IntPtr s, IntPtr value);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] static extern void MsgBool(IntPtr r, IntPtr s, bool v);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] static extern void MsgLong(IntPtr r, IntPtr s, long v);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] static extern void MsgPoint(IntPtr r, IntPtr s, CGPoint p);
@@ -30,6 +33,14 @@ public static class MacNative
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] static extern ulong MsgULong(IntPtr r, IntPtr s);
 
     static IntPtr Sel(string n) => sel_registerName(n);
+
+    public static void SetDockIcon(string name)
+    {
+        var app = Msg(objc_getClass("NSApplication"), Sel("sharedApplication"));
+        var key = MsgString(objc_getClass("NSString"), Sel("stringWithUTF8String:"), name);
+        var image = MsgObject(objc_getClass("NSImage"), Sel("imageNamed:"), key);
+        if (image != IntPtr.Zero) SetObject(app, Sel("setApplicationIconImage:"), image);
+    }
 
     public static IntPtr NSWindow(Window w)
     {

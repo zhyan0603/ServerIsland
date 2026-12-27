@@ -55,12 +55,14 @@ public sealed class SettingsWindow : Window
         Content = _root;
         ActualThemeVariantChanged += (_, _) => RebuildAll();
         _store.Changed += OnStoreChanged;
-        Closed += (_, _) => { _store.Changed -= OnStoreChanged; _pageDetach?.Invoke(); _pageDetach = null; };
+        Closed += (_, _) => { _store.Changed -= OnStoreChanged; _pageDetach?.Invoke(); _pageDetach = null; _engine.PhonePush.WeChatBot.CancelBind(); };
         RebuildAll();
     }
 
     public void Select(SettingsPageKind kind, Guid host = default)
     {
+        if (_kind == SettingsPageKind.Push && kind != SettingsPageKind.Push)
+            _engine.PhonePush.WeChatBot.CancelBind();
         _kind = kind;
         _hostID = host;
         RebuildAll();
@@ -108,7 +110,7 @@ public sealed class SettingsWindow : Window
     {
         var hosts = _store.Settings.Hosts;
         var display = _engine.DisplayLink;
-        var key = $"{_kind}|{_hostID}|{_store.Settings.ProgressRules.Count}|{_store.Settings.UsbDisplay}|{_store.Settings.BillingEnabled}|{_store.Settings.PhonePush.Enabled}|{_store.Settings.PhonePush.Scope}|{_engine.PhonePush.HasKey}|{display?.Connected}|" + string.Join(";", hosts.Select(h =>
+        var key = $"{_kind}|{_hostID}|{_store.Settings.ProgressRules.Count}|{_store.Settings.UsbDisplay}|{_store.Settings.BillingEnabled}|{_store.Settings.PhonePush.Enabled}|{_store.Settings.PhonePush.WechatEnabled}|{_store.Settings.PhonePush.Scope}|{_engine.PhonePush.HasKey}|{_engine.PhonePush.WeChatBot.HasCredentials}|{display?.Connected}|" + string.Join(";", hosts.Select(h =>
         {
             var s = _engine.Snapshots.GetValueOrDefault(h.Id);
             return $"{h.Id}|{h.DisplayName}|{h.Enabled}|{h.Paused}|{h.Muted}|{h.Kind}|{s?.Health}|{s?.RunningCount}|{s?.PendingCount}";
@@ -127,8 +129,9 @@ public sealed class SettingsWindow : Window
             _store.Settings.BillingEnabled ? L("已开启 · 估算费用", "On · cost estimates") : L("按卡时估算花费", "Estimate GPU-hour costs"),
             "card", Color.Parse("#F59E0B"), _kind == SettingsPageKind.Billing, () => Select(SettingsPageKind.Billing)));
         var push = _store.Settings.PhonePush;
+        bool pushOn = (push.Enabled && _engine.PhonePush.HasKey) || (push.WechatEnabled && _engine.PhonePush.WeChatBot.HasCredentials);
         list.Children.Add(SidebarRow(k, L("手机推送", "Phone Push"),
-            push.Enabled && _engine.PhonePush.HasKey ? L("已开启 · ", "On · ") + push.Scope.ShortLabel() : L("任务结束推送到微信", "Job alerts to WeChat / WeCom"),
+            pushOn ? L("已开启 · ", "On · ") + push.Scope.ShortLabel() : L("任务结束推送到微信", "Job alerts to WeChat / WeCom"),
             "phone", PhonePushPage.Tint, _kind == SettingsPageKind.Push, () => Select(SettingsPageKind.Push)));
         // 外接副屏：只有在通用页底部打开以后才出现。
         list.Children.Add(SidebarRow(k, L("Agent", "Agents"), L("会话、钩子、桌面提醒", "Sessions, hooks, desktop alerts"),

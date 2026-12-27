@@ -1,3 +1,4 @@
+import CoreBluetooth
 import SwiftUI
 
 /// 设置 → 副屏（只有在 通用 → 扩展 里打开"外接副屏"后才出现在侧栏）。
@@ -31,11 +32,17 @@ struct DisplaySettingsView: View {
                 Toggle(isOn: Binding(get: { store.settings.displayBluetooth }, set: { on in
                     store.settings.displayBluetooth = on
                     // 插着 USB 时顺便让板子打开蓝牙广播。
-                    if on { link?.setBoard("ble", 1) }
+                    if on {
+                        link?.setBoard("ble", 1)
+                        link?.requestBluetoothAccess()
+                    }
                 })) {
                     HelpLabel(L("也通过蓝牙连接", "Also Connect over Bluetooth"),
                               help: L("拔掉 USB 时改用蓝牙（插着 USB 时仍然用 USB）。第一次连接时副屏上会显示 6 位配对码，在 Mac 弹出的对话框里输入。板子上也要打开蓝牙（插着 USB 时打开这里会自动打开）。",
                                       "Use Bluetooth when USB is unplugged (USB is still preferred). The first time, the display shows a 6-digit code to type into the Mac's pairing dialog. Bluetooth must also be on on the board (turned on automatically if USB is connected)."))
+                }
+                if store.settings.displayBluetooth, let link {
+                    BluetoothPermissionRow(link: link)
                 }
                 Toggle(isOn: $store.settings.displayLockSync) {
                     HelpLabel(L("电脑锁屏时副屏熄屏", "Turn Off When Mac Locks"),
@@ -68,6 +75,28 @@ struct DisplaySettingsView: View {
             } header: { SettingsHeader(title: L("AI 用量", "AI Usage"), symbol: "chart.bar.xaxis", tint: .green) }
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct BluetoothPermissionRow: View {
+    @ObservedObject var link: DisplayLink
+
+    var body: some View {
+        switch link.bluetoothAuthorization {
+        case .notDetermined:
+            LabeledContent(L("蓝牙连接需要授权", "Bluetooth access is needed")) {
+                Button(L("授权蓝牙", "Allow Bluetooth")) { link.requestBluetoothAccess() }
+            }
+        case .denied:
+            Text(L("请在系统设置 → 隐私与安全性 → 蓝牙中允许 ServerIsland 访问蓝牙。",
+                   "Allow ServerIsland in System Settings → Privacy & Security → Bluetooth."))
+                .foregroundStyle(.secondary)
+        case .restricted:
+            Text(L("系统限制了蓝牙访问。", "Bluetooth access is restricted by the system."))
+                .foregroundStyle(.secondary)
+        default:
+            EmptyView()
+        }
     }
 }
 

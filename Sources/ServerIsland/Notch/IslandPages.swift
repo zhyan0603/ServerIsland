@@ -187,6 +187,10 @@ struct JobDetailPage: View {
                         CopyButton(value: job.id, help: job.source == .process ? L("复制 PID", "Copy PID") : L("复制作业号", "Copy job ID"),
                                    label: job.source == .process ? "PID" : L("作业号", "Job ID"))
                     }
+                    CopyButton(value: DebugContext.format(host: host, job: job, detail: detail),
+                               help: L("复制排障上下文（作业信息、软件进度与日志末尾），可直接粘贴给 AI 排查",
+                                       "Copy diagnostics (job info, solver progress, and log tail) to paste into an AI assistant"),
+                               label: L("给 AI", "For AI"), icon: "sparkles")
                     stateChip
                     IslandIconButton(systemName: "arrow.clockwise", help: L("刷新详情", "Refresh details"), spinning: loading) {
                         Task { await load() }
@@ -723,7 +727,8 @@ private struct WorkbenchHistoryTable: View {
                     }.foregroundStyle(Theme.secondary)
                 }
                 if let tail = e.errorTail, !tail.isEmpty {
-                    HistoryErrorTailBox(tail: tail, expanded: expanded.contains(item.id)) {
+                    HistoryErrorTailBox(tail: tail, expanded: expanded.contains(item.id),
+                                        aiContext: DebugContext.format(host: item.host, entry: e)) {
                         if expanded.contains(item.id) { expanded.remove(item.id) } else { expanded.insert(item.id) }
                     }
                 }
@@ -842,7 +847,8 @@ struct HistoryPage: View {
                 .padding(.leading, 30)
             }
             if let tail = e.errorTail, !tail.isEmpty {
-                HistoryErrorTailBox(tail: tail, expanded: expandedErrors.contains(e.id)) {
+                HistoryErrorTailBox(tail: tail, expanded: expandedErrors.contains(e.id),
+                                    aiContext: DebugContext.format(host: host, entry: e)) {
                     withAnimation(.easeInOut(duration: 0.14)) {
                         if expandedErrors.contains(e.id) { expandedErrors.remove(e.id) }
                         else { expandedErrors.insert(e.id) }
@@ -1100,6 +1106,8 @@ struct JobsFilter: Equatable {
     var host: UUID?
     var status: Status = .all
     var starredOnly = false
+    var solverOnly = false
+    var overrunOnly = false
     var focus = false
     var timeline = false
     var calendarView = true
@@ -1108,6 +1116,8 @@ struct JobsFilter: Equatable {
 
     func matches(_ j: RemoteJob, starred: Bool, hostName: String) -> Bool {
         if starredOnly && !starred { return false }
+        if solverOnly && j.app == nil { return false }
+        if overrunOnly && j.overrunSamples < 3 { return false }
         switch status {
         case .all: break
         case .running: if j.runningUnits == 0 { return false }
@@ -1125,6 +1135,7 @@ private struct HistoryErrorTailBox: View {
     @Environment(\.inWorkbench) private var inWorkbench
     var tail: String
     var expanded: Bool
+    var aiContext: String? = nil
     var onToggle: () -> Void
 
     var body: some View {
@@ -1148,6 +1159,12 @@ private struct HistoryErrorTailBox: View {
                     }
                     .buttonStyle(.plain)
                     .help(expanded ? L("收起错误详情", "Collapse error tail") : L("展开完整片段", "Expand error tail"))
+                }
+                if let aiContext {
+                    CopyButton(value: aiContext,
+                               help: L("复制排障上下文（任务信息与错误片段），可直接粘贴给 AI 排查",
+                                       "Copy diagnostics (job info and error tail) to paste into an AI assistant"),
+                               label: L("给 AI", "For AI"), icon: "sparkles")
                 }
                 CopyButton(value: tail, help: L("复制错误片段", "Copy error tail"))
             }
@@ -1288,12 +1305,6 @@ struct AllJobsPage: View {
                 } else if workbenchJobs {
                     Text(L("\(count) 条", "\(count) rows"))
                         .font(Theme.rounded(12, .medium).monospacedDigit()).foregroundStyle(Theme.secondary)
-                    if filter.status != .all || filter.starredOnly {
-                        chip(L("清除筛选", "Reset"), icon: "xmark.circle", selected: true) {
-                            filter.status = .all
-                            filter.starredOnly = false
-                        }
-                    }
                 } else {
                     ForEach(JobsFilter.Status.allCases, id: \.self) { f in
                         chip(f.label, selected: filter.status == f) { filter.status = f }
@@ -1310,6 +1321,40 @@ struct AllJobsPage: View {
                 } else {
                     Text(L("\(count) 项", "\(count) items")).font(Theme.rounded(10.5).monospacedDigit()).foregroundStyle(Theme.tertiary)
                         .fixedSize()
+                }
+            }
+            if workbenchJobs {
+                let anyActive = filter.status != .all || filter.starredOnly || filter.solverOnly || filter.overrunOnly
+                HStack(spacing: 6) {
+                    chip(L("全部", "All"), selected: !anyActive) {
+                        filter.status = .all
+                        filter.starredOnly = false
+                        filter.solverOnly = false
+                        filter.overrunOnly = false
+                    }
+                    chip(L("计算软件", "Solvers"), icon: "cpu", selected: filter.solverOnly, tint: Theme.cyan) {
+                        filter.solverOnly.toggle()
+                    }
+                    .help(L("仅显示已识别进度的计算软件任务（VASP / GPUMD / NEP / LAMMPS 等）",
+                            "Show only jobs with recognized solver progress (VASP / GPUMD / NEP / LAMMPS, etc.)"))
+                    chip(L("即将超时", "Overrun"), icon: "exclamationmark.triangle", selected: filter.overrunOnly, tint: Theme.amber) {
+                        filter.overrunOnly.toggle()
+                    }
+                    .help(L("按当前速度预计无法在时限内完成的任务", "Jobs projected to exceed their time limit at the current rate"))
+                    chip(L("已失败", "Failed"), icon: "xmark.circle", selected: false, tint: Theme.coral) {
+                        showHistory = true
+                        historyOutcome = .failed
+                    }
+                    .help(L("查看近 7 天失败或超时的任务", "Jump to failed or timed-out jobs in the last 7 days"))
+                    if anyActive {
+                        chip(L("清除筛选", "Reset"), icon: "xmark.circle", selected: true) {
+                            filter.status = .all
+                            filter.starredOnly = false
+                            filter.solverOnly = false
+                            filter.overrunOnly = false
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
             }
             if workbenchFocus {
@@ -1713,7 +1758,8 @@ struct AllJobsPage: View {
                 .padding(.leading, 28)
             }
             if let tail = e.errorTail, !tail.isEmpty {
-                HistoryErrorTailBox(tail: tail, expanded: expandedErrors.contains(item.id)) {
+                HistoryErrorTailBox(tail: tail, expanded: expandedErrors.contains(item.id),
+                                    aiContext: DebugContext.format(host: host, entry: e)) {
                     withAnimation(.easeInOut(duration: 0.14)) {
                         if expandedErrors.contains(item.id) { expandedErrors.remove(item.id) }
                         else { expandedErrors.insert(item.id) }

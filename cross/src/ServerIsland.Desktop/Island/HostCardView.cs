@@ -190,17 +190,20 @@ public static class HostCardView
                 .Hgt(IslandLayout.EmptyRow));
         }
 
-        return new Border
+        var card = new Border
         {
             Padding = new Thickness(state.Workbench ? 16 : IslandLayout.CardPad),
             Height = state.Workbench ? double.NaN : IslandLayout.CardHeight(p),
             CornerRadius = new CornerRadius(16),
-            Background = Hue.Vertical(Hue.W(0.075), Hue.W(0.035)),
-            BorderBrush = Hue.Vertical(Hue.W(0.14), Hue.W(0.03)),
-            BorderThickness = new Thickness(0.6),
+            Background = Hue.IsLight ? Hue.Card.B() : Hue.Vertical(Hue.W(0.075), Hue.W(0.035)),
+            BorderBrush = Hue.IsLight ? Hue.CardBorder.B() : Hue.Vertical(Hue.W(0.14), Hue.W(0.03)),
+            BorderThickness = new Thickness(Hue.IsLight ? 1 : 0.6),
             Child = col,
             ClipToBounds = true,
         };
+        if (state.Workbench && Hue.IsLight)
+            card.BoxShadow = new BoxShadows(new BoxShadow { Blur = 12, OffsetY = 2, Color = Hue.CardShadow });
+        return card;
     }
 
     static Control LinkButton(string icon, string title, Color c, Action action) => new Clickable(action)

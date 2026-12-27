@@ -37,9 +37,13 @@ extension IslandViewModel {
 @MainActor
 final class WorkbenchWindow: NSWindow {
     let vm = IslandViewModel()
+    private let engine: MonitorEngine
+    private let store: ConfigStore
     private var themeCancellable: AnyCancellable?
 
     init(engine: MonitorEngine, store: ConfigStore) {
+        self.engine = engine
+        self.store = store
         super.init(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 790),
                    styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                    backing: .buffered, defer: false)
@@ -87,10 +91,39 @@ final class WorkbenchWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-           event.charactersIgnoringModifiers == "[",
-           vm.workbenchGoBack() {
-            return true
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods == .command, let key = event.charactersIgnoringModifiers?.lowercased() {
+            switch key {
+            case "[":
+                if vm.workbenchGoBack() { return true }
+            case "f":
+                vm.focusSearchTrigger &+= 1
+                return true
+            case "r":
+                if vm.isAgentMode { engine.refreshAgentIsland() }
+                else if let id = vm.workbenchHost { engine.refresh(id) }
+                else { engine.refreshAll() }
+                return true
+            case "1":
+                vm.isAgentMode = false; vm.workbenchHost = nil; vm.page = .list; vm.returnPage = nil
+                return true
+            case "2":
+                vm.isAgentMode = false; vm.workbenchHost = nil; vm.jobsFilter = JobsFilter(); vm.page = .jobs; vm.returnPage = nil
+                return true
+            case "3":
+                vm.isAgentMode = false; vm.workbenchHost = nil; vm.jobsFilter = JobsFilter(timeline: true); vm.page = .jobs; vm.returnPage = nil
+                return true
+            case "4":
+                vm.isAgentMode = false; vm.workbenchHost = nil; vm.jobsFilter = JobsFilter(focus: true); vm.page = .jobs; vm.returnPage = nil
+                return true
+            case "5":
+                vm.isAgentMode = true; vm.workbenchHost = nil; vm.page = .list; vm.returnPage = nil
+                return true
+            case "6" where store.settings.billingEnabled:
+                vm.isAgentMode = false; vm.workbenchHost = nil; vm.page = .costs; vm.returnPage = nil
+                return true
+            default: break
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -103,9 +136,11 @@ struct WorkbenchView: View {
     @ObservedObject var store: ConfigStore
     @ObservedObject var vm: IslandViewModel
     @State private var query = ""
-    @State private var showCards = true
     @State private var status = JobsFilter.Status.all
     @State private var starredOnly = false
+    @FocusState private var searchFocused: Bool
+
+    private var showCards: Bool { store.settings.workbenchOverviewCards }
 
     private var hosts: [(HostConfig, HostSnapshot)] {
         engine.orderedHosts.filter { vm.workbenchHost == nil || $0.0.id == vm.workbenchHost }
@@ -169,6 +204,15 @@ struct WorkbenchView: View {
         }
         .onChange(of: vm.isAgentMode) { _, _ in query = "" }
         .onChange(of: vm.workbenchHost) { _, _ in query = "" }
+        .onChange(of: vm.focusSearchTrigger) { _, _ in
+            if vm.page != .list && !isSchedulePage {
+                vm.isAgentMode = false
+                vm.workbenchHost = nil
+                vm.page = .list
+                vm.returnPage = nil
+            }
+            DispatchQueue.main.async { searchFocused = true }
+        }
     }
 
     private var selectedHostPair: (HostConfig, HostSnapshot)? {
@@ -395,7 +439,7 @@ struct WorkbenchView: View {
             Spacer(minLength: 4)
 
             if !agent && vm.page == .list && vm.workbenchHost == nil {
-                Picker(L("视图", "View"), selection: $showCards) {
+                Picker(L("视图", "View"), selection: $store.settings.workbenchOverviewCards) {
                     Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel(L("卡片", "Cards"))
                     Image(systemName: "list.bullet").tag(false).accessibilityLabel(L("列表", "List"))
                 }
@@ -408,6 +452,7 @@ struct WorkbenchView: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(Theme.tertiary)
                     TextField(agent ? L("搜索会话", "Search sessions") : L("搜索任务", "Search jobs"), text: $query)
                         .textFieldStyle(.plain)
+                        .focused($searchFocused)
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).foregroundStyle(Theme.tertiary)
@@ -446,14 +491,14 @@ struct WorkbenchView: View {
                 metricCard("bolt.fill", L("运行中", "Running"),
                            list.reduce(0) { $0 + $1.1.runningCount }, Theme.mint,
                            active: showCards && status == .running && !starredOnly) {
-                    showCards = true
+                    store.settings.workbenchOverviewCards = true
                     starredOnly = false
                     status = status == .running ? .all : .running
                 }
                 metricCard("hourglass", L("排队中", "Pending"),
                            list.reduce(0) { $0 + $1.1.pendingCount }, Theme.amber,
                            active: showCards && status == .pending && !starredOnly) {
-                    showCards = true
+                    store.settings.workbenchOverviewCards = true
                     starredOnly = false
                     status = status == .pending ? .all : .pending
                 }
@@ -471,7 +516,7 @@ struct WorkbenchView: View {
                            list.reduce(0) { sum, item in
                                sum + item.1.jobs.filter { engine.isStarred(item.0.id, $0.id) }.count
                            }, Theme.violet, active: showCards && starredOnly) {
-                    showCards = true
+                    store.settings.workbenchOverviewCards = true
                     starredOnly.toggle()
                     if starredOnly { status = .all }
                 }
@@ -698,7 +743,7 @@ private struct WorkbenchTask: Identifiable {
     var id: String { host.id.uuidString + "/" + job.id }
 }
 
-// MARK: - 升级版服务器卡片（状态条、多 GPU 阵列、焦点任务预览、悬停快捷操作）
+// MARK: - 升级版服务器卡片（彩色渐变顶条、柔光氛围、图标徽章、装饰水印、嵌入式仪表托盘与状态胶囊）
 
 private struct ServerTile: View {
     let host: HostConfig
@@ -710,6 +755,35 @@ private struct ServerTile: View {
     @State private var hovered = false
 
     private var accent: Color {
+        if host.paused { return Theme.tertiary }
+        if snapshot.health.isProblem { return Theme.color(for: snapshot.health) }
+        switch host.kind {
+        case .slurm:  return Theme.mint
+        case .pbs:    return Theme.violet
+        case .direct: return Theme.cyan
+        }
+    }
+
+    private var accentSecondary: Color {
+        if host.paused { return Theme.tertiary.opacity(0.6) }
+        if case .error = snapshot.health { return Color(red: 1.0, green: 0.22, blue: 0.42) }
+        if case .needsLogin = snapshot.health { return Color(red: 1.0, green: 0.46, blue: 0.14) }
+        switch host.kind {
+        case .slurm:  return Theme.cyan
+        case .pbs:    return Theme.blue
+        case .direct: return Theme.mint
+        }
+    }
+
+    private var hostSymbol: String {
+        switch host.kind {
+        case .slurm:  return "server.rack"
+        case .pbs:    return "square.stack.3d.up.fill"
+        case .direct: return "desktopcomputer"
+        }
+    }
+
+    private var healthDot: Color {
         host.paused ? Theme.tertiary : Theme.color(for: snapshot.health)
     }
 
@@ -727,98 +801,148 @@ private struct ServerTile: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // 顶部细状态色条
-            Rectangle()
-                .fill(accent.opacity(hovered ? 0.9 : 0.65))
-                .frame(height: 3)
+        ZStack(alignment: .topTrailing) {
+            // 顶部柔光氛围底色（随服务器类型与健康状态变化）
+            LinearGradient(
+                colors: [accent.opacity(hovered ? 0.14 : 0.085), accentSecondary.opacity(0.03), .clear],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+            .allowsHitTesting(false)
 
-            VStack(alignment: .leading, spacing: 14) {
-                // 标题栏 + 悬停快捷操作
-                HStack(spacing: 8) {
-                    StatusDot(color: accent, size: 7.5)
-                    Text(host.displayName)
-                        .font(Theme.rounded(15.5, .semibold)).foregroundStyle(Theme.text)
-                        .lineLimit(1).truncationMode(.middle)
-                    KindBadge(kind: host.kind)
-                    Spacer(minLength: 4)
-                    if snapshot.isRefreshing {
-                        ProgressView().controlSize(.mini).scaleEffect(0.7)
-                    }
-                    if hovered {
-                        HStack(spacing: 2) {
-                            SmallIconButton(systemName: "terminal", help: L("在终端中打开", "Open in Terminal")) {
-                                SSHRunner.openShellInTerminal(host: host)
+            // 右上角装饰性淡水印图标（层次丰富不抢文字）
+            Image(systemName: hostSymbol)
+                .font(.system(size: 56, weight: .light))
+                .foregroundStyle(accent.opacity(hovered ? 0.085 : 0.05))
+                .rotationEffect(.degrees(-10))
+                .offset(x: 12, y: -4)
+                .allowsHitTesting(false)
+
+            VStack(alignment: .leading, spacing: 0) {
+                // 顶部渐变状态色条
+                LinearGradient(colors: [accent, accentSecondary], startPoint: .leading, endPoint: .trailing)
+                    .opacity(hovered ? 1.0 : 0.82)
+                    .frame(height: 3.5)
+
+                VStack(alignment: .leading, spacing: 12) {
+                    // 标题栏：彩色服务器徽章 + 名称 + 悬停快捷操作
+                    HStack(spacing: 9) {
+                        ZStack(alignment: .bottomTrailing) {
+                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                .fill(LinearGradient(colors: [accent.opacity(0.20), accentSecondary.opacity(0.10)],
+                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                    .strokeBorder(accent.opacity(0.30), lineWidth: 0.75))
+                                .frame(width: 28, height: 28)
+                                .overlay(
+                                    Image(systemName: hostSymbol)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(accent)
+                                )
+                            Circle()
+                                .fill(healthDot)
+                                .frame(width: 8, height: 8)
+                                .overlay(Circle().strokeBorder(Theme.card, lineWidth: 1.6))
+                                .offset(x: 2, y: 2)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(host.displayName)
+                                    .font(Theme.rounded(15.5, .semibold)).foregroundStyle(Theme.text)
+                                    .lineLimit(1).truncationMode(.middle)
+                                KindBadge(kind: host.kind)
                             }
-                            SmallIconButton(systemName: "arrow.clockwise", help: L("刷新这台服务器", "Refresh this server")) {
-                                engine.refresh(host.id)
+                        }
+                        Spacer(minLength: 4)
+                        if snapshot.isRefreshing {
+                            ProgressView().controlSize(.mini).scaleEffect(0.7)
+                        }
+                        if hovered {
+                            HStack(spacing: 2) {
+                                SmallIconButton(systemName: "terminal", help: L("在终端中打开", "Open in Terminal")) {
+                                    SSHRunner.openShellInTerminal(host: host)
+                                }
+                                SmallIconButton(systemName: "arrow.clockwise", help: L("刷新这台服务器", "Refresh this server")) {
+                                    engine.refresh(host.id)
+                                }
+                            }
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(hovered ? accent : Theme.tertiary)
+                    }
+                    .frame(height: 28)
+
+                    // 中段：嵌入式资源仪表托盘（多卡 GPU 阵列 + CPU / 内存 / 磁盘）
+                    telemetryArea
+                        .frame(height: 54)
+                        .padding(.horizontal, 11).padding(.vertical, 9)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(Theme.hairline, lineWidth: 0.75))
+
+                    // 下段：焦点任务预览或状态提示
+                    focusArea
+                        .frame(height: 46, alignment: .topLeading)
+
+                    // 底栏：彩色运行/排队胶囊 + 磁盘告警 + 延迟/刷新时间
+                    HStack(spacing: 6) {
+                        if snapshot.lastUpdate != nil && host.watchJobs {
+                            if stale { Text(L("上次", "Last")).foregroundStyle(Theme.secondary) }
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "bolt.fill").font(.system(size: 8.5, weight: .bold))
+                                Text(L("\(snapshot.runningCount) 运行", "\(snapshot.runningCount) run"))
+                            }
+                            .foregroundStyle(!stale && snapshot.runningCount > 0 ? Theme.mint : Theme.secondary)
+                            .padding(.horizontal, 7).padding(.vertical, 2.5)
+                            .background((!stale && snapshot.runningCount > 0 ? Theme.mint.opacity(0.13) : Theme.surface), in: Capsule())
+
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "hourglass").font(.system(size: 8.5, weight: .bold))
+                                Text(L("\(snapshot.pendingCount) 排队", "\(snapshot.pendingCount) pend"))
+                            }
+                            .foregroundStyle(!stale && snapshot.pendingCount > 0 ? Theme.amber : Theme.secondary)
+                            .padding(.horizontal, 7).padding(.vertical, 2.5)
+                            .background((!stale && snapshot.pendingCount > 0 ? Theme.amber.opacity(0.13) : Theme.surface), in: Capsule())
+                        }
+                        Spacer(minLength: 2)
+                        if host.showDisk, let topDisk = snapshot.disks.max(by: { $0.fraction < $1.fraction }), topDisk.fraction >= 0.8 {
+                            DiskChip(disk: topDisk, all: snapshot.disks)
+                        }
+                        if !snapshot.warnings.isEmpty {
+                            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10.5)).foregroundStyle(Theme.amber)
+                                .help(snapshot.warnings.joined(separator: "\n"))
+                        }
+                        if let latency = snapshot.latency {
+                            Text("\(Int(latency * 1000))ms").foregroundStyle(Theme.tertiary)
+                                .help(L("本次查询耗时（含 SSH 往返）", "Query time including the SSH round trip"))
+                        }
+                        if let updated = snapshot.lastUpdate {
+                            TimelineView(.periodic(from: .now, by: 10)) { time in
+                                Text(Format.relative(updated, now: time.date)).foregroundStyle(Theme.tertiary)
+                                    .help(L("上次刷新 ", "Last refresh ") + updated.formatted(date: .abbreviated, time: .standard))
                             }
                         }
                     }
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(hovered ? Theme.text : Theme.tertiary)
+                    .font(Theme.rounded(10.5, .semibold).monospacedDigit()).lineLimit(1)
+                    .frame(height: 20)
                 }
-                .frame(height: 20)
-
-                // 中段：资源面板（多卡 GPU 阵列 + CPU / 内存 / 磁盘）
-                telemetryArea
-                    .frame(height: 54)
-
-                // 下段：焦点任务预览或状态提示
-                Rectangle().fill(Theme.hairline).frame(height: 1)
-                focusArea
-                    .frame(height: 48, alignment: .topLeading)
-
-                // 无刷新记录时仍保留底栏高度，避免暂停或连接中的卡片变矮。
-                HStack(spacing: 8) {
-                    if snapshot.lastUpdate != nil && host.watchJobs {
-                        if stale { Text(L("上次", "Last")).foregroundStyle(Theme.secondary) }
-                        HStack(spacing: 4) {
-                            Image(systemName: "bolt.fill").font(.system(size: 9, weight: .bold))
-                            Text(L("\(snapshot.runningCount) 运行", "\(snapshot.runningCount) run"))
-                        }
-                        .foregroundStyle(!stale && snapshot.runningCount > 0 ? Theme.mint : Theme.secondary)
-
-                        HStack(spacing: 4) {
-                            Image(systemName: "hourglass").font(.system(size: 9, weight: .bold))
-                            Text(L("\(snapshot.pendingCount) 排队", "\(snapshot.pendingCount) pend"))
-                        }
-                        .foregroundStyle(!stale && snapshot.pendingCount > 0 ? Theme.amber : Theme.secondary)
-                    }
-                    Spacer(minLength: 2)
-                    if host.showDisk, let topDisk = snapshot.disks.max(by: { $0.fraction < $1.fraction }), topDisk.fraction >= 0.8 {
-                        DiskChip(disk: topDisk, all: snapshot.disks)
-                    }
-                    if !snapshot.warnings.isEmpty {
-                        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10.5)).foregroundStyle(Theme.amber)
-                            .help(snapshot.warnings.joined(separator: "\n"))
-                    }
-                    if let latency = snapshot.latency {
-                        Text("\(Int(latency * 1000))ms").foregroundStyle(Theme.tertiary)
-                            .help(L("本次查询耗时（含 SSH 往返）", "Query time including the SSH round trip"))
-                    }
-                    if let updated = snapshot.lastUpdate {
-                        TimelineView(.periodic(from: .now, by: 10)) { time in
-                            Text(Format.relative(updated, now: time.date)).foregroundStyle(Theme.tertiary)
-                                .help(L("上次刷新 ", "Last refresh ") + updated.formatted(date: .abbreviated, time: .standard))
-                        }
-                    }
-                }
-                .font(Theme.rounded(11, .medium).monospacedDigit()).lineLimit(1)
-                .frame(height: 16)
+                .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 14)
             }
-            .padding(16)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(hovered ? accent.opacity(0.45) : Theme.cardBorder, lineWidth: hovered ? 1.25 : 1))
-        .shadow(color: Theme.cardShadow.opacity(hovered ? 1.6 : 1), radius: hovered ? 12 : 7, y: hovered ? 4 : 2)
+            .strokeBorder(
+                hovered
+                    ? AnyShapeStyle(LinearGradient(colors: [accent.opacity(0.65), accentSecondary.opacity(0.45)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    : AnyShapeStyle(Theme.cardBorder),
+                lineWidth: hovered ? 1.35 : 1
+            ))
+        .shadow(color: hovered ? accent.opacity(0.18) : Theme.cardShadow, radius: hovered ? 14 : 7, y: hovered ? 5 : 2)
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onTapGesture(perform: onOpen)
-        .onHover { hovering in withAnimation(.easeOut(duration: 0.14)) { hovered = hovering } }
+        .onHover { hovering in withAnimation(.easeOut(duration: 0.16)) { hovered = hovering } }
     }
 
     @ViewBuilder
@@ -867,7 +991,7 @@ private struct ServerTile: View {
                 if host.showMemory, let mem = m.memoryFraction {
                     let sub = m.memoryTotal.map { "\(Format.bytes(m.memoryUsed ?? 0).dropLast())/\(Format.bytes($0))" } ?? ""
                     compactGauge(L("内存", "MEM"), value: Format.percent(mem),
-                                 sub: sub, fraction: mem, tint: Theme.violet)
+                                 sub: sub, fraction: mem, tint: Theme.load(mem))
                 }
                 if showGPUs {
                     if snapshot.gpus.count == 1, let gpu = snapshot.gpus.first {
@@ -942,15 +1066,21 @@ private struct ServerTile: View {
             Group {
                 if !host.watchJobs {
                     Label(L("未开启任务监控", "Job monitoring is off"), systemImage: "eye.slash")
+                        .foregroundStyle(Theme.secondary)
                 } else if stale {
                     Label(L("暂无最新任务数据", "No current job data"), systemImage: "clock")
+                        .foregroundStyle(Theme.secondary)
                 } else if snapshot.lastUpdate == nil {
                     Text(L("等待首次同步…", "Waiting for first sync…"))
+                        .foregroundStyle(Theme.secondary)
                 } else {
                     Label(L("当前空闲，暂无运行中的任务", "Idle · no active jobs"), systemImage: "checkmark.seal.fill")
+                        .foregroundStyle(Theme.mint)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(Theme.mint.opacity(0.10), in: Capsule())
                 }
             }
-            .font(Theme.rounded(11.5)).foregroundStyle(Theme.secondary)
+            .font(Theme.rounded(11.5, .medium))
             .padding(.top, 4)
         } else {
             VStack(alignment: .leading, spacing: snapshot.jobs.count > jobs.count ? 3 : 6) {

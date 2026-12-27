@@ -74,7 +74,7 @@ public sealed partial class IslandPages
         for (int i = 0; i < s.Days.Count; ++i)
         {
             double cost = s.Days[i];
-            var bar = new Border { Height = 108, MaxWidth = 48, Background = Hue.W(0.055).B(), CornerRadius = new CornerRadius(4) };
+            var bar = new Border { Height = 108, MaxWidth = 48, Background = Hue.Surface.B(), CornerRadius = new CornerRadius(4) };
             if (cost > 0) bar.Child = new Border { Height = Math.Max(2, 108 * cost / peak), Background = Hue.Progress,
                 CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Bottom };
             var day = V(8, bar, T($"{i + 1}", 11, FontWeight.Medium, i + 1 == s.Days.Count ? Hue.Mint : Hue.Secondary)
@@ -83,11 +83,11 @@ public sealed partial class IslandPages
             Grid.SetColumn(day, i);
             bars.Children.Add(day);
         }
-        var list = V(16, RoundedCard(V(14, head, bars), 16, Hue.Card, 16));
+        var list = V(16, WorkbenchPanel(V(14, head, bars), 16, 16));
         if (s.Groups.Count == 0)
-            list.Children.Add(RoundedCard(T(L("本月暂无费用记录。可在「设置单价」中配置服务器和分区价格。",
+            list.Children.Add(WorkbenchPanel(T(L("本月暂无费用记录。可在「设置单价」中配置服务器和分区价格。",
                 "No costs recorded this month. Set prices for servers and partitions to track costs."), 14, color: Hue.Secondary)
-                .HA(HorizontalAlignment.Center), 16, Hue.Card, 38));
+                .HA(HorizontalAlignment.Center), 16, 38));
         else
         {
             var groups = V(0, T(L("本月服务器与分区费用", "Costs by Server and Partition"), 15, FontWeight.SemiBold).Margin(0, 0, 0, 12));
@@ -112,8 +112,8 @@ public sealed partial class IslandPages
                     T(detail, 11.5, color: Hue.Secondary).Middle().Tip(detail)).VA(VerticalAlignment.Center)),
                     T(Billing.Money(job.Cost, Cur), 14, FontWeight.SemiBold, Hue.Amber)).Hgt(50));
             }
-            var left = RoundedCard(groups, 16, Hue.Card, 16);
-            var right = RoundedCard(jobs, 16, Hue.Card, 16);
+            var left = WorkbenchPanel(groups, 16, 16);
+            var right = WorkbenchPanel(jobs, 16, 16);
             list.Children.Add(st.WideWorkbench ? Row(16, Fill(left), Fill(right)) : V(16, left, right));
         }
         var note = Row(6, new Icon("info", 12, Hue.Secondary.B()), Fill(T(Billing.Disclaimer, 11.5, color: Hue.Secondary).Tip(Billing.Disclaimer)));

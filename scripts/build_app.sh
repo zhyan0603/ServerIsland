@@ -16,9 +16,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/ServerIsland"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
-if [[ -f "$ROOT/Resources/AppIcon.icns" ]]; then
-  cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
-fi
+cp Resources/AppIcon.icns Branding/logo-1024.png Branding/logo-night-1024.png "$APP/Contents/Resources/"
 if [[ -d "$ROOT/Resources/Sounds" ]]; then
   cp -R "$ROOT/Resources/Sounds" "$APP/Contents/Resources/Sounds"
 fi
@@ -27,7 +25,8 @@ if [[ -f "$ROOT/Branding/menubar.png" ]]; then
   cp "$ROOT/Branding/menubar@2x.png" "$APP/Contents/Resources/menubar@2x.png"
 fi
 
-codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+# 本机可指定固定的签名身份，让 macOS 在多次更新后仍能识别应用的隐私授权。
+codesign --force --sign "${SIGN_IDENTITY:--}" "$APP"
 echo "✓ 已生成 $APP"
 
 if [[ "${1:-}" == "--run" ]]; then

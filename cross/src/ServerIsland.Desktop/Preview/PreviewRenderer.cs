@@ -247,6 +247,8 @@ public static class PreviewRenderer
             engine.History.Record(hpc.Id, e);
         engine.History.Record(box.Id, new HistoryEntry { Id = "31009", Name = "nep_train_LLZO", State = "COMPLETED", Elapsed = 18_400, EndedAt = DateTime.Now.AddMinutes(-15), Dir = "/home/demo/projects/Li3PS4/nep-train" });
 
+        var savedTheme = store.Settings.WorkbenchTheme;
+        store.Settings.WorkbenchTheme = WorkbenchTheme.Dark;
         var workbench = new WorkbenchWindow(engine, store, prompter);
         workbench.SelectMode(false);
         workbench.Show();
@@ -255,6 +257,12 @@ public static class PreviewRenderer
         Save(workbench, "workbench-jobs");
         workbench.SelectMode(false, hpc.Id);
         Save(workbench, "workbench-host");
+        workbench.SelectMode(false, box.Id);
+        Save(workbench, "workbench-host-gpu");
+        workbench.OpenSchedule(ScheduleMode.Timeline);
+        Save(workbench, "workbench-schedule-timeline");
+        workbench.OpenSchedule(ScheduleMode.Calendar);
+        Save(workbench, "workbench-schedule-calendar");
         workbench.SelectMode(true);
         Save(workbench, "workbench-agent");
         workbench.SelectMode(false);
@@ -278,6 +286,22 @@ public static class PreviewRenderer
         engine.SetSnapshot(hpcSnap, hpc.Id);
         store.Settings.BillingEnabled = savedBilling;
         engine.Costs.ReplaceAll(savedCosts);
+        // 工作台浅色外观自查（概览、单机大屏、预计完成排期看板）
+        store.Settings.WorkbenchTheme = WorkbenchTheme.Light;
+        workbench.ApplyThemeVariant();
+        workbench.SelectMode(false);
+        workbench.RebuildNow();
+        Save(workbench, "workbench-server-light");
+        workbench.SelectMode(false, hpc.Id);
+        workbench.RebuildNow();
+        Save(workbench, "workbench-host-light");
+        workbench.SelectMode(false, box.Id);
+        workbench.RebuildNow();
+        Save(workbench, "workbench-host-gpu-light");
+        workbench.OpenSchedule(ScheduleMode.Timeline);
+        workbench.RebuildNow();
+        Save(workbench, "workbench-schedule-light");
+        store.Settings.WorkbenchTheme = savedTheme;
         workbench.Close();
 
         st = new IslandState { Hovering = true };
@@ -366,13 +390,144 @@ public static class PreviewRenderer
         pw.Show();
         Save(pw, "pet-moods");
 
+        // 薄荷软糖表情与桌宠气泡（沿用 Swift 版 pets-3d / desktop-pet-3d 文件名）
+        (PetMood Mood, PetRole Role, string Label, double Yaw)[] moods3d =
+        [
+            (PetMood.Idle, PetRole.Server, "idle", -0.24),
+            (PetMood.Working, PetRole.Server, "working", -0.22),
+            (PetMood.Happy, PetRole.Server, "happy", 0.24),
+            (PetMood.Sad, PetRole.Server, "sad", -0.18),
+            (PetMood.Sprint, PetRole.Server, "sprint", -0.30),
+            (PetMood.Wave, PetRole.Server, "wave", -0.20),
+            (PetMood.Coffee, PetRole.Server, "coffee", -0.24),
+            (PetMood.Music, PetRole.Server, "music", 0.22),
+            (PetMood.Flower, PetRole.Server, "flower", -0.22),
+            (PetMood.Sprout, PetRole.Server, "sprout", 0.20),
+            (PetMood.Moon, PetRole.Server, "moon", -0.22),
+            (PetMood.Working, PetRole.Agent, "agent", 0.28),
+        ];
+        (PetMood Mood, Tako3DScene Scene, string Label)[] scenes3d =
+        [
+            (PetMood.Working, Tako3DScene.ServerRack, "rack"),
+            (PetMood.Waiting, Tako3DScene.Hourglass, "hourglass"),
+            (PetMood.Happy, Tako3DScene.Printer, "printer"),
+            (PetMood.Sad, Tako3DScene.RackCrash, "crash"),
+        ];
+        var row1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20 };
+        var row2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20 };
+        var row3 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20, HorizontalAlignment = HorizontalAlignment.Center };
+        for (int i = 0; i < moods3d.Length; i++)
+        {
+            var m = moods3d[i];
+            var cell = new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    new Tako3DView(m.Mood, 76, m.Role) { Tick = 3, Yaw = m.Yaw, Pitch = 0.26 },
+                    new TextBlock { Text = m.Label, FontFamily = Hue.Mono, FontSize = 12, Foreground = Hue.W(0.7).B(), HorizontalAlignment = HorizontalAlignment.Center },
+                },
+            };
+            (i < 6 ? row1 : row2).Children.Add(cell);
+        }
+        foreach (var sc in scenes3d)
+        {
+            row3.Children.Add(new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    new Tako3DView(sc.Mood, 76, PetRole.Server, sc.Scene) { Tick = 3, Yaw = -0.16, Pitch = 0.13 },
+                    new TextBlock { Text = sc.Label, FontFamily = Hue.Mono, FontSize = 12, Foreground = Hue.W(0.7).B(), HorizontalAlignment = HorizontalAlignment.Center },
+                },
+            });
+        }
+        var p3d = new Window
+        {
+            Width = 640, Height = 365,
+            Content = new Border
+            {
+                Background = Color.FromRgb(20, 23, 33).B(), Padding = new Thickness(28),
+                Child = new StackPanel { Spacing = 18, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Children = { row1, row2, row3 } },
+            },
+            RequestedThemeVariant = ThemeVariant.Dark,
+        };
+        p3d.Show();
+        Save(p3d, "pets-3d");
+
+        Grid MakePetTile(PetMood m, PetRole role, double yaw, PetBubble? b, Control? badge, PetPeekEdge peek = PetPeekEdge.None, bool edgeLine = false, bool darkBg = true)
+        {
+            var g = new Grid { Width = 78, Height = 78 };
+            g.Children.Add(new Tako3DView(m, 78, role)
+            {
+                Tick = 3, Yaw = yaw, Pitch = 0.14,
+                PeekEdge = peek, PeekProgress = peek == PetPeekEdge.None ? 0 : 1,
+                HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+            });
+            if (b != null) g.Children.Add(PetWindow.PixelBubble(b, 78));
+            if (badge != null) g.Children.Add(badge);
+            if (edgeLine)
+                g.Children.Add(new Border
+                {
+                    Width = 1, HorizontalAlignment = HorizontalAlignment.Right,
+                    Background = (darkBg ? Colors.White.WithAlpha(0.25) : Colors.Black.WithAlpha(0.18)).B(),
+                });
+            return g;
+        }
+        var darkRow = new Border
+        {
+            Background = Color.FromRgb(26, 31, 46).B(), CornerRadius = new CornerRadius(14), Padding = new Thickness(20),
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center,
+                Children =
+                {
+                    MakePetTile(PetMood.Working, PetRole.Server, -0.20,
+                        new PetBubble("check", L("完成", "Done"), Hue.Mint, DateTime.MaxValue),
+                        PetWindow.StatusPill(Hue.Mint, count: "12")),
+                    MakePetTile(PetMood.Working, PetRole.Agent, 0.26,
+                        new PetBubble("heart", "", Color.FromRgb(255, 122, 166), DateTime.MaxValue),
+                        PetWindow.StatusPill(Hue.Amber, count: "1")),
+                    MakePetTile(PetMood.Idle, PetRole.Server, -0.20, null,
+                        PetWindow.StatusPill(Hue.Mint, count: "12", left: true), PetPeekEdge.Right, edgeLine: true, darkBg: true),
+                },
+            },
+        };
+        var whiteRow = new Border
+        {
+            Background = Brushes.White, CornerRadius = new CornerRadius(14), Padding = new Thickness(20),
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 24, HorizontalAlignment = HorizontalAlignment.Center,
+                Children =
+                {
+                    MakePetTile(PetMood.Idle, PetRole.Server, -0.20, null, PetWindow.StatusPill(Hue.Mint, count: "12")),
+                    MakePetTile(PetMood.Idle, PetRole.Server, -0.20, null,
+                        PetWindow.StatusPill(Hue.Mint, count: "12", left: true), PetPeekEdge.Right, edgeLine: true, darkBg: false),
+                    new Border { Width = 78, Height = 78, Child = new PetView(PetMood.Idle, 52, animated: false, showGlow: false) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } },
+                },
+            },
+        };
+        var petDemo = new Window
+        {
+            Width = 360, Height = 290,
+            Content = new Border
+            {
+                Background = Color.FromRgb(20, 23, 33).B(), Padding = new Thickness(20),
+                Child = new StackPanel { Spacing = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Children = { darkRow, whiteRow } },
+            },
+            RequestedThemeVariant = ThemeVariant.Dark,
+        };
+        petDemo.Show();
+        Save(petDemo, "desktop-pet-3d");
+
         // 图标一览（自查用）
         var icons = new WrapPanel { Margin = new Thickness(12) };
         foreach (var name in new[] { "bolt", "hourglass", "pause", "play", "bell", "bellSlash", "eye", "eyeFill", "history", "grid", "timer", "hand", "pin", "pinFill", "refresh", "gear",
                                      "chevronLeft", "chevronRight", "chevronDown", "chevronUp", "check", "xmark", "minus", "plus", "terminal", "copy", "search", "key", "wifiAlert",
                                      "moon", "atom", "stack", "chart", "lock", "warning", "warningFill", "info", "exclamation", "cpu", "drive", "star", "starFill", "server", "trash",
                                      "question", "arrowDown", "wand", "globe", "box", "speaker", "speakerLow", "power", "folder", "pulse", "layout", "external", "pet", "display",
-                                     "yen", "dollar", "euro", "pound", "card" })
+                                     "yen", "dollar", "euro", "pound", "card", "message", "sun", "halfCircle", "flag", "timeline", "checkCircle", "clock" })
         {
             icons.Children.Add(new StackPanel { Width = 74, Margin = new Thickness(4), Spacing = 4, Children =
             {
@@ -445,22 +600,28 @@ public static class PreviewRenderer
             Save(sw, "settings-rules" + suffix);
             sw.Close();
         }
-        // 手机推送页：没填 key（深色）/ 已开启、Agent 打开（浅色、深色）
+        // 手机推送页：没填 key（深色）/ 扫码中二维码（深色）/ 已开启企业微信+龙虾Bot（浅色、深色）
         {
-            var ew = new SettingsWindow(store, engine, prompter) { RequestedThemeVariant = ThemeVariant.Dark, Width = 900, Height = 1000 };
+            var ew = new SettingsWindow(store, engine, prompter) { RequestedThemeVariant = ThemeVariant.Dark, Width = 900, Height = 1200 };
             ew.Show();
             ew.Select(SettingsPageKind.Push);
             Save(ew, "settings-push-empty-dark");
+            engine.PhonePush.WeChatBot.PreviewState(false, bindState: WeChatBotPush.BindState.WaitingScan("https://liteapp.weixin.qq.com/q/demo-serverisland-qr", false));
+            ew.RefreshPage();
+            Save(ew, "settings-push-wechat-qr-dark");
             ew.Close();
             engine.PhonePush.PreviewState("a1b2c3d4-0000-1111-2222-33334444f00d",
                 new PhonePush.PushStatus(DateTime.Now.AddMinutes(-2), true, L("测试消息已发送", "Test message sent")));
+            engine.PhonePush.WeChatBot.PreviewState(true, "bo****5678",
+                new PhonePush.PushStatus(DateTime.Now.AddMinutes(-1), true, L("测试消息已发送", "Test message sent")));
             store.Settings.PhonePush.Enabled = true;
+            store.Settings.PhonePush.WechatEnabled = true;
             store.Settings.PhonePush.Agents = true;
             var quiet = store.Settings.QuietHours;
             store.Settings.QuietHours = true;
             foreach (var variant in new[] { ThemeVariant.Light, ThemeVariant.Dark })
             {
-                var w = new SettingsWindow(store, engine, prompter) { RequestedThemeVariant = variant, Width = 900, Height = 1500 };
+                var w = new SettingsWindow(store, engine, prompter) { RequestedThemeVariant = variant, Width = 900, Height = 1750 };
                 w.Show();
                 w.Select(SettingsPageKind.Push);
                 Save(w, "settings-push" + (variant == ThemeVariant.Dark ? "-dark" : ""));
@@ -468,8 +629,20 @@ public static class PreviewRenderer
             }
             store.Settings.QuietHours = quiet;
             store.Settings.PhonePush.Enabled = false;
+            store.Settings.PhonePush.WechatEnabled = false;
             store.Settings.PhonePush.Agents = false;
             engine.PhonePush.PreviewState(null, null);
+            engine.PhonePush.WeChatBot.PreviewState(false);
+        }
+        // 仅托盘（状态栏）显示方式设置页预览
+        {
+            var prevMode = store.Settings.DisplayMode;
+            store.Settings.DisplayMode = DisplayMode.StatusBar;
+            var sw = new SettingsWindow(store, engine, prompter) { RequestedThemeVariant = ThemeVariant.Dark, Width = 900, Height = 1200 };
+            sw.Show();
+            Save(sw, "settings-general-statusbar-dark");
+            sw.Close();
+            store.Settings.DisplayMode = prevMode;
         }
         // 副屏页（没连板子时：板子设置和 Wi-Fi 表单是禁用的）
         {

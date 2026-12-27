@@ -54,8 +54,9 @@ cross/scripts/publish.sh                       # → build/ServerIsland-<版本>
 
 - **显示方式**（设置 → 通用 → 显示方式）：
   - 灵动岛：主屏幕顶部正中的虚拟刘海（没有硬件刘海，中间空隙宽 0）；"从不显示"时只留一条 96×7 的把手。
-  - 桌面小章鱼：Tako 待在桌面上（可拖动，位置存在 `petX/petY`），徽章显示运行数 / 排队数 / 异常；面板浮在它旁边（`IslandLayout.Spec(floating: true)`，四角圆角，没有耳朵）。
-  - 两种方式都有托盘图标：点击打开并固定面板；右键菜单有各服务器状态、刷新、显示方式、设置、退出。
+  - 桌面小章鱼默认使用 **薄荷软糖** 风格，沿用配置值 `voxel3d`，可切回 2D 像素。Tako 有小、中、大三档尺寸，支持视线跟随、拖拽回弹、双击转圈、事件气泡、右键菜单和贴边半隐藏。位置保存在 `petX/petY`，徽章显示运行数、排队数或异常。面板浮在它旁边（`IslandLayout.Spec(floating: true)`，四角圆角，没有耳朵）。
+  - 仅托盘（`DisplayMode.StatusBar`）：隐藏灵动岛和桌宠，只在托盘提示与菜单顶部显示摘要；开启"状态异常时自动弹出"时，有任务失败、警告或主机断连会自动临时弹出面板，收起后自动隐藏回托盘。
+  - 所有模式都有托盘图标：点击打开并固定面板；右键菜单有各服务器状态、刷新、显示方式、设置、退出。
 - **点击穿透**：窗口固定为最大展开尺寸，只把形状所在矩形设为输入区域（Windows `SetWindowRgn`，Linux XShape 输入区域），其余部分的点击落到下面的窗口。macOS 上（只用于试用）每 30 毫秒读一次光标位置，切换 `ignoresMouseEvents`（`Platform/MacNative.cs`），同时用硬件刘海的真实位置、层级盖过菜单栏。
 - **不抢焦点**：Windows 上加 `WS_EX_NOACTIVATE`，只有"全部任务"页（搜索框）允许激活。
 - **悬停**：鼠标事件 + 每 0.25 秒用系统光标位置核对一次（`Native.CursorPosition`，Windows / X11），防止菜单关闭后收不到 PointerExited。
@@ -75,7 +76,8 @@ cross/scripts/publish.sh                       # → build/ServerIsland-<版本>
 - **开机启动**：Windows 注册表 `HKCU\…\Run`；Linux `~/.config/autostart/serverisland.desktop`。
 - **睡眠唤醒**：没有跨平台通知，引擎每 10 秒看一次时钟，跳变超过 30 秒就当作刚唤醒，4 秒后重新轮询。
 - **外接副屏（2026-10-31，v0.5.0）**：和 Mac 版同一套协议和设置项（`usbDisplay`、`displayLockSync`、`deadlines`、`weatherCity`…，配置文件两边互通）。`DisplayLink.cs` 在界面线程上跑（计时器用 `await Task.Delay`，串口读线程把行 Post 回来）；只有 **USB**（`System.IO.Ports`，打开前 `DtrEnable=true`、`RtsEnable=false`，否则会复位板子）。找串口：Windows 读注册表 `USB\VID_303A…\Device Parameters\PortName`，Linux 在 `/sys/class/tty/*/device` 往上找 `idVendor`，macOS 试用版用 `/dev/cu.usbmodem*` 靠握手过滤。锁屏检测（`Platform/Services.cs` 的 `LockState`）：Windows 看 `LogonUI.exe`，Linux 用 `loginctl show-session $XDG_SESSION_ID -p LockedHint`，每 3 秒一次。系统日历只有 Mac 版能读，这里只发截止日期。Agent 钩子调用 `Environment.ProcessPath`（Windows 上命令用双引号），程序挪了位置要在设置里点"更新"；`--agent-event` 在 `Program.Main` 最前面处理，不打印任何东西。AI 用量用 `Microsoft.Data.Sqlite` 只读打开 `~/.cc-switch/cc-switch.db`。**蓝牙只有 Windows**：`Platform/WinBle.cs`（WinRT：广播过滤服务 UUID → 没配对就自定义配对 `ProvidePin`，弹 `PromptDialog` 让用户输入副屏上的 6 位码 → 订阅 TX 通知 → 写 RX 时按 `GattSession.MaxPduSize − 3` 切块、带回应写入、同类快照只留最新），通过 `DisplayLink.BleFactory` 接入（`IDisplayBle`），USB 优先。为此 Desktop 项目在 `-r win-*` 或在 Windows 上编译时目标框架换成 `net10.0-windows10.0.19041.0`（`EnableWindowsTargeting`，在 Mac 上用 `dotnet build -r win-x64` 检查能否编译）。Linux 蓝牙（BlueZ）还没做。Windows / Linux 真机上的串口、蓝牙配对、锁屏检测、钩子都未验证（Mac 上已用真板子测过 USB 握手和推送）。
-- **手机推送（2026-11-08，v0.5.0）**：企业微信群机器人，和 Mac 版同一套设置项（`phonePush`，配置文件互通）和消息文本（`--push-preview` 两边逐字一致，改了格式要对比一次）。`Core/PhonePush.cs` 在界面线程上跑（`HttpClient`，`await Task.Delay` 做 10 秒合并和限速），key 存 `CredentialStore.SaveSecret("wecom-webhook")`：Windows 凭据管理器、Linux 的 secret-tool（没有 secret-tool 时保存失败，设置页会提示）。Agent 提醒：`DisplayLink.AgentsWanted`（副屏连着或推送要 Agent）为真时读会话。Windows / Linux 真机上保存 key 和发送都未验证。
+- **手机推送（企业微信 + 微信龙虾 Bot）**：支持企业微信群机器人 Webhook 与微信龙虾 Bot（iLink 二维码扫码绑定，零依赖内置 ISO/IEC 18004 二维码编码器 `QrCode.cs`），与 Mac 版同一套设置项（`phonePush`、`wechatEnabled`，配置文件互通）和消息文本（`--push-preview` 两边逐字一致）。凭据只存 `CredentialStore`（Windows 凭据管理器、Linux `secret-tool`）。Windows / Linux 真机上凭据存取和发送待实测。
+- **工作台 Phase 2（2026-12-26）**：对齐 Mac 版浅色 / 深色 / 跟随系统切换（`Hue.Scope`）、面包屑返回与窗内快捷键（`Ctrl+F` / `F5` / `Ctrl+1–5` / `Esc` / `Alt+←`）、单机大屏（`WorkbenchHostView`）、预计完成排期甘特/日历视图（`WorkbenchSchedule`）、快捷筛选胶囊、一键"复制排障上下文给 AI"、概览卡片/列表与窗口大小位置持久化。
 - **打包**：未签名，Windows 首次运行 SmartScreen 会提示"Windows 已保护你的电脑"，点"更多信息 → 仍要运行"。
 
 ## 开发流程
@@ -112,10 +114,10 @@ cross/scripts/publish.sh                       # → build/ServerIsland-<版本>
 
 ## 已知问题 / 待办
 
-- 空闲 CPU 偏高（Mac 上实测 3–4%）：可能来自 30 毫秒的光标轮询（只在 macOS）、每个 Tako 和小圈的计时器、每秒的走字；Windows / Linux 上还没测。优化方向：只在需要时开计时器、降低轮询频率、合并成一个共享计时器。
+- 空闲 CPU 优化已于 2026-12-26 实施（`IslandWindow` 折叠/隐藏时停掉 `_liveTimer`/`_watchTimer`/`_macTimer`，`PetView` 改为共享节拍器 + 画刷静态缓存 + 隐藏窗口不重绘）；实测降耗效果待在 Windows / Linux / Mac 真机复测。
 - Windows 上没有系统通知（未打包的程序发不了原生 Toast）。
 - 内置 SSH 不支持 ssh-agent、ProxyCommand。
-- 只在主屏幕显示，没有做多显示器的选择。
+- Linux 蓝牙（BlueZ）副屏尚未实现（目前 USB 正常）。
 
 ## 踩过的坑
 

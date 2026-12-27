@@ -313,7 +313,7 @@ public sealed class PetView : Control
     public PetRole Role { get; }
     readonly double _size;
     readonly bool _animated;
-    public DateTime WaveUntil { get; init; }
+    public DateTime WaveUntil { get; set; }
     int _tick = 3;
 
     PetMood Pose()
@@ -336,13 +336,74 @@ public sealed class PetView : Control
         };
     }
 
-    DispatcherTimer? _timer;
+    static readonly Dictionary<Color, ISolidColorBrush> BrushCache = new();
+    static readonly Dictionary<Color, RadialGradientBrush> GlowCache = new();
+    static readonly HashSet<PetView> ActiveViews = [];
+    static DispatcherTimer? SharedClock;
 
-    public PetView(PetMood mood, double size = 20, bool animated = true, PetRole role = PetRole.Server)
+    static ISolidColorBrush CachedBrush(Color c)
+    {
+        if (!BrushCache.TryGetValue(c, out var b)) BrushCache[c] = b = new SolidColorBrush(c);
+        return b;
+    }
+
+    static RadialGradientBrush CachedGlow(Color c)
+    {
+        if (!GlowCache.TryGetValue(c, out var b))
+            GlowCache[c] = b = new RadialGradientBrush
+            {
+                GradientStops = { new GradientStop(c, 0), new GradientStop(c.WithAlpha(0), 1) },
+            };
+        return b;
+    }
+
+    static void Register(PetView view)
+    {
+        ActiveViews.Add(view);
+        if (SharedClock == null)
+        {
+            SharedClock = new DispatcherTimer(TimeSpan.FromMilliseconds(220), DispatcherPriority.Background, (_, _) => TickAll());
+        }
+        if (!SharedClock.IsEnabled) SharedClock.Start();
+    }
+
+    static void Unregister(PetView view)
+    {
+        ActiveViews.Remove(view);
+        if (ActiveViews.Count == 0) SharedClock?.Stop();
+    }
+
+    static void TickAll()
+    {
+        if (ActiveViews.Count == 0) { SharedClock?.Stop(); return; }
+        var now = DateTime.Now;
+        var sec = now.TimeOfDay.TotalSeconds;
+        foreach (var v in ActiveViews.ToArray()) v.OnClockTick(now, sec);
+    }
+
+    bool _lastWaving;
+
+    void OnClockTick(DateTime now, double seconds)
+    {
+        if (!IsVisible) return;
+        if (TopLevel.GetTopLevel(this) is Window { IsVisible: false } or Window { WindowState: WindowState.Minimized }) return;
+        double interval = PetSprite.Interval(Mood);
+        int nextTick = (int)(seconds / interval);
+        bool waving = now < WaveUntil;
+        if (nextTick == _tick && waving == _lastWaving) return;
+        _tick = nextTick;
+        _lastWaving = waving;
+        InvalidateVisual();
+    }
+
+    readonly bool _showGlow;
+
+    public PetView(PetMood mood, double size = 20, bool animated = true, PetRole role = PetRole.Server, bool showGlow = true)
     {
         Mood = mood;
         Role = role;
         _size = size;
+        _showGlow = showGlow;
         _animated = animated && !Preview.PreviewRenderer.Active;
         double px = size / (role == PetRole.Agent ? PetSprite.AgentHeight : PetSprite.Height);
         Width = px * (role == PetRole.Agent ? PetSprite.AgentWidth : PetSprite.Width);
@@ -356,19 +417,15 @@ public sealed class PetView : Control
         base.OnAttachedToVisualTree(e);
         if (!_animated) return;
         var interval = PetSprite.Interval(Mood);
-        _timer = new DispatcherTimer(TimeSpan.FromSeconds(interval), DispatcherPriority.Background, (_, _) =>
-        {
-            _tick = (int)(DateTime.Now.TimeOfDay.TotalSeconds / interval);
-            InvalidateVisual();
-        });
-        _timer.Start();
+        _tick = (int)(DateTime.Now.TimeOfDay.TotalSeconds / interval);
+        _lastWaving = DateTime.Now < WaveUntil;
+        Register(this);
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
-        _timer?.Stop();
-        _timer = null;
+        if (_animated) Unregister(this);
     }
 
     public override void Render(DrawingContext ctx)
@@ -386,22 +443,21 @@ public sealed class PetView : Control
             PetMood.Worried => _tick % 6 == 0 ? -px : 0,
             _ => 0,
         };
-        // 柔光（和 SwiftUI 版的 shadow 对应）
-        var glow = (Mood == PetMood.Sad ? Hue.Coral : Hue.Mint).WithAlpha(0.22);
-        var center = new Point(Bounds.Width / 2, px * 2 + _size / 2 + bob);
-        var radial = new RadialGradientBrush
+        // 柔光（刘海深色背景里保留，桌宠模式关闭以确保像素外完全透明）
+        if (_showGlow)
         {
-            GradientStops = { new GradientStop(glow, 0), new GradientStop(glow.WithAlpha(0), 1) },
-        };
-        ctx.DrawEllipse(radial, null, center, Bounds.Width * 0.62, _size * 0.62);
+            var glow = (Mood == PetMood.Sad ? Hue.Coral : Hue.Mint).WithAlpha(0.22);
+            var center = new Point(Bounds.Width / 2, px * 2 + _size / 2 + bob);
+            ctx.DrawEllipse(CachedGlow(glow), null, center, Bounds.Width * 0.62, _size * 0.62);
+        }
         for (int r = 0; r < grid.Length; r++)
             for (int c = 0; c < grid[r].Length; c++)
                 if (PetSprite.ColorOf(grid[r][c], Mood) is { } color)
-                    ctx.DrawRectangle(color.B(), null, new Rect((c - pad) * px, (r - pad) * px + bob + px * 2, px + overlap, px + overlap));
+                    ctx.DrawRectangle(CachedBrush(color), null, new Rect((c - pad) * px, (r - pad) * px + bob + px * 2, px + overlap, px + overlap));
         if (pose == PetMood.Waiting)
         {
             var z = new FormattedText(_tick % 2 == 0 ? "z" : "Z", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                new Typeface(Hue.Sans, FontStyle.Normal, FontWeight.Black), Math.Max(7, _size * 0.36), Hue.Amber.WithAlpha(0.9).B());
+                new Typeface(Hue.Sans, FontStyle.Normal, FontWeight.Black), Math.Max(7, _size * 0.36), CachedBrush(Hue.Amber.WithAlpha(0.9)));
             ctx.DrawText(z, new Point(Bounds.Width - z.Width + px * 2, _tick % 2 == 0 ? 0 : -px));
         }
     }

@@ -314,6 +314,7 @@ struct PetView: View {
     var size: CGFloat = 20
     var animated = true
     var waveUntil: Date = .distantPast
+    var showGlow = true
 
     private func pose(_ date: Date, tick: Int) -> PetMood {
         if role == .agent {
@@ -391,7 +392,7 @@ struct PetView: View {
                     .offset(x: px * 3, y: tick % 2 == 0 ? 0 : -px)
             }
         }
-        .shadow(color: (mood == .sad ? Theme.coral : Theme.mint).opacity(0.35), radius: size * 0.25)
+        .shadow(color: showGlow ? (mood == .sad ? Theme.coral : Theme.mint).opacity(0.35) : .clear, radius: showGlow ? size * 0.25 : 0)
     }
 }
 

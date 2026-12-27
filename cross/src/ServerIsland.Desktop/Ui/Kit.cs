@@ -154,6 +154,23 @@ public static class Kit
         };
     }
 
+    /// 工作台面板卡片：自适应浅色白卡阴影与深色半透明卡片，对应 Swift 的 `.workbenchPanel()`。
+    public static Border WorkbenchPanel(Control child, double radius = 16, double pad = 16)
+    {
+        var b = new Border
+        {
+            Background = Hue.Card.B(),
+            CornerRadius = new CornerRadius(radius),
+            Padding = new Thickness(pad),
+            BorderBrush = Hue.CardBorder.B(),
+            BorderThickness = new Thickness(1),
+            Child = child,
+        };
+        if (Hue.IsLight)
+            b.BoxShadow = new BoxShadows(new BoxShadow { Blur = 12, OffsetY = 2, Color = Hue.CardShadow });
+        return b;
+    }
+
     // MARK: - 小部件
 
     public static Control StatusDot(Color c, double size = 7) => new Border
@@ -236,17 +253,19 @@ public static class Kit
     public static Clickable IconButton(string icon, string help, Action action, bool active = false, bool spinning = false, Color? activeTint = null)
     {
         var tint = activeTint ?? Hue.Mint;
-        var ic = new Icon(icon, 12, (active ? tint : Hue.Secondary).B(), 2.5);
+        var textColor = Hue.Text;
+        var secColor = Hue.Secondary;
+        var ic = new Icon(icon, 12, (active ? tint : secColor).B(), 2.5);
         Control inner = spinning ? new Spinning(ic) : ic;
         var b = new Clickable(action)
         {
             Width = 24, Height = 24,
             CornerRadius = new CornerRadius(12),
-            Normal = active ? tint.WithAlpha(0.18) : Hue.W(0.07),
-            Hover = active ? tint.WithAlpha(0.26) : Hue.W(0.14),
+            Normal = active ? tint.WithAlpha(0.18) : Hue.Surface,
+            Hover = active ? tint.WithAlpha(0.26) : Hue.SurfaceStrong,
             Child = inner,
         };
-        b.HoverChanged = h => { if (!active) ic.Brush = (h ? Hue.Text : Hue.Secondary).B(); ic.InvalidateVisual(); };
+        b.HoverChanged = h => { if (!active) ic.Brush = (h ? textColor : secColor).B(); ic.InvalidateVisual(); };
         ic.HorizontalAlignment = HorizontalAlignment.Center;
         ic.VerticalAlignment = VerticalAlignment.Center;
         return (Clickable)b.Tip(help);
@@ -256,16 +275,17 @@ public static class Kit
     public static Clickable SmallIconButton(string icon, string help, Action action, Color? tint = null, double size = 11)
     {
         var baseColor = tint ?? Hue.Tertiary;
+        var textColor = Hue.Text;
         var ic = new Icon(icon, size, baseColor.B(), 2.5) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         var b = new Clickable(action)
         {
             Width = 20, Height = 20,
             CornerRadius = new CornerRadius(10),
             Normal = Colors.Transparent,
-            Hover = Hue.W(0.12),
+            Hover = Hue.SurfaceStrong,
             Child = ic,
         };
-        b.HoverChanged = h => { ic.Brush = (h ? Hue.Text : baseColor).B(); ic.InvalidateVisual(); };
+        b.HoverChanged = h => { ic.Brush = (h ? textColor : baseColor).B(); ic.InvalidateVisual(); };
         return (Clickable)b.Tip(help);
     }
 
@@ -283,34 +303,36 @@ public static class Kit
     }
 
     /// 复制按钮：点击后短暂显示对勾。
-    public static Clickable CopyButton(string value, string help, string? label = null)
+    public static Clickable CopyButton(string value, string help, string? label = null, string icon = "copy")
     {
-        var ic = new Icon("copy", 10.5, Hue.Tertiary.B(), 2.4) { VerticalAlignment = VerticalAlignment.Center };
-        var text = label == null ? null : T(label, 10, FontWeight.Medium, Hue.Tertiary);
+        var textColor = Hue.Text;
+        var tertColor = Hue.Tertiary;
+        var mintColor = Hue.Mint;
+        var ic = new Icon(icon, 10.5, tertColor.B(), 2.4) { VerticalAlignment = VerticalAlignment.Center };
+        var text = label == null ? null : T(label, 10, FontWeight.Medium, tertColor);
         var content = H(4, ic, text);
         Clickable? b = null;
         b = new Clickable(async () =>
         {
             await Clipboard.SetText(b!, value);
-            var old = ic.Name2;
-            content.Children[0] = new Icon("check", 10.5, Hue.Mint.B(), 2.6) { VerticalAlignment = VerticalAlignment.Center };
-            if (text != null) { text.Text = L("已复制", "Copied"); text.Foreground = Hue.Mint.B(); }
+            content.Children[0] = new Icon("check", 10.5, mintColor.B(), 2.6) { VerticalAlignment = VerticalAlignment.Center };
+            if (text != null) { text.Text = L("已复制", "Copied"); text.Foreground = mintColor.B(); }
             DispatcherTimer.RunOnce(() =>
             {
                 content.Children[0] = ic;
-                if (text != null) { text.Text = label; text.Foreground = Hue.Tertiary.B(); }
+                if (text != null) { text.Text = label; text.Foreground = tertColor.B(); }
             }, TimeSpan.FromSeconds(1.2));
         })
         {
             CornerRadius = new CornerRadius(100),
             Padding = new Thickness(label == null ? 4 : 7, 3),
             MinHeight = 20, MinWidth = 20,
-            Normal = label == null ? Colors.Transparent : Hue.W(0.05),
-            Hover = Hue.W(0.10),
+            Normal = label == null ? Colors.Transparent : Hue.Surface,
+            Hover = Hue.SurfaceStrong,
             Child = content,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        b.HoverChanged = h => { ic.Brush = (h ? Hue.Text : Hue.Tertiary).B(); ic.InvalidateVisual(); };
+        b.HoverChanged = h => { ic.Brush = (h ? textColor : tertColor).B(); ic.InvalidateVisual(); };
         return (Clickable)b.Tip(help);
     }
 }
@@ -331,7 +353,7 @@ public class Clickable : Border
     readonly Func<Task>? _asyncAction;
     readonly Action? _action;
     public Color Normal { get => _normal; set { _normal = value; if (!_hover) Background = value.B(); } }
-    public Color Hover { get; set; } = Hue.W(0.1);
+    public Color Hover { get; set; } = Hue.SurfaceHover;
     public Action<bool>? HoverChanged;
     Color _normal = Colors.Transparent;
     bool _hover;
@@ -375,6 +397,7 @@ public class Clickable : Border
 /// 细长进度条。Fraction 为 null 时只显示轨道。
 public sealed class SlimBar : Control
 {
+    readonly bool _light = Hue.IsLight;
     public double? Fraction { get; set; }
     public IBrush Fill { get; set; } = Hue.Progress;
     public double BarHeight { get; set; } = 4;
@@ -385,14 +408,17 @@ public sealed class SlimBar : Control
 
     public override void Render(DrawingContext ctx)
     {
-        var w = Bounds.Width;
-        var h = BarHeight;
-        var r = h / 2;
-        ctx.DrawRectangle(Hue.Track.B(), null, new RoundedRect(new Rect(0, 0, w, h), r));
-        if (Fraction is { } f && f > 0)
+        using (Hue.Scope(_light))
         {
-            var fw = Math.Max(h, w * Math.Clamp(f, 0, 1));
-            ctx.DrawRectangle(Fill, null, new RoundedRect(new Rect(0, 0, fw, h), r));
+            var w = Bounds.Width;
+            var h = BarHeight;
+            var r = h / 2;
+            ctx.DrawRectangle(Hue.Track.B(), null, new RoundedRect(new Rect(0, 0, w, h), r));
+            if (Fraction is { } f && f > 0)
+            {
+                var fw = Math.Max(h, w * Math.Clamp(f, 0, 1));
+                ctx.DrawRectangle(Fill, null, new RoundedRect(new Rect(0, 0, fw, h), r));
+            }
         }
     }
 }
@@ -400,59 +426,68 @@ public sealed class SlimBar : Control
 /// 进度环（收起状态右翼用）。
 public sealed class ProgressRing : Control
 {
+    readonly bool _light = Hue.IsLight;
     public double Fraction { get; set; }
     public double LineWidth { get; set; } = 2.6;
 
     public override void Render(DrawingContext ctx)
     {
-        var size = Math.Min(Bounds.Width, Bounds.Height);
-        var r = (size - LineWidth) / 2;
-        var c = new Point(Bounds.Width / 2, Bounds.Height / 2);
-        ctx.DrawEllipse(null, new Pen(Hue.Track.B(), LineWidth), c, r, r);
-        var f = Math.Clamp(Math.Max(0.02, Fraction), 0, 1);
-        var brush = new ConicGradientBrush
+        using (Hue.Scope(_light))
         {
-            Center = RelativePoint.Center,
-            Angle = -90,
-            GradientStops = { new GradientStop(Hue.Mint, 0), new GradientStop(Hue.Cyan, 0.5), new GradientStop(Hue.Mint, 1) },
-        };
-        var pen = new Pen(brush, LineWidth, lineCap: PenLineCap.Round);
-        if (f >= 0.999) { ctx.DrawEllipse(null, pen, c, r, r); return; }
-        var g = new StreamGeometry();
-        using (var gc = g.Open())
-        {
-            double a0 = -Math.PI / 2, a1 = a0 + f * 2 * Math.PI;
-            gc.BeginFigure(new Point(c.X + r * Math.Cos(a0), c.Y + r * Math.Sin(a0)), false);
-            gc.ArcTo(new Point(c.X + r * Math.Cos(a1), c.Y + r * Math.Sin(a1)), new Size(r, r), 0, f > 0.5, SweepDirection.Clockwise);
-            gc.EndFigure(false);
+            var size = Math.Min(Bounds.Width, Bounds.Height);
+            var r = (size - LineWidth) / 2;
+            var c = new Point(Bounds.Width / 2, Bounds.Height / 2);
+            ctx.DrawEllipse(null, new Pen(Hue.Track.B(), LineWidth), c, r, r);
+            var f = Math.Clamp(Math.Max(0.02, Fraction), 0, 1);
+            var brush = new ConicGradientBrush
+            {
+                Center = RelativePoint.Center,
+                Angle = -90,
+                GradientStops = { new GradientStop(Hue.Mint, 0), new GradientStop(Hue.Cyan, 0.5), new GradientStop(Hue.Mint, 1) },
+            };
+            var pen = new Pen(brush, LineWidth, lineCap: PenLineCap.Round);
+            if (f >= 0.999) { ctx.DrawEllipse(null, pen, c, r, r); return; }
+            var g = new StreamGeometry();
+            using (var gc = g.Open())
+            {
+                double a0 = -Math.PI / 2, a1 = a0 + f * 2 * Math.PI;
+                gc.BeginFigure(new Point(c.X + r * Math.Cos(a0), c.Y + r * Math.Sin(a0)), false);
+                gc.ArcTo(new Point(c.X + r * Math.Cos(a1), c.Y + r * Math.Sin(a1)), new Size(r, r), 0, f > 0.5, SweepDirection.Clockwise);
+                gc.EndFigure(false);
+            }
+            ctx.DrawGeometry(null, pen, g);
         }
-        ctx.DrawGeometry(null, pen, g);
     }
 }
 
 /// 一张 GPU 的小方块。
 public sealed class GpuCell : Control
 {
+    readonly bool _light = Hue.IsLight;
     public GPUStat Gpu { get; set; } = new();
 
     public override void Render(DrawingContext ctx)
     {
-        var w = Bounds.Width; var h = Bounds.Height;
-        ctx.DrawRectangle(Hue.Track.B(), null, new RoundedRect(new Rect(0, 0, w, h), 2.5));
-        var u = Gpu.Utilization / 100;
-        if (u > 0.01)
+        using (Hue.Scope(_light))
         {
-            var fh = Math.Max(2, h * u);
-            using (ctx.PushClip(new RoundedRect(new Rect(0, 0, w, h), 2.5)))
-                ctx.DrawRectangle(Hue.Vertical(Hue.Mint, Hue.Cyan), null, new Rect(0, h - fh, w, fh));
+            var w = Bounds.Width; var h = Bounds.Height;
+            ctx.DrawRectangle(Hue.Track.B(), null, new RoundedRect(new Rect(0, 0, w, h), 2.5));
+            var u = Gpu.Utilization / 100;
+            if (u > 0.01)
+            {
+                var fh = Math.Max(2, h * u);
+                using (ctx.PushClip(new RoundedRect(new Rect(0, 0, w, h), 2.5)))
+                    ctx.DrawRectangle(Hue.Vertical(Hue.Mint, Hue.Cyan), null, new Rect(0, h - fh, w, fh));
+            }
+            if (Gpu.MemoryFraction > 0.9) ctx.DrawRectangle(Hue.Amber.B(), null, new RoundedRect(new Rect(0, 0, w, 2), 1));
         }
-        if (Gpu.MemoryFraction > 0.9) ctx.DrawRectangle(Hue.Amber.B(), null, new RoundedRect(new Rect(0, 0, w, 2), 1));
     }
 }
 
 /// 数组进度条：成功（绿）+ 失败（红）+ 运行中（蓝）+ 排队（底色）。
 public sealed class ArrayBar : Control
 {
+    readonly bool _light = Hue.IsLight;
     public ArrayInfo Array { get; set; } = new();
     public double BarHeight { get; set; } = 4;
 
@@ -462,19 +497,22 @@ public sealed class ArrayBar : Control
 
     public override void Render(DrawingContext ctx)
     {
-        var w = Bounds.Width; var h = BarHeight;
-        var clip = new RoundedRect(new Rect(0, 0, w, h), h / 2);
-        ctx.DrawRectangle(Hue.Track.B(), null, clip);
-        double total = Math.Max(Array.Total, 1), x = 0;
-        using (ctx.PushClip(clip))
+        using (Hue.Scope(_light))
         {
-            foreach (var (c, n) in new[] { (Hue.Mint, Array.Done), (Hue.Coral, Array.Failed), (Hue.Cyan.WithAlpha(0.55), Array.Running.Count) })
+            var w = Bounds.Width; var h = BarHeight;
+            var clip = new RoundedRect(new Rect(0, 0, w, h), h / 2);
+            ctx.DrawRectangle(Hue.Track.B(), null, clip);
+            double total = Math.Max(Array.Total, 1), x = 0;
+            using (ctx.PushClip(clip))
             {
-                var sw = n / total * w;
-                if (sw <= 0.5) continue;
-                sw = Math.Max(sw, 2);
-                ctx.DrawRectangle(c.B(), null, new Rect(x, 0, sw, h));
-                x += sw + 1;
+                foreach (var (c, n) in new[] { (Hue.Mint, Array.Done), (Hue.Coral, Array.Failed), (Hue.Cyan.WithAlpha(0.55), Array.Running.Count) })
+                {
+                    var sw = n / total * w;
+                    if (sw <= 0.5) continue;
+                    sw = Math.Max(sw, 2);
+                    ctx.DrawRectangle(c.B(), null, new Rect(x, 0, sw, h));
+                    x += sw + 1;
+                }
             }
         }
     }
@@ -519,6 +557,7 @@ public sealed class Spinning : Decorator
 /// 小号的"加载中"圈。
 public sealed class MiniSpinner : Control
 {
+    readonly bool _light = Hue.IsLight;
     readonly double _size;
     DispatcherTimer? _timer;
     double _angle;
@@ -541,18 +580,21 @@ public sealed class MiniSpinner : Control
 
     public override void Render(DrawingContext ctx)
     {
-        var r = _size / 2 - 1;
-        var c = new Point(_size / 2, _size / 2);
-        ctx.DrawEllipse(null, new Pen(Hue.W(0.15).B(), 1.6), c, r, r);
-        var a0 = _angle * Math.PI / 180;
-        var a1 = a0 + Math.PI * 0.6;
-        var g = new StreamGeometry();
-        using (var gc = g.Open())
+        using (Hue.Scope(_light))
         {
-            gc.BeginFigure(new Point(c.X + r * Math.Cos(a0), c.Y + r * Math.Sin(a0)), false);
-            gc.ArcTo(new Point(c.X + r * Math.Cos(a1), c.Y + r * Math.Sin(a1)), new Size(r, r), 0, false, SweepDirection.Clockwise);
-            gc.EndFigure(false);
+            var r = _size / 2 - 1;
+            var c = new Point(_size / 2, _size / 2);
+            ctx.DrawEllipse(null, new Pen(Hue.W(0.15).B(), 1.6), c, r, r);
+            var a0 = _angle * Math.PI / 180;
+            var a1 = a0 + Math.PI * 0.6;
+            var g = new StreamGeometry();
+            using (var gc = g.Open())
+            {
+                gc.BeginFigure(new Point(c.X + r * Math.Cos(a0), c.Y + r * Math.Sin(a0)), false);
+                gc.ArcTo(new Point(c.X + r * Math.Cos(a1), c.Y + r * Math.Sin(a1)), new Size(r, r), 0, false, SweepDirection.Clockwise);
+                gc.EndFigure(false);
+            }
+            ctx.DrawGeometry(null, new Pen(Hue.W(0.75).B(), 1.6, lineCap: PenLineCap.Round), g);
         }
-        ctx.DrawGeometry(null, new Pen(Hue.W(0.75).B(), 1.6, lineCap: PenLineCap.Round), g);
     }
 }

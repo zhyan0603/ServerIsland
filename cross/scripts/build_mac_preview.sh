@@ -11,7 +11,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 dotnet publish "$ROOT/cross/src/ServerIsland.Desktop" -c Release -r "$RID" --self-contained true -p:DebugType=None \
   -o "$APP/Contents/MacOS" | grep -E "error|->" || true
-cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp "$ROOT/Resources/AppIcon.icns" "$ROOT/Branding/logo-1024.png" "$ROOT/Branding/logo-night-1024.png" "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

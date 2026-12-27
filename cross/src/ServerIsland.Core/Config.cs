@@ -19,10 +19,10 @@ public enum KeepAlive { H8, H24, D3, Forever }
 /// 收起状态下刘海两侧"小翅膀"的显示策略。
 public enum CollapsedStyle { Auto, Always, Never }
 
-/// Windows / Linux 版的显示形态：屏幕顶部的虚拟刘海，或者桌面上的小章鱼。
-/// 遇到 Mac 版专有的值（如 statusBar）时回退为 Island，保持配置兼容。
+/// Windows / Linux 版的显示形态：屏幕顶部的虚拟刘海、桌面上的小章鱼，或仅常驻系统托盘。
+/// 键名（island / pet / statusBar）与 Mac 版一致，配置文件两边互通；遇到不认识的值时回退为 Island。
 [JsonConverter(typeof(DisplayModeConverter))]
-public enum DisplayMode { Island, Pet }
+public enum DisplayMode { Island, Pet, StatusBar }
 
 public sealed class DisplayModeConverter : JsonConverter<DisplayMode>
 {
@@ -39,6 +39,48 @@ public sealed class DisplayModeConverter : JsonConverter<DisplayMode>
     public override void Write(Utf8JsonWriter writer, DisplayMode value, JsonSerializerOptions options) =>
         writer.WriteStringValue(JsonNamingPolicy.CamelCase.ConvertName(value.ToString()));
 }
+
+/// 状态栏 / 托盘可显示的单个指标项（与 Mac 版配置互通）。
+public enum StatusBarItem { Completed, Running, Pending }
+
+public sealed class StatusBarItemsConverter : JsonConverter<List<StatusBarItem>>
+{
+    public override List<StatusBarItem> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        var list = new List<StatusBarItem>();
+        if (reader.TokenType != JsonTokenType.StartArray) return list;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            if (reader.TokenType != JsonTokenType.String) continue;
+            var raw = reader.GetString();
+            StatusBarItem? item = string.Equals(raw, "unfinished", StringComparison.OrdinalIgnoreCase)
+                ? StatusBarItem.Pending
+                : Enum.TryParse<StatusBarItem>(raw, ignoreCase: true, out var parsed) ? parsed : null;
+            if (item is { } it && !list.Contains(it)) list.Add(it);
+        }
+        return list;
+    }
+
+    public override void Write(Utf8JsonWriter writer, List<StatusBarItem> value, JsonSerializerOptions options)
+    {
+        writer.WriteStartArray();
+        foreach (var item in value)
+            writer.WriteStringValue(JsonNamingPolicy.CamelCase.ConvertName(item.ToString()));
+        writer.WriteEndArray();
+    }
+}
+
+/// 状态栏 / 托盘"已完成"任务的统计时间范围（与 Mac 版配置互通）。
+public enum StatusBarWindow { H1, H3, H6, H12, Today, H24, D7 }
+
+/// 工作台窗口外观：跟随系统 / 浅色 / 深色（刘海与桌宠始终深色）。
+public enum WorkbenchTheme { System, Light, Dark }
+
+/// 软糖沿用 voxel3d 配置值，升级时保留桌宠风格。刘海和托盘仍使用像素版。
+public enum PetStyle { Voxel3d, Flat2d }
+
+/// 桌面小章鱼窗口尺寸。
+public enum PetSize { Small, Medium, Large }
 
 /// 展开灵动岛时默认显示 ServerIsland 还是 AgentIsland。
 public enum IslandStartMode { Auto, Remember, Server, Agent }
@@ -117,9 +159,107 @@ public static class EnumLabels
         _ => L("从不显示", "Never"),
     };
 
-    public static string Label(this DisplayMode m) => m == DisplayMode.Island
-        ? L("屏幕顶部的灵动岛", "Island at the top of the screen")
-        : L("桌面小章鱼", "Desktop pet");
+    public static string Label(this DisplayMode m) => m switch
+    {
+        DisplayMode.Island => L("屏幕顶部的灵动岛", "Island at the top of the screen"),
+        DisplayMode.Pet => L("桌面小章鱼", "Desktop pet"),
+        _ => L("仅托盘", "Tray Only"),
+    };
+
+    public static string ShortLabel(this DisplayMode m) => m switch
+    {
+        DisplayMode.Island => L("灵动岛", "Island"),
+        DisplayMode.Pet => L("桌面小章鱼", "Desktop Pet"),
+        _ => L("仅托盘", "Tray Only"),
+    };
+
+    public static string Symbol(this StatusBarItem i) => i switch
+    {
+        StatusBarItem.Completed => "✓",
+        StatusBarItem.Running => "▸",
+        _ => "◷",
+    };
+
+    public static string Label(this StatusBarItem i) => i switch
+    {
+        StatusBarItem.Completed => L("已完成", "Done"),
+        StatusBarItem.Running => L("运行中", "Running"),
+        _ => L("排队中", "Pending"),
+    };
+
+    public static string Label(this StatusBarWindow w) => w switch
+    {
+        StatusBarWindow.H1 => L("最近 1 小时", "Last 1 hour"),
+        StatusBarWindow.H3 => L("最近 3 小时", "Last 3 hours"),
+        StatusBarWindow.H6 => L("最近 6 小时", "Last 6 hours"),
+        StatusBarWindow.H12 => L("最近 12 小时", "Last 12 hours"),
+        StatusBarWindow.Today => L("今天", "Today"),
+        StatusBarWindow.H24 => L("最近 24 小时", "Last 24 hours"),
+        _ => L("最近 7 天", "Last 7 days"),
+    };
+
+    public static string ShortLabel(this StatusBarWindow w) => w switch
+    {
+        StatusBarWindow.H1 => L("近 1 小时", "1h"),
+        StatusBarWindow.H3 => L("近 3 小时", "3h"),
+        StatusBarWindow.H6 => L("近 6 小时", "6h"),
+        StatusBarWindow.H12 => L("近 12 小时", "12h"),
+        StatusBarWindow.Today => L("今日", "today"),
+        StatusBarWindow.H24 => L("近 24 小时", "24h"),
+        _ => L("近 7 天", "7d"),
+    };
+
+    public static DateTime Cutoff(this StatusBarWindow w, DateTime? now = null)
+    {
+        var t = now ?? DateTime.Now;
+        return w switch
+        {
+            StatusBarWindow.H1 => t.AddHours(-1),
+            StatusBarWindow.H3 => t.AddHours(-3),
+            StatusBarWindow.H6 => t.AddHours(-6),
+            StatusBarWindow.H12 => t.AddHours(-12),
+            StatusBarWindow.Today => t.Date,
+            StatusBarWindow.H24 => t.AddHours(-24),
+            _ => t.AddDays(-7),
+        };
+    }
+
+    public static string Label(this WorkbenchTheme t) => t switch
+    {
+        WorkbenchTheme.System => L("自动", "System"),
+        WorkbenchTheme.Light => L("浅色", "Light"),
+        _ => L("深色", "Dark"),
+    };
+
+    public static string Label(this PetStyle s) => s == PetStyle.Voxel3d ? L("薄荷软糖", "Mint Gummy") : L("2D 像素", "2D Pixel");
+
+    public static string Label(this PetSize s) => s switch
+    {
+        PetSize.Small => L("小", "Small"),
+        PetSize.Large => L("大", "Large"),
+        _ => L("中", "Medium"),
+    };
+
+    public static double WindowSize(this PetSize s) => s switch
+    {
+        PetSize.Small => 64,
+        PetSize.Large => 96,
+        _ => 78,
+    };
+
+    public static double SpriteSize(this PetSize s) => s switch
+    {
+        PetSize.Small => 44,
+        PetSize.Large => 68,
+        _ => 56,
+    };
+
+    public static string Icon(this WorkbenchTheme t) => t switch
+    {
+        WorkbenchTheme.System => "halfCircle",
+        WorkbenchTheme.Light => "sun",
+        _ => "moon",
+    };
 
     public static string Label(this IslandStartMode m) => m switch
     {
@@ -270,8 +410,11 @@ public sealed class HostConfig : IJsonOnDeserialized
     public string Fingerprint() => JsonSerializer.Serialize(this, Json.Options);
 }
 
-public sealed class AppSettings
+public sealed class AppSettings : IJsonOnDeserialized
 {
+    bool _hasStatusBarItems;
+    List<StatusBarItem> _statusBarItems = [StatusBarItem.Completed, StatusBarItem.Pending];
+
     public List<HostConfig> Hosts { get; set; } = [];
     public int DefaultInterval { get; set; } = 60;
     /// false：所有机器都只手动刷新。
@@ -343,12 +486,51 @@ public sealed class AppSettings
 
     // —— 只有 Windows / Linux 版用到的设置 ——
     public DisplayMode DisplayMode { get; set; } = DisplayMode.Island;
+    [JsonConverter(typeof(StatusBarItemsConverter))]
+    public List<StatusBarItem> StatusBarItems
+    {
+        get => _statusBarItems;
+        set { _statusBarItems = value ?? []; _hasStatusBarItems = true; }
+    }
+    public StatusBarWindow StatusBarWindow { get; set; } = StatusBarWindow.Today;
+    public bool StatusBarPopupOnError { get; set; } = true;
+    [JsonPropertyName("statusBarMetric")]
+    public string? LegacyStatusBarMetric { get; set; }
+    /// 工作台外观（默认跟随系统；刘海与桌宠始终深色）。
+    public WorkbenchTheme WorkbenchTheme { get; set; } = WorkbenchTheme.System;
     public IslandStartMode IslandStartMode { get; set; } = IslandStartMode.Auto;
     public bool LastAgentMode { get; set; }
     public SshBackend SshBackend { get; set; } = SshBackend.Auto;
     /// 桌面小章鱼的位置（物理像素，屏幕坐标）。
     public int? PetX { get; set; }
     public int? PetY { get; set; }
+    /// 桌面小章鱼风格、大小与贴边半隐藏。
+    public PetStyle PetStyle { get; set; } = PetStyle.Voxel3d;
+    public PetSize PetSize { get; set; } = PetSize.Medium;
+    public bool PetEdgeDock { get; set; }
+    /// 工作台概览页偏好（卡片 / 列表）及上次窗口位置与大小。
+    public bool WorkbenchOverviewCards { get; set; } = true;
+    public int? WorkbenchX { get; set; }
+    public int? WorkbenchY { get; set; }
+    public int? WorkbenchW { get; set; }
+    public int? WorkbenchH { get; set; }
+
+    public void OnDeserialized()
+    {
+        if (!_hasStatusBarItems && LegacyStatusBarMetric is { Length: > 0 } legacy)
+        {
+            _statusBarItems = legacy switch
+            {
+                "completedUnfinished" or "completedPending" => [StatusBarItem.Completed, StatusBarItem.Pending],
+                "runningPending" => [StatusBarItem.Running, StatusBarItem.Pending],
+                "runningCompleted" => [StatusBarItem.Running, StatusBarItem.Completed],
+                "all" => [StatusBarItem.Running, StatusBarItem.Pending, StatusBarItem.Completed],
+                _ => [StatusBarItem.Completed, StatusBarItem.Pending],
+            };
+        }
+        LegacyStatusBarMetric = null;
+        StalledMinutes = Math.Max(10, StalledMinutes);
+    }
 
     public AppSettings Clone() => Json.Clone(this);
 
@@ -413,6 +595,8 @@ public enum AlertScope { All, Starred }
 public sealed class PhonePushSettings
 {
     public bool Enabled { get; set; }
+    /// 微信龙虾 Bot（并行推送渠道）。凭据只存系统凭据库，不在这里。
+    public bool WechatEnabled { get; set; }
     public PushScope Scope { get; set; } = PushScope.Starred;
     public bool Started { get; set; }
     public bool Finished { get; set; } = true;
@@ -432,7 +616,7 @@ public sealed class PhonePushSettings
     public bool FailuresDuringQuiet { get; set; } = true;
 
     /// 需要读取 Agent 会话（副屏没连着时也要读）。
-    [JsonIgnore] public bool WantsAgents => Enabled && Agents && (AgentAttention || AgentDone);
+    [JsonIgnore] public bool WantsAgents => (Enabled || WechatEnabled) && Agents && (AgentAttention || AgentDone);
 }
 
 public enum PushScope { Starred, All, Island }

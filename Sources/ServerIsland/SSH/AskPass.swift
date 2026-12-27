@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 /// ssh 的 SSH_ASKPASS 助手：ssh 需要密码 / 动态口令 / 确认主机指纹时会启动本程序，
 /// 把提示语作为第一个参数传进来；我们弹一个原生对话框，把用户输入写到 stdout 交给 ssh。
@@ -60,7 +61,8 @@ enum AskPass {
         app.activate(ignoringOtherApps: true)
 
         let alert = NSAlert()
-        alert.icon = NSImage(named: NSImage.applicationIconName)
+        let logo = AppLogo.shared.$image.sink { alert.icon = $0 }
+        defer { logo.cancel() }
 
         // 首次连接确认主机指纹
         if kind == .hostKey {

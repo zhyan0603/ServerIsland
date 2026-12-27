@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        _ = AppLogo.shared
         // ⓘ 和按钮的悬停说明：系统默认要停一秒多才出来，改成 0.25 秒（只影响本 App）
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 250])
         // 菜单栏 App 默认没有主菜单：没有"编辑"菜单时，输入框里的 ⌘V / ⌘C / ⌘A 都不起作用。

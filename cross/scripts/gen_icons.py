@@ -2,7 +2,7 @@
 """生成 Windows / Linux 版用到的图标（需要 Pillow）：
 
 - Assets/ServerIsland.ico：exe 图标（16~256，取自 Branding/logo-1024.png）
-- Assets/AppIcon.png：窗口图标 / Linux .desktop 图标（256）
+- Assets/AppIcon.png、AppIconNight.png：日夜窗口图标（256），Linux .desktop 默认日间版
 - Assets/Tray.png、Assets/TrayAlert.png：托盘图标（像素 Tako，彩色；有异常时变红）
 
     python3 cross/scripts/gen_icons.py
@@ -66,6 +66,8 @@ def main():
     logo = Image.open(os.path.join(ROOT, "Branding", "logo-1024.png")).convert("RGBA")
     logo.save(os.path.join(ASSETS, "ServerIsland.ico"), sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
     logo.resize((256, 256), Image.LANCZOS).save(os.path.join(ASSETS, "AppIcon.png"))
+    night = Image.open(os.path.join(ROOT, "Branding", "logo-night-1024.png")).convert("RGBA")
+    night.resize((256, 256), Image.LANCZOS).save(os.path.join(ASSETS, "AppIconNight.png"))
     tako(64, NORMAL).save(os.path.join(ASSETS, "Tray.png"))
     tako(64, ALERT).save(os.path.join(ASSETS, "TrayAlert.png"))
     print("ok:", sorted(os.listdir(ASSETS)))

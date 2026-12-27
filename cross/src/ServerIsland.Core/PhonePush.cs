@@ -41,6 +41,7 @@ public sealed class PhonePush
     /// key 被企业微信拒绝（93000）：暂停推送，直到改 key 或测试成功。
     public bool KeyRejected { get; private set; }
     public bool HasKey { get; private set; }
+    public WeChatBotPush WeChatBot { get; }
 
     /// 演示模式默认不推送；`SERVERISLAND_PUSH_DEMO=1` 时用凭据库里的 key 推送演示事件（开发时试效果）。
     public static bool DemoPush => Environment.GetEnvironmentVariable("SERVERISLAND_PUSH_DEMO") == "1";
@@ -50,7 +51,13 @@ public sealed class PhonePush
         _store = store;
         _demo = demo;
         HasKey = (!demo || DemoPush) && store.Persist && Key != null;
+        WeChatBot = new WeChatBotPush(store, demo);
+        WeChatBot.Changed += () => Changed?.Invoke();
     }
+
+    public bool WeComActive => Settings.Enabled && HasKey && !KeyRejected;
+    public bool WeChatActive => Settings.WechatEnabled && WeChatBot.CanPush;
+    public bool IsAnyActive => WeComActive || WeChatActive;
 
     PhonePushSettings Settings => _store.Settings.PhonePush;
 
@@ -123,7 +130,7 @@ public sealed class PhonePush
     /// 由 MonitorEngine.Flush 调用，传入这一轮的全部任务事件（还没按刘海的提醒设置过滤）。
     public void Consider(IEnumerable<IslandEvent> batch, HostConfig host, HashSet<string>? watchedPids = null)
     {
-        if (!Settings.Enabled || !HasKey || KeyRejected || (_demo && !DemoPush)) return;
+        if (!IsAnyActive || (_demo && !DemoPush)) return;
         if (host.Muted) return;
         var all = _store.Settings;
         var quiet = Settings.FollowQuietHours && all.IsQuiet();
@@ -169,7 +176,7 @@ public sealed class PhonePush
     /// Agent 会话的提醒（"需要确认 / 回答完了 / 出错"时由 DisplayLink / MonitorEngine 调用）。
     public void Agent(AgentSession s)
     {
-        if (!Settings.WantsAgents || !HasKey || KeyRejected || _demo) return;
+        if (!Settings.WantsAgents || !IsAnyActive || _demo) return;
         if (s.HostID is { } hid && _store.Host(hid)?.Muted == true) return;
         var attention = s.State == AgentState.Attention;
         if (attention ? !Settings.AgentAttention : !Settings.AgentDone) return;
@@ -209,7 +216,15 @@ public sealed class PhonePush
         var items = _pending.ToList();
         _pending.Clear();
         var messages = items.Count <= 2 && room >= items.Count ? items.Select(i => i.Text).ToList() : [Merged(items, _store.Settings.Hosts)];
-        foreach (var m in messages) await Send(m, retry: true);
+        foreach (var m in messages)
+        {
+            if (WeComActive) await Send(m, retry: true);
+            if (WeChatActive)
+            {
+                if (!WeComActive) _sentAt.Add(DateTime.Now);
+                await WeChatBot.Send(m, retry: true);
+            }
+        }
     }
 
     // —— 发送 ——

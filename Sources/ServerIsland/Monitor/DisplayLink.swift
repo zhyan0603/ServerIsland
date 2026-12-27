@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreBluetooth
 import CoreGraphics
 import Foundation
 import IOKit
@@ -25,6 +26,7 @@ final class DisplayLink: ObservableObject {
     private var usbReady = false
     private var bleReady = false
     private var ble: BLELink?
+    @Published private(set) var bluetoothAuthorization: CBManagerAuthorization = .notDetermined
     @Published private(set) var firmware: String?
     @Published private(set) var board: [String: Int] = [:]
     @Published private(set) var network: [String: String] = [:]
@@ -235,9 +237,18 @@ final class DisplayLink: ObservableObject {
         refreshTransport()
     }
 
-    /// 蓝牙：设置里打开了才创建（会触发系统的蓝牙授权），关了就断开。
-    private func updateBluetooth() {
-        let want = store.settings.usbDisplay && store.settings.displayBluetooth
+    /// 仅设置页的主动操作可以触发 macOS 的蓝牙授权弹窗。
+    func requestBluetoothAccess() {
+        updateBluetooth(requestAccess: true)
+    }
+
+    private func updateBluetooth(requestAccess: Bool = false) {
+        let enabled = store.settings.usbDisplay && store.settings.displayBluetooth
+        let permission = enabled ? CBManager.authorization : .notDetermined
+        if permission != bluetoothAuthorization { bluetoothAuthorization = permission }
+        // 临时签名重编译后可能丢失授权。保留连接偏好，不在启动或定时扫描时请求权限。
+        if enabled && permission == .notDetermined && !requestAccess { return }
+        let want = enabled && (permission == .allowedAlways || (permission == .notDetermined && requestAccess))
         if want, ble == nil {
             let b = BLELink()
             b.onReady = { [weak self] in

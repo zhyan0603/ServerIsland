@@ -96,6 +96,47 @@ enum DisplayMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 软糖沿用 voxel3d 配置值，升级时保留桌宠风格。刘海和菜单栏仍使用像素版。
+enum PetStyle: String, Codable, CaseIterable, Identifiable {
+    case voxel3d, flat2d
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .voxel3d: return L("薄荷软糖", "Mint Gummy")
+        case .flat2d: return L("2D 像素", "2D Pixel")
+        }
+    }
+}
+
+/// 桌面小章鱼窗口尺寸。
+enum PetSize: String, Codable, CaseIterable, Identifiable {
+    case small, medium, large
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .small: return L("小", "Small")
+        case .medium: return L("中", "Medium")
+        case .large: return L("大", "Large")
+        }
+    }
+    var windowSize: CGFloat {
+        switch self {
+        case .small: return 64
+        case .medium: return 78
+        case .large: return 96
+        }
+    }
+    var spriteSize: CGFloat {
+        switch self {
+        case .small: return 44
+        case .medium: return 56
+        case .large: return 68
+        }
+    }
+}
+
 /// 状态栏可显示的单个指标项（可自由增删并调整顺序）。
 enum StatusBarItem: String, Codable, CaseIterable, Identifiable {
     case completed
@@ -477,6 +518,12 @@ struct AppSettings: Codable, Equatable {
     var lastAgentMode = false
     /// 桌宠窗口在 macOS 桌面坐标中的位置。
     var macPetPosition: CGPoint?
+    /// 桌面小章鱼风格、大小与贴边半隐藏。
+    var petStyle: PetStyle = .voxel3d
+    var petSize: PetSize = .medium
+    var petEdgeDock = false
+    /// 工作台概览页偏好：卡片视图（true）或列表视图（false）。
+    var workbenchOverviewCards = true
     /// 关注的任务（跨服务器）。任务从完整的列表里消失后自动移除。
     var starredJobs: [StarredJob] = []
     /// 任务提醒的范围：全部任务 / 只提醒关注的任务。磁盘等服务器级提醒不受影响。
@@ -565,6 +612,10 @@ struct AppSettings: Codable, Equatable {
         islandStartMode = try c.decodeIfPresent(IslandStartMode.self, forKey: .islandStartMode) ?? .auto
         lastAgentMode = try c.decodeIfPresent(Bool.self, forKey: .lastAgentMode) ?? false
         macPetPosition = try c.decodeIfPresent(CGPoint.self, forKey: .macPetPosition)
+        petStyle = try c.decodeIfPresent(PetStyle.self, forKey: .petStyle) ?? .voxel3d
+        petSize = try c.decodeIfPresent(PetSize.self, forKey: .petSize) ?? .medium
+        petEdgeDock = try c.decodeIfPresent(Bool.self, forKey: .petEdgeDock) ?? false
+        workbenchOverviewCards = try c.decodeIfPresent(Bool.self, forKey: .workbenchOverviewCards) ?? true
         starredJobs = try c.decodeIfPresent([StarredJob].self, forKey: .starredJobs) ?? []
         alertScope = try c.decodeIfPresent(AlertScope.self, forKey: .alertScope) ?? .all
         alertStarted = try c.decodeIfPresent(Bool.self, forKey: .alertStarted) ?? true

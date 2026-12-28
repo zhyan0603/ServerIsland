@@ -25,7 +25,7 @@
   <a href="https://github.com/zhyan0603/ServerIsland/graphs/contributors"><img src="https://img.shields.io/github/contributors/zhyan0603/ServerIsland?style=flat-square&color=brightgreen&label=Contributors" alt="Contributors"></a>
 </p>
 
-<p style="text-align: justify;"><strong>ServerIsland</strong> puts your remote computations in the MacBook notch — or on your desktop as a draggable Tako pet, compact menu-bar / tray counters, or a full Workbench window across macOS, Windows and Linux. It watches Slurm and PBS clusters and plain Linux servers over SSH and shows your jobs, GPUs and the <em>live progress</em> of VASP, LAMMPS, GPUMD, NEP and more in a Dynamic-Island-style panel, plus a built-in <strong>AgentIsland</strong> mode for local and remote AI coding agent usage and live sessions — with nothing installed on the server. It is built for people who spend their days in computational materials science, chemistry and physics, and are tired of typing <code>squeue</code> and <code>tail -f</code> every twenty minutes.</p>
+<p><strong>ServerIsland</strong> is a free, open-source server monitoring tool for researchers and developers on macOS, Windows and Linux. It uses SSH to monitor Slurm and PBS clusters and standalone Linux servers, showing live progress for VASP, LAMMPS, GPUMD, NEP and more, along with CPU, GPU, memory and estimated computing costs without installing an agent on your servers. Choose the notch-style island, draggable Tako desktop pet, menu bar / tray or full Workbench; the built-in <strong>AgentIsland</strong> also shows local and remote AI coding agent token usage, costs and live sessions.</p>
 
 <p align="center">
   <a href="https://zhyan0603.github.io/ServerIsland/"><img src="./docs/hero-en.png" width="100%" alt="ServerIsland: the collapsed notch, a 'NEP training finished' alert, and the expanded panel with one card per server"></a>
@@ -68,7 +68,7 @@ Detection only reads file tails. If anything doesn't look as expected, ServerIsl
 
 ## Desk Display
 
-Want your jobs on your desk? The **ServerIsland Display** is a 2.16-inch AMOLED touch screen that comes with its firmware installed — plug it in over USB and it pairs with ServerIsland on your computer: job progress, server resources, costs, AI usage and Claude Code / Codex / OpenCode / Antigravity status at a glance, with a chime when something needs you. USB and Bluetooth on Mac / Windows, USB on Linux; still nothing to install on your servers.
+The **ServerIsland Display** is a 2.16-inch AMOLED touch-screen extension that connects to ServerIsland on your computer over USB: job progress, server resources, costs, AI usage and Claude Code / Codex / OpenCode / Antigravity status at a glance, with a chime when something needs you. USB and Bluetooth on Mac / Windows, USB on Linux; still nothing to install on your servers.
 
 <table>
   <tr>
@@ -78,12 +78,9 @@ Want your jobs on your desk? The **ServerIsland Display** is a 2.16-inch AMOLED 
   </tr>
 </table>
 
-<table>
-  <tr>
-    <td width="150" align="center"><img src="./site/assets/display/xianyu-qr.png" width="140" alt="Xianyu QR code"></td>
-    <td><b>Get one on Xianyu (闲鱼)</b>, China's marketplace app: scan the code with the Xianyu app; price and stock are on the listing.<br>More pictures and specs on the <a href="https://zhyan0603.github.io/ServerIsland/#display">website</a>; setup in the <a href="https://zhyan0603.github.io/ServerIsland/manual.html#display">User Guide</a>.<br><sub>Images are renders with demo data. The display firmware isn't open source yet; the computer side is part of ServerIsland, free and open source.</sub></td>
-  </tr>
-</table>
+See the [website](https://zhyan0603.github.io/ServerIsland/#display) for more pictures and specifications, and the [User Guide](https://zhyan0603.github.io/ServerIsland/manual.html#display) for setup.
+
+<sub>Images are renders with demo data. The display firmware is not open source; the computer-side support code remains part of the open-source ServerIsland project.</sub>
 
 ## Installation
 
@@ -120,7 +117,7 @@ Besides custom rules, any script can write a one-line JSON file to `~/.serverisl
 {"name": "train", "progress": 0.62, "message": "epoch 62/100", "jobid": "8812044"}
 ```
 
-Entries with a `jobid` are merged into that Slurm job. [`remote/si-progress`](./remote/si-progress) is a ready-made helper:
+Entries with a `jobid` are merged into that Slurm job; setting `status` to `done` or `failed` triggers an alert. [`remote/si-progress`](./remote/si-progress) is a ready-made helper:
 
 ```bash
 si-progress train 0.42 "epoch 3/10"
@@ -137,7 +134,7 @@ si-progress train done
   </picture>
 </p>
 
-On macOS and Linux, ServerIsland uses the system `ssh` with a shared connection and `BatchMode=yes`; on Windows it keeps one connection per server with a built-in SSH client that reads your `~/.ssh/config` and `known_hosts`. Either way it never hangs on a password prompt in the background, and it backs off exponentially on errors so it never trips fail2ban. Slurm sees one `squeue -u $USER` per poll and a single `sacct` when a job leaves the queue. Everything stays on your computer — no account, no cloud, no telemetry.
+On macOS and Linux, ServerIsland uses the system `ssh` with a shared connection and `BatchMode=yes`; on Windows it keeps one connection per server with a built-in SSH client that reads your `~/.ssh/config` and `known_hosts`. Either way it never hangs on a password prompt in the background, and it backs off exponentially on errors to reduce the risk of triggering fail2ban. Slurm sees one `squeue -u $USER` per poll and a single `sacct` when a job leaves the queue. Core monitoring needs no account or cloud service and collects no telemetry. Settings, credentials and monitoring history are managed locally; when optional external notification services are enabled, the relevant alerts are sent to those services.
 
 ## Screenshots
 
@@ -176,10 +173,12 @@ Bug reports, ideas and pull requests are welcome, in English or Chinese — see 
 
 Questions, feedback or ideas? Please [open an issue](https://github.com/zhyan0603/ServerIsland/issues) so others can find the answer too, or email **Zihan Yan** at [yanzihan@westlake.edu.cn](mailto:yanzihan@westlake.edu.cn).
 
-## Acknowledgements
-
-Notch interaction inspired by [Pulse](https://github.com/jsattler/Pulse), [claude-island](https://github.com/farouqaldori/claude-island), [open-vibe-island](https://github.com/Octane0411/open-vibe-island) and [boring.notch](https://github.com/TheBoredTeam/boring.notch). Agent-free SSH monitoring ideas from [VRAMRadar](https://github.com/XinbaoQiao/VRAMRadar), [NVBeacon](https://github.com/jaein4722/NVBeacon) and [RemoteGPU-Bar](https://github.com/ZeyuuuChen/RemoteGPU-Bar). NEP / GPUMD progress logic follows [GPUMDkit](https://github.com/zhyan0603/GPUMDkit).
-
 ## License
 
-Copyright © 2026 Zihan Yan and ServerIsland contributors. ServerIsland is free software released under the [GNU General Public License v3.0](./LICENSE): you may use, modify and redistribute it, and any modified version you distribute must also be open source under the GPL.
+Copyright © 2026 Zihan Yan and ServerIsland contributors. ServerIsland software code is released under the [GNU General Public License v3.0](./LICENSE). You may use, modify and redistribute the software under its terms; distribution of modified versions must comply with the corresponding source and licensing requirements of the GPL.
+
+### Tako IP and Branding
+
+Tako is the original mascot of ServerIsland. Copyright in separately identified Tako artwork and branding assets is retained by Zihan Yan. Unless expressly licensed otherwise, these independent assets are not covered by the GPL-3.0 license. No trademark rights are granted for the ServerIsland or Tako names or logos.
+
+This notice does not restrict rights granted under the GPL-3.0 for the software or revoke any previously granted licenses.

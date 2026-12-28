@@ -25,7 +25,7 @@
   <a href="https://github.com/zhyan0603/ServerIsland/graphs/contributors"><img src="https://img.shields.io/github/contributors/zhyan0603/ServerIsland?style=flat-square&color=brightgreen&label=Contributors" alt="Contributors"></a>
 </p>
 
-<p style="text-align: justify;"><strong>ServerIsland</strong> 把你的远程计算装进 MacBook 的刘海里，也可以变成可拖动的桌面小章鱼、精简的状态栏 / 托盘计数，或展开成独立的工作台窗口（macOS、Windows、Linux 均支持）。它通过 SSH 查看 Slurm、PBS 集群和普通 Linux 服务器，把作业、GPU 占用，以及 VASP、LAMMPS、GPUMD、NEP 等软件的<em>实时进度</em>放进一个"灵动岛"式的面板，并内置一键切换的 <strong>AgentIsland</strong> 面板用于查看本机与远端 AI 编程助手的 Token 用量与实时会话——服务器上什么都不用装。它为每天和计算材料、计算化学、计算物理打交道的人而做，让你不用再每隔二十分钟敲一遍 <code>squeue</code> 和 <code>tail -f</code>。</p>
+<p><strong>ServerIsland</strong> 是面向科研人员与开发者的免费开源服务器监控工具，支持 macOS、Windows 和 Linux。通过 SSH 查看 Slurm、PBS 集群及普通 Linux 服务器，实时跟踪 VASP、LAMMPS、GPUMD、NEP 等计算任务的进度、CPU / GPU、内存和计算费用，无需在服务器上安装客户端。你可以选择刘海 / 灵动岛、桌面小章鱼 Tako、状态栏 / 托盘或独立工作台；内置 <strong>AgentIsland</strong> 还可查看本机和远端 AI 编程助手的 Token 用量、费用和实时会话。</p>
 
 <p align="center">
   <a href="https://zhyan0603.github.io/ServerIsland/"><img src="./docs/hero-zh.png" width="100%" alt="ServerIsland：收起的刘海、“NEP 训练完成”提醒，以及每台服务器一张卡片的展开面板"></a>
@@ -68,7 +68,7 @@
 
 ## 桌面副屏
 
-想把任务进度放在桌上随时看？**ServerIsland 桌面副屏**是一块 2.16 寸 AMOLED 触摸小屏，已刷好固件，插上 USB 就能和电脑上的 ServerIsland 连起来：任务进度、服务器资源、费用、AI 用量、Claude Code / Codex / OpenCode / Antigravity 的状态一眼看清，需要你出手时"叮咚"一声。Mac / Windows 支持 USB 和蓝牙，Linux 支持 USB；服务器上同样什么都不用装。
+**ServerIsland 桌面副屏**提供 2.16 寸 AMOLED 触摸屏扩展，可通过 USB 与电脑上的 ServerIsland 连接并显示：任务进度、服务器资源、费用、AI 用量、Claude Code / Codex / OpenCode / Antigravity 的状态一眼看清，需要你出手时"叮咚"一声。Mac / Windows 支持 USB 和蓝牙，Linux 支持 USB；服务器上同样什么都不用装。
 
 <table>
   <tr>
@@ -78,12 +78,9 @@
   </tr>
 </table>
 
-<table>
-  <tr>
-    <td width="150" align="center"><img src="./site/assets/display/xianyu-qr.png" width="140" alt="闲鱼二维码"></td>
-    <td><b>在闲鱼上购买</b>：打开闲鱼 App 扫一扫左边的二维码，价格和库存以闲鱼页面为准。<br>更多图片和参数见<a href="https://zhyan0603.github.io/ServerIsland/#display">官网</a>，怎么连接见<a href="https://zhyan0603.github.io/ServerIsland/manual.html#display">使用手册</a>。<br><sub>图片为渲染效果图，屏幕上是演示数据。副屏固件暂不开源；电脑端的支持就在 ServerIsland 里，免费开源。</sub></td>
-  </tr>
-</table>
+连接方式、更多图片与参数见[官网](https://zhyan0603.github.io/ServerIsland/#display)及[使用手册](https://zhyan0603.github.io/ServerIsland/manual.html#display)。
+
+<sub>图片为渲染效果图，屏幕显示演示数据。副屏固件暂不开源；电脑端的支持代码仍在 ServerIsland 开源项目中。</sub>
 
 ## 安装
 
@@ -145,7 +142,7 @@ si-progress train done
   </picture>
 </p>
 
-在 macOS 和 Linux 上，ServerIsland 使用系统自带的 `ssh`，复用同一条连接并开启 `BatchMode=yes`；在 Windows 上，它用内置的 SSH 为每台服务器保持一条连接，读取你的 `~/.ssh/config` 和 `known_hosts`。无论哪种方式，后台都不会卡在等密码上；出错时指数退避，不会触发 fail2ban。对 Slurm 来说，每轮只有一次 `squeue -u $USER`，作业离开队列时再调用一次 `sacct`。一切都留在你的电脑上：没有账号、没有云端、不收集任何数据。
+在 macOS 和 Linux 上，ServerIsland 使用系统自带的 `ssh`，复用同一条连接并开启 `BatchMode=yes`；在 Windows 上，它用内置的 SSH 为每台服务器保持一条连接，读取你的 `~/.ssh/config` 和 `known_hosts`。无论哪种方式，后台都不会卡在等密码上；出错时采用指数退避，降低触发 fail2ban 的风险。对 Slurm 来说，每轮只有一次 `squeue -u $USER`，作业离开队列时再调用一次 `sacct`。核心监控无需注册账号或使用云端服务，不收集遥测数据。配置、凭据及监控历史由本机管理；启用可选的外部推送服务时，相应通知会发送至所配置的服务。
 
 ## 截图
 
@@ -184,10 +181,12 @@ si-progress train done
 
 有问题、反馈或想法？欢迎[提 Issue](https://github.com/zhyan0603/ServerIsland/issues)，这样其他人也能看到答案；也可以发邮件给 **Zihan Yan**：[yanzihan@westlake.edu.cn](mailto:yanzihan@westlake.edu.cn)。
 
-## 致谢
-
-刘海交互参考了 [Pulse](https://github.com/jsattler/Pulse)、[claude-island](https://github.com/farouqaldori/claude-island)、[open-vibe-island](https://github.com/Octane0411/open-vibe-island)、[boring.notch](https://github.com/TheBoredTeam/boring.notch)；免装 agent 的 SSH 监控参考了 [VRAMRadar](https://github.com/XinbaoQiao/VRAMRadar)、[NVBeacon](https://github.com/jaein4722/NVBeacon)、[RemoteGPU-Bar](https://github.com/ZeyuuuChen/RemoteGPU-Bar)。NEP / GPUMD 的进度判断参考了 [GPUMDkit](https://github.com/zhyan0603/GPUMDkit)。
-
 ## 许可证
 
-Copyright © 2026 Zihan Yan and ServerIsland contributors. ServerIsland 是自由软件，按 [GNU 通用公共许可证第 3 版（GPL-3.0）](./LICENSE) 发布：你可以自由使用、修改和再分发；分发修改后的版本时，也必须以 GPL 公开全部源码。
+Copyright © 2026 Zihan Yan and ServerIsland contributors. ServerIsland 的软件代码采用 [GNU 通用公共许可证第 3 版（GPL-3.0）](./LICENSE) 发布。你可以按照该许可证使用、修改和再分发软件；分发修改后的软件时，应遵守 GPL 的相应源码提供及许可要求。
+
+### Tako IP 与品牌声明
+
+Tako 是 ServerIsland 的原创吉祥物。独立标注的 Tako 美术作品及品牌设计素材，其著作权归严子韩（Zihan Yan）所有。除非另有明确授权，这些独立素材不适用 GPL-3.0 开源许可证。ServerIsland 和 Tako 的名称及标识不授予任何商标使用权。
+
+本声明不限制 GPL-3.0 许可证已授予的软件权利，也不撤销此前已授予的任何许可。

@@ -157,7 +157,7 @@ final class PhonePush: ObservableObject {
 
     /// Agent 会话的提醒（AgentMonitor 发现"需要确认 / 回答完了 / 出错"时调用）。
     func agent(_ s: AgentSession) {
-        guard settings.wantsAgents, isAnyActive, !demo else { return }
+        guard store.settings.wantsAgentPhonePush, isAnyActive, !demo else { return }
         if let hid = s.hostID, store.host(hid)?.muted == true { return }
         let attention = s.state == .attention
         if attention ? !settings.agentAttention : !settings.agentDone { return }

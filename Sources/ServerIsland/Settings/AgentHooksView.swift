@@ -8,46 +8,79 @@ struct AgentSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle(isOn: $store.settings.agentDesktopAlerts) {
-                    HelpLabel(L("本机提醒", "Desktop Alerts"),
-                              help: L("会话需要确认、回答结束或出错时，按通用设置在电脑上显示弹窗、发系统通知或播放提示音。",
-                                      "Use your General settings to show a pop-up, post a system notification, or play a sound when a session needs your OK, finishes, or fails."))
+                Toggle(isOn: $store.settings.agentIslandEnabled) {
+                    HelpLabel(L("启用 AgentIsland", "Enable AgentIsland"),
+                              help: L("在灵动岛、桌宠、工作台和菜单栏里显示 AI 编程工具的会话与 Token 用量。关闭后隐藏全部入口并停止后台采集，已安装的钩子和偏好会保留。",
+                                      "Show AI coding-tool sessions and token usage in the island, desktop pet, workbench, and menu bar. Turning this off hides all entry points and stops background polling while keeping your hooks and preferences."))
                 }
-                if store.settings.agentDesktopAlerts {
-                    LabeledContent {
-                        HStack(spacing: 14) {
-                            Toggle(L("需要你确认", "Needs you"), isOn: $store.settings.agentAlertAttention)
-                            Toggle(L("回答完了", "Done"), isOn: $store.settings.agentAlertDone)
-                            Toggle(L("出错", "Error"), isOn: $store.settings.agentAlertError)
-                        }
-                        .toggleStyle(.checkbox)
+                if store.settings.agentIslandEnabled {
+                    Picker(selection: $store.settings.islandStartMode) {
+                        ForEach(IslandStartMode.allCases) { Text($0.shortLabel).tag($0) }
                     } label: {
-                        HelpLabel(L("提醒这些事件", "Alert When"),
-                                  help: L("分别开关需要你确认、回答完了和出错三类桌面提醒。",
-                                          "Choose which agent events trigger desktop pop-ups, notifications, and sounds."))
+                        HelpLabel(L("默认优先", "Default Priority"),
+                                  help: L("默认打开时显示哪一侧。关闭自动切换时始终按这里打开；开启自动切换时，两边都在忙或都空闲时按这里优先。",
+                                          "Which view opens by default. Without auto-switch it always opens here; with auto-switch this side takes priority when both are busy or both are idle."))
+                    }
+                    Toggle(isOn: $store.settings.agentAutoSwitch) {
+                        HelpLabel(L("空闲时自动切换", "Auto-Switch When Idle"),
+                                  help: L("优先的一侧没有运行中任务、而另一侧正在忙碌时自动切换过去。关闭后只通过手动点击切换。",
+                                          "Automatically switches to the other view when the preferred side is idle and the other side is active. Turn off to switch manually only."))
                     }
                 }
-                Toggle(L("今日 Token 达到近 7 天日均的两倍", "Daily tokens reach twice the 7-day average"), isOn: $store.settings.agentUsageAlerts)
-                Stepper(value: $store.settings.agentDailyBudget, in: 0...10000) {
-                    LabeledContent(L("每日费用提醒", "Daily cost alert"),
-                                   value: store.settings.agentDailyBudget > 0 ? "$\(store.settings.agentDailyBudget)" : L("关闭", "Off"))
+            } header: {
+                SettingsHeader(title: "AgentIsland", symbol: "sparkles", tint: .orange)
+            } footer: {
+                if !store.settings.agentIslandEnabled {
+                    Text(L("已关闭 AgentIsland。之前配置的桌面提醒、远端采集和工具钩子均已保留，重新开启即可恢复。",
+                           "AgentIsland is off. Your desktop alerts, remote agent settings, and tool hooks are preserved and will resume if you turn it back on."))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Toggle(isOn: $store.settings.agentSessionAlerts) {
-                    HelpLabel(L("会话异常提醒", "Session alerts"),
-                              help: L("工作中的会话 5 分钟内增加 100 万 Token，或连续 20 分钟没有可见更新时提醒。",
-                                      "Alert when a working session adds 1M tokens in 5 minutes or has no visible updates for 20 minutes."))
-                }
-            } header: { SettingsHeader(title: L("提醒", "Alerts"), symbol: "bell.fill", tint: .orange) }
-            Section {
-                if let link { AgentSessionRows(monitor: link.agents) }
-            } header: { SettingsHeader(title: L("近期会话", "Recent Sessions"), symbol: "bubble.left.and.bubble.right.fill", tint: .blue) }
-            Section {
-                AgentHooksRows()
-            } header: { SettingsHeader(title: L("工具接入", "Tool Integrations"), symbol: "terminal.fill", tint: .orange) }
+            }
+            if store.settings.agentIslandEnabled {
+                Section {
+                    Toggle(isOn: $store.settings.agentDesktopAlerts) {
+                        HelpLabel(L("本机提醒", "Desktop Alerts"),
+                                  help: L("会话需要确认、回答结束或出错时，按通用设置在电脑上显示弹窗、发系统通知或播放提示音。",
+                                          "Use your General settings to show a pop-up, post a system notification, or play a sound when a session needs your OK, finishes, or fails."))
+                    }
+                    if store.settings.agentDesktopAlerts {
+                        LabeledContent {
+                            HStack(spacing: 14) {
+                                Toggle(L("需要你确认", "Needs you"), isOn: $store.settings.agentAlertAttention)
+                                Toggle(L("回答完了", "Done"), isOn: $store.settings.agentAlertDone)
+                                Toggle(L("出错", "Error"), isOn: $store.settings.agentAlertError)
+                            }
+                            .toggleStyle(.checkbox)
+                        } label: {
+                            HelpLabel(L("提醒这些事件", "Alert When"),
+                                      help: L("分别开关需要你确认、回答完了和出错三类桌面提醒。",
+                                              "Choose which agent events trigger desktop pop-ups, notifications, and sounds."))
+                        }
+                    }
+                    Toggle(L("今日 Token 达到近 7 天日均的两倍", "Daily tokens reach twice the 7-day average"), isOn: $store.settings.agentUsageAlerts)
+                    Stepper(value: $store.settings.agentDailyBudget, in: 0...10000) {
+                        LabeledContent(L("每日费用提醒", "Daily cost alert"),
+                                       value: store.settings.agentDailyBudget > 0 ? "$\(store.settings.agentDailyBudget)" : L("关闭", "Off"))
+                    }
+                    Toggle(isOn: $store.settings.agentSessionAlerts) {
+                        HelpLabel(L("会话异常提醒", "Session alerts"),
+                                  help: L("工作中的会话 5 分钟内增加 100 万 Token，或连续 20 分钟没有可见更新时提醒。",
+                                          "Alert when a working session adds 1M tokens in 5 minutes or has no visible updates for 20 minutes."))
+                    }
+                } header: { SettingsHeader(title: L("提醒", "Alerts"), symbol: "bell.fill", tint: .orange) }
+                Section {
+                    if let link { AgentSessionRows(monitor: link.agents) }
+                } header: { SettingsHeader(title: L("近期会话", "Recent Sessions"), symbol: "bubble.left.and.bubble.right.fill", tint: .blue) }
+                Section {
+                    AgentHooksRows()
+                } header: { SettingsHeader(title: L("工具接入", "Tool Integrations"), symbol: "terminal.fill", tint: .orange) }
+            }
         }
         .formStyle(.grouped)
         .navigationTitle(L("Agent", "Agents"))
-        .onAppear { link?.setAgentPageVisible(true) }
+        .onAppear { link?.setAgentPageVisible(store.settings.agentIslandEnabled) }
+        .onChange(of: store.settings.agentIslandEnabled) { _, on in link?.setAgentPageVisible(on) }
         .onDisappear { link?.setAgentPageVisible(false) }
     }
 }

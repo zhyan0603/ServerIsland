@@ -76,10 +76,17 @@ public static class UiSmoke
                     || !IslandLayout.PrefersAgentMode(0, [AgentState.Working])
                     || !IslandLayout.PrefersAgentMode(0, [AgentState.Attention])
                     || IslandLayout.PrefersAgentMode(0, [AgentState.Done, AgentState.Error])
+                    || IslandLayout.PrefersAgentMode(false, IslandStartMode.Agent, true, true, 0, [AgentState.Attention])
                     || !IslandLayout.PrefersAgentMode(IslandStartMode.Remember, true, 3, [AgentState.Done])
                     || IslandLayout.PrefersAgentMode(IslandStartMode.Remember, false, 0, [AgentState.Working])
                     || IslandLayout.PrefersAgentMode(IslandStartMode.Server, true, 0, [AgentState.Attention])
-                    || !IslandLayout.PrefersAgentMode(IslandStartMode.Agent, false, 5, []))
+                    || !IslandLayout.PrefersAgentMode(IslandStartMode.Agent, false, 5, [])
+                    || IslandLayout.PrefersAgentMode(true, IslandStartMode.Server, true, false, 1, [AgentState.Working])
+                    || !IslandLayout.PrefersAgentMode(true, IslandStartMode.Server, true, false, 0, [AgentState.Working])
+                    || !IslandLayout.PrefersAgentMode(true, IslandStartMode.Agent, true, false, 1, [AgentState.Working])
+                    || IslandLayout.PrefersAgentMode(true, IslandStartMode.Agent, true, false, 1, [AgentState.Done])
+                    || IslandLayout.PrefersAgentMode(true, IslandStartMode.Remember, true, true, 1, [AgentState.Done])
+                    || !IslandLayout.PrefersAgentMode(true, IslandStartMode.Remember, true, false, 0, [AgentState.Working]))
                     Errors.Add("AgentIsland priority does not match server, agent activity, or start mode");
                 return island;
             }),

@@ -103,10 +103,18 @@ final class MonitorEngine: ObservableObject {
             MainActor.assumeIsolated { self?.handleWake() }
         })
         sync()
-        startAgentSummaryLoop()
+        syncAgentSummaryLoop()
     }
 
-    private func startAgentSummaryLoop() {
+    func syncAgentSummaryLoop() {
+        guard store.settings.agentIslandEnabled else {
+            agentSummaryLoop?.cancel()
+            agentSummaryLoop = nil
+            cachedLocalAgentSnap = nil
+            cachedTodayAgentTokens = nil
+            sessionSamples.removeAll()
+            return
+        }
         guard !demo, store.persist, !IslandPreview.active, agentSummaryLoop == nil else { return }
         agentSummaryLoop = Task { [weak self] in
             while !Task.isCancelled {
@@ -115,7 +123,7 @@ final class MonitorEngine: ObservableObject {
                     let (local, prices) = await Task.detached(priority: .utility) {
                         (AIUsage.sharedSnapshot(dashboard: false), AIUsage.modelPrices())
                     }.value
-                    if !Task.isCancelled {
+                    if !Task.isCancelled && self.store.settings.agentIslandEnabled {
                         self.updateCachedTodayAgentTokens(local: local, prices: prices, updatedAt: Date())
                     }
                 }
@@ -149,6 +157,7 @@ final class MonitorEngine: ObservableObject {
 
     private func checkUsageAlerts(days: [Int64], cost: Double, now: Date = Date()) {
         let settings = store.settings
+        guard settings.agentIslandEnabled else { sessionSamples.removeAll(); return }
         if !Calendar.current.isDate(usageDay, inSameDayAs: now) {
             usageNotices.removeAll()
             usageDay = now
@@ -271,6 +280,7 @@ final class MonitorEngine: ObservableObject {
 
     /// AgentIsland 手动刷新：立刻重读本机 AI 用量与会话，并刷新开启了远端 AI Agent 的未暂停主机。
     func refreshAgentIsland() {
+        guard store.settings.agentIslandEnabled else { return }
         agentRefreshNonce += 1
         displayLink?.agents.pollNow()
         for host in store.settings.hosts where host.enabled && !host.paused && host.readRemoteAgents {
@@ -373,9 +383,12 @@ final class MonitorEngine: ObservableObject {
             appCacheRules = ProgressRule.active
         }
         let withDisk = Date().timeIntervalSince(diskCheckedAt[id] ?? .distantPast) >= Self.diskInterval
-        let agentSigs = host.readRemoteAgents ? (agentFileCache[id] ?? [:]).mapValues(\.sig) : [:]
+        let collectAgents = host.readRemoteAgents && store.settings.wantsRemoteAgents
+        var scriptHost = host
+        if !collectAgents { scriptHost.readRemoteAgents = false }
+        let agentSigs = collectAgents ? (agentFileCache[id] ?? [:]).mapValues(\.sig) : [:]
         let result = await SSHRunner.run(host: host, remoteCommand: host.commands.shell,
-                                         script: RemoteScript.build(for: host, appSignatures: (appCache[id] ?? [:]).compactMapValues(\.signature),
+                                         script: RemoteScript.build(for: scriptHost, appSignatures: (appCache[id] ?? [:]).compactMapValues(\.signature),
                                                                     agentSignatures: agentSigs,
                                                                     includeDisk: withDisk, alloc: allocQuery(host)))
         guard !Task.isCancelled else { snapshots[id]?.isRefreshing = false; return }
@@ -431,9 +444,11 @@ final class MonitorEngine: ObservableObject {
         DebugLog.log("[\(host.displayName)] 轮询成功 \(String(format: "%.2fs", latency))：运行 \(snap.runningCount) 排队 \(snap.pendingCount)"
                      + (snap.jobs.isEmpty ? "" : " · " + snap.jobs.prefix(8).map { "\($0.id)(\($0.name.prefix(24)),\(Int($0.elapsed ?? -1))s)" }.joined(separator: " ")))
         await detectEvents(host: host, old: previous, new: snap)
-        checkRemoteAgents(host: host, old: previous, new: snap)
-        if host.readRemoteAgents {
-            updateCachedTodayAgentTokens(useStoredLocal: true)
+        if host.readRemoteAgents && store.settings.wantsRemoteAgents {
+            checkRemoteAgents(host: host, old: previous, new: snap)
+            if store.settings.agentIslandEnabled {
+                updateCachedTodayAgentTokens(useStoredLocal: true)
+            }
             if snap.remoteAgents?.sessions != previous.remoteAgents?.sessions {
                 displayLink?.sendAgents()
             }
@@ -476,7 +491,8 @@ final class MonitorEngine: ObservableObject {
 
     /// 当前处于活跃状态且开启了远端 Agent 采集的服务器及其数据（按设置页顺序）。
     var remoteAgentHosts: [(id: UUID, name: String, data: RemoteAgentData)] {
-        store.settings.hosts.compactMap { host in
+        guard store.settings.wantsRemoteAgents else { return [] }
+        return store.settings.hosts.compactMap { host in
             guard host.enabled, host.readRemoteAgents, let data = snapshots[host.id]?.remoteAgents,
                   !data.buckets.isEmpty || !data.sessions.isEmpty else { return nil }
             return (host.id, host.displayName, data)
@@ -668,7 +684,7 @@ final class MonitorEngine: ObservableObject {
                 }
             }
         }
-        if host.readRemoteAgents {
+        if host.readRemoteAgents && store.settings.wantsRemoteAgents {
             if let sec = parsed.sections["agents"], sec.exitCode == 0 {
                 snap.remoteAgents = resolveRemoteAgents(host.id, Parsers.remoteAgents(sec.lines))
             } else {
@@ -1317,7 +1333,7 @@ final class MonitorEngine: ObservableObject {
 
     func emitAgentDesktopAlert(_ s: AgentSession) {
         let cfg = store.settings
-        guard cfg.agentDesktopAlerts else { return }
+        guard cfg.agentIslandEnabled && cfg.agentDesktopAlerts else { return }
         switch s.state {
         case .attention: guard cfg.agentAlertAttention else { return }
         case .error: guard cfg.agentAlertError else { return }

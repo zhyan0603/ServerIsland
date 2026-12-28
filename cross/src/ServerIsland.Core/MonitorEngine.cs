@@ -148,13 +148,13 @@ public sealed partial class MonitorEngine
 
     System.Text.Json.Nodes.JsonObject? _cachedLocalAgentSnap;
     Dictionary<string, AIUsage.ModelPrice>? _cachedModelPrices;
-    bool _agentSummaryLoopStarted;
+    CancellationTokenSource? _agentSummaryCts;
 
     public void Start()
     {
         SyncNow();
         _ = WakeWatcher();
-        StartAgentSummaryLoop();
+        SyncAgentSummaryLoop();
     }
 
     DateTime _usageDay;
@@ -163,13 +163,14 @@ public sealed partial class MonitorEngine
 
     void CheckUsageAlerts(System.Text.Json.Nodes.JsonObject? merged)
     {
+        var cfg = Store.Settings;
+        if (!cfg.AgentIslandEnabled) { _sessionSamples.Clear(); return; }
         var now = DateTime.Now;
         if (_usageDay != now.Date) { _usageNotices.Clear(); _usageDay = now.Date; }
         void Alert(string key, string title, string detail)
         {
             if (_usageNotices.Add(key)) Emit(new IslandEvent(EventKind.Warning, title, detail, "AgentIsland") { IsAgent = true });
         }
-        var cfg = Store.Settings;
         if (cfg.AgentUsageAlerts && merged?["days"] is System.Text.Json.Nodes.JsonArray arr && arr.Count == 7)
         {
             var days = arr.Select(v => v?.GetValue<long>() ?? 0).ToArray();
@@ -194,21 +195,40 @@ public sealed partial class MonitorEngine
         _sessionSamples = next;
     }
 
-    void StartAgentSummaryLoop()
+    public void SyncAgentSummaryLoop()
     {
-        if (Demo || NoNetwork || !Store.Persist || _agentSummaryLoopStarted) return;
-        _agentSummaryLoopStarted = true;
+        if (!Store.Settings.AgentIslandEnabled)
+        {
+            _agentSummaryCts?.Cancel();
+            _agentSummaryCts = null;
+            _cachedLocalAgentSnap = null;
+            _sessionSamples.Clear();
+            if (CachedTodayAgentTokens != null)
+            {
+                CachedTodayAgentTokens = null;
+                NotifyChanged();
+            }
+            return;
+        }
+        if (Demo || NoNetwork || !Store.Persist || _agentSummaryCts != null) return;
+        var cts = _agentSummaryCts = new CancellationTokenSource();
+        var ct = cts.Token;
         _ = Task.Run(async () =>
         {
-            while (true)
+            while (!ct.IsCancellationRequested)
             {
                 var (local, prices) = (AIUsage.SharedSnapshot(dashboard: false), AIUsage.ModelPrices());
-                void Apply() => UpdateCachedTodayAgentTokens(local, prices);
+                void Apply()
+                {
+                    if (!ct.IsCancellationRequested && Store.Settings.AgentIslandEnabled)
+                        UpdateCachedTodayAgentTokens(local, prices);
+                }
                 if (_context != null) _context.Post(_ => Apply(), null);
                 else Apply();
-                await Task.Delay(TimeSpan.FromSeconds(180));
+                try { await Task.Delay(TimeSpan.FromSeconds(180), ct); }
+                catch (OperationCanceledException) { return; }
             }
-        });
+        }, ct);
     }
 
     public void UpdateCachedTodayAgentTokens(System.Text.Json.Nodes.JsonObject? local = null,
@@ -334,6 +354,7 @@ public sealed partial class MonitorEngine
     /// AgentIsland 手动刷新：刷新开启了远端 AI Agent 的未暂停主机。
     public void RefreshAgents()
     {
+        if (!Store.Settings.AgentIslandEnabled) return;
         foreach (var host in Store.Settings.Hosts.Where(h => h.Enabled && !h.Paused && h.ReadRemoteAgents))
             Restart(host, pollNow: true);
     }
@@ -436,10 +457,17 @@ public sealed partial class MonitorEngine
         var signatures = (_appCache.GetValueOrDefault(id) ?? []).Where(kv => kv.Value.Signature != null)
             .ToDictionary(kv => kv.Key, kv => kv.Value.Signature!);
         var withDisk = DateTime.Now - _diskCheckedAt.GetValueOrDefault(id, DateTime.MinValue) >= DiskInterval;
-        var agentSigs = host.ReadRemoteAgents && _agentFileCache.TryGetValue(id, out var afc)
+        bool collectAgents = host.ReadRemoteAgents && Store.Settings.WantsRemoteAgents;
+        var scriptHost = host;
+        if (!collectAgents && host.ReadRemoteAgents)
+        {
+            scriptHost = host.Clone();
+            scriptHost.ReadRemoteAgents = false;
+        }
+        var agentSigs = collectAgents && _agentFileCache.TryGetValue(id, out var afc)
             ? afc.ToDictionary(kv => kv.Key, kv => kv.Value.Sig)
             : null;
-        var result = await Run(host, RemoteScript.Build(host, signatures, withDisk, AllocQuery(host), agentSigs));
+        var result = await Run(host, RemoteScript.Build(scriptHost, signatures, withDisk, AllocQuery(host), agentSigs));
         if (ct.IsCancellationRequested)
         {
             if (Snapshots.TryGetValue(id, out var s0)) { s0.IsRefreshing = false; NotifyChanged(); }
@@ -501,10 +529,11 @@ public sealed partial class MonitorEngine
         DebugLog.Log($"[{host.DisplayName}] 轮询成功 {latency:0.00}s：运行 {snap.RunningCount} 排队 {snap.PendingCount}"
                      + (snap.Jobs.Count == 0 ? "" : " · " + string.Join(" ", snap.Jobs.Take(8).Select(j => $"{j.Id}({j.Name.Prefix(24)},{(int)(j.Elapsed ?? -1)}s)"))));
         await DetectEvents(host, previous, snap);
-        CheckRemoteAgents(host, previous, snap);
-        if (host.ReadRemoteAgents)
+        if (host.ReadRemoteAgents && Store.Settings.WantsRemoteAgents)
         {
-            UpdateCachedTodayAgentTokens(useStoredLocal: true);
+            CheckRemoteAgents(host, previous, snap);
+            if (Store.Settings.AgentIslandEnabled)
+                UpdateCachedTodayAgentTokens(useStoredLocal: true);
             if (!SameRemoteSessions(snap.RemoteAgents?.Sessions, previous.RemoteAgents?.Sessions))
                 DisplayLink?.SendAgents();
         }
@@ -715,7 +744,7 @@ public sealed partial class MonitorEngine
             }
         }
 
-        if (host.ReadRemoteAgents)
+        if (host.ReadRemoteAgents && Store.Settings.WantsRemoteAgents)
         {
             if (parsed.Get("agents") is { ExitCode: 0 } agentsSec)
                 snap.RemoteAgents = ResolveRemoteAgents(host.Id, Parsers.RemoteAgents(agentsSec.Lines));
@@ -1531,6 +1560,7 @@ public sealed partial class MonitorEngine
 
     /// 当前处于活跃状态且开启了远端 Agent 采集的服务器及其数据。
     public List<(Guid Id, string Name, RemoteAgentData Data)> RemoteAgentHosts =>
+        !Store.Settings.WantsRemoteAgents ? [] :
         Store.Settings.Hosts
             .Where(h => h.Enabled && h.ReadRemoteAgents && Snapshots.GetValueOrDefault(h.Id)?.RemoteAgents is { } ra && (ra.Buckets.Count > 0 || ra.Sessions.Count > 0))
             .Select(h => (h.Id, h.DisplayName, Snapshots[h.Id].RemoteAgents!))
@@ -1669,7 +1699,7 @@ public sealed partial class MonitorEngine
     public void EmitAgentDesktopAlert(AgentSession s)
     {
         var cfg = Store.Settings;
-        if (!cfg.AgentDesktopAlerts) return;
+        if (!cfg.AgentIslandEnabled || !cfg.AgentDesktopAlerts) return;
         bool allowed = s.State switch
         {
             AgentState.Attention => cfg.AgentAlertAttention,

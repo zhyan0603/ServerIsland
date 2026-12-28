@@ -66,12 +66,23 @@ final class WorkbenchWindow: NSWindow {
             }
     }
 
+    func disableAgentMode() {
+        guard vm.isAgentMode else { return }
+        vm.isAgentMode = false
+        vm.workbenchHost = nil
+        vm.page = .list
+        vm.returnPage = nil
+    }
+
     func show(agent: Bool?) {
+        let enabled = store.settings.agentIslandEnabled
         if let agent {
-            vm.isAgentMode = agent
+            vm.isAgentMode = enabled && agent
             vm.page = .list
             vm.workbenchHost = nil
             vm.returnPage = nil
+        } else if !enabled && vm.isAgentMode {
+            disableAgentMode()
         }
         title = L("工作台", "Workbench") + " — ServerIsland"
         NSApp.mainMenu = AppDelegate.makeMainMenu()
@@ -116,7 +127,7 @@ final class WorkbenchWindow: NSWindow {
             case "4":
                 vm.isAgentMode = false; vm.workbenchHost = nil; vm.jobsFilter = JobsFilter(focus: true); vm.page = .jobs; vm.returnPage = nil
                 return true
-            case "5":
+            case "5" where store.settings.agentIslandEnabled:
                 vm.isAgentMode = true; vm.workbenchHost = nil; vm.page = .list; vm.returnPage = nil
                 return true
             case "6" where store.settings.billingEnabled:
@@ -167,7 +178,7 @@ struct WorkbenchView: View {
             Rectangle().fill(Theme.hairline).frame(width: 1)
             VStack(alignment: .leading, spacing: 16) {
                 toolbar
-                if vm.isAgentMode {
+                if store.settings.agentIslandEnabled && vm.isAgentMode {
                     AgentIslandPage(engine: engine, workbench: true, sessionQuery: query)
                 } else if isSchedulePage {
                     WorkbenchSchedulePage(engine: engine, store: store, query: query, mode: $vm.workbenchScheduleMode) { host, job in
@@ -238,9 +249,11 @@ struct WorkbenchView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     nav("ServerIsland", "server.rack", !vm.isAgentMode && vm.page == .list && vm.workbenchHost == nil,
                         jobs: (running, pending)) { select() }
-                    nav("AgentIsland", "sparkles", vm.isAgentMode,
-                        count: engine.allAgentSessions.filter { $0.state == .attention }.count, tint: Theme.amber) {
-                        select(agent: true)
+                    if store.settings.agentIslandEnabled {
+                        nav("AgentIsland", "sparkles", vm.isAgentMode,
+                            count: engine.allAgentSessions.filter { $0.state == .attention }.count, tint: Theme.amber) {
+                            select(agent: true)
+                        }
                     }
                     section(L("任务", "Jobs"))
                     nav(L("全部任务", "All Jobs"), "list.bullet.rectangle",

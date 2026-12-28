@@ -328,10 +328,11 @@ public sealed class HostPage(SettingsWindow window, SettingsKit k, ConfigStore s
             host.ShowDisk, v => Edit(h => h.ShowDisk = v)));
         rows.Add(k.ToggleRow(L("进度文件", "Progress Files"), L("读取 ~/.serverisland/progress/*.json，用来显示脚本自己上报的进度。", "Reads ~/.serverisland/progress/*.json to show progress reported by your scripts."),
             host.ReadProgressFiles, v => Edit(h => h.ReadProgressFiles = v)));
-        rows.Add(k.ToggleRow(L("远端 AI Agent", "Remote AI Agents"),
-            L("只读扫描服务器上 Claude Code / Codex / OpenCode / Antigravity 最近 8 天的会话日志，采集 Token 用量与会话状态（按文件签名增量读取，不在服务器安装任何组件）。",
-              "Read-only 8-day scan of Claude Code / Codex / OpenCode / Antigravity transcripts on the server using file-signature caching (installs nothing)."),
-            host.ReadRemoteAgents, v => Edit(h => h.ReadRemoteAgents = v)));
+        if (store.Settings.WantsRemoteAgents)
+            rows.Add(k.ToggleRow(L("远端 AI Agent", "Remote AI Agents"),
+                L("只读扫描服务器上 Claude Code / Codex / OpenCode / Antigravity 最近 8 天的会话日志，采集 Token 用量与会话状态（按文件签名增量读取，不在服务器安装任何组件）。",
+                  "Read-only 8-day scan of Claude Code / Codex / OpenCode / Antigravity transcripts on the server using file-signature caching (installs nothing)."),
+                host.ReadRemoteAgents, v => Edit(h => h.ReadRemoteAgents = v)));
         return k.Section(L("显示内容", "Display"), "layout", Color.Parse("#14B8A6"), rows);
     }
 

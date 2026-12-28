@@ -96,17 +96,20 @@ public sealed class PhonePushPage(SettingsWindow window, SettingsKit k, ConfigSt
             k.ToggleRow(L("服务器警告", "Server Warnings"),
                 L("磁盘快满等服务器级的提醒，不受上面的任务范围影响。", "Server-level alerts such as a nearly full disk. Not affected by the job scope above."),
                 s.ServerWarnings, v => { s.ServerWarnings = v; Touch(); }),
-            k.ToggleRow(L("Agent", "Agents"),
+        };
+        if (store.Settings.AgentIslandEnabled)
+        {
+            what.Add(k.ToggleRow(L("Agent", "Agents"),
                 L("对话需要你确认、回答完了、出错时推送。在设置的 Agent 页管理钩子。",
                   "Push when a session needs your OK, is done, or hits an error. Manage hooks on the Agents settings page."),
-                s.Agents, v => { s.Agents = v; Touch(); window.RefreshPage(); }),
-        };
-        if (s.Agents)
-        {
-            var ag = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
-            ag.Children.Add(Check(L("需要你确认", "Needs you"), s.AgentAttention, v => s.AgentAttention = v));
-            ag.Children.Add(Check(L("回答完了 / 出错", "Done / error"), s.AgentDone, v => s.AgentDone = v));
-            what.Add(k.Row(L("Agent 事件", "Agent events"), null, ag));
+                s.Agents, v => { s.Agents = v; Touch(); window.RefreshPage(); }));
+            if (s.Agents)
+            {
+                var ag = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
+                ag.Children.Add(Check(L("需要你确认", "Needs you"), s.AgentAttention, v => s.AgentAttention = v));
+                ag.Children.Add(Check(L("回答完了 / 出错", "Done / error"), s.AgentDone, v => s.AgentDone = v));
+                what.Add(k.Row(L("Agent 事件", "Agent events"), null, ag));
+            }
         }
         col.Children.Add(k.Section(L("推送内容", "What to Push"), "list", Color.Parse("#0A84FF"), what,
             L("静音的服务器（卡片上的铃铛）不推送。", "Muted servers (the bell on a card) never push.")));

@@ -119,27 +119,53 @@ enum IslandLayout {
         }
     }
 
+    /// 是否有正在运行或等待确认的 Agent 会话。
+    static func hasActiveAgents(_ states: [AgentSession.State]) -> Bool {
+        states.contains { $0 == .working || $0 == .attention }
+    }
+
     static func prefersAgentMode(running: Int, states: [AgentSession.State]) -> Bool {
-        running == 0 && states.contains { $0 == .working || $0 == .attention }
+        running == 0 && hasActiveAgents(states)
     }
 
     @MainActor
     static func prefersAgentMode(engine: MonitorEngine) -> Bool {
-        prefersAgentMode(running: engine.totalRunning, states: engine.allAgentSessions.map(\.state))
+        prefersAgentMode(engine: engine, settings: engine.store.settings)
     }
 
     @MainActor
     static func prefersAgentMode(engine: MonitorEngine, settings: AppSettings) -> Bool {
-        prefersAgentMode(mode: settings.islandStartMode, lastAgent: settings.lastAgentMode,
-                         running: engine.totalRunning, states: engine.allAgentSessions.map(\.state))
+        prefersAgentMode(enabled: settings.agentIslandEnabled,
+                         mode: settings.islandStartMode,
+                         autoSwitch: settings.agentAutoSwitch,
+                         lastAgent: settings.lastAgentMode,
+                         running: engine.totalRunning,
+                         states: engine.allAgentSessions.map(\.state))
     }
 
-    static func prefersAgentMode(mode: IslandStartMode, lastAgent: Bool, running: Int, states: [AgentSession.State]) -> Bool {
+    static func prefersAgentMode(enabled: Bool = true, mode: IslandStartMode, autoSwitch: Bool = false,
+                                 lastAgent: Bool, running: Int, states: [AgentSession.State]) -> Bool {
+        guard enabled else { return false }
+        let serverBusy = running > 0
+        let agentBusy = hasActiveAgents(states)
+        if !autoSwitch {
+            switch mode {
+            case .server: return false
+            case .agent: return true
+            case .remember: return lastAgent
+            }
+        }
         switch mode {
-        case .auto: return prefersAgentMode(running: running, states: states)
-        case .remember: return lastAgent
-        case .server: return false
-        case .agent: return true
+        case .server:
+            // ServerIsland 优先：只有服务器空闲且有活跃 Agent 时自动切到 AgentIsland。
+            return !serverBusy && agentBusy
+        case .agent:
+            // AgentIsland 优先：只有 Agent 空闲且有运行中的服务器任务时自动切到 ServerIsland。
+            return !(serverBusy && !agentBusy)
+        case .remember:
+            // 记住上次：仅单侧在忙时自动切向忙碌一侧；两边都忙或都空闲时维持上次选择。
+            if serverBusy != agentBusy { return agentBusy }
+            return lastAgent
         }
     }
 

@@ -227,29 +227,33 @@ enum StatusBarWindow: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// 展开灵动岛时默认显示 ServerIsland 还是 AgentIsland。
+/// 启用 AgentIsland 时，默认优先打开 ServerIsland 还是 AgentIsland（或记住上次模式）。
 enum IslandStartMode: String, Codable, CaseIterable, Identifiable {
-    case auto
-    case remember
     case server
     case agent
+    case remember
 
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .auto: return L("自动（空闲且有活跃 Agent 时进 AgentIsland）", "Automatic (AgentIsland when idle & agents active)")
+        case .server: return L("优先 ServerIsland", "Prefer ServerIsland")
+        case .agent: return L("优先 AgentIsland", "Prefer AgentIsland")
         case .remember: return L("记住上次模式", "Remember Last Mode")
-        case .server: return L("始终 ServerIsland", "Always ServerIsland")
-        case .agent: return L("始终 AgentIsland", "Always AgentIsland")
         }
     }
     var shortLabel: String {
         switch self {
-        case .auto: return L("自动", "Automatic")
+        case .server: return L("ServerIsland 优先", "Prefer ServerIsland")
+        case .agent: return L("AgentIsland 优先", "Prefer AgentIsland")
         case .remember: return L("记住上次", "Remember Last")
-        case .server: return L("始终 ServerIsland", "Always ServerIsland")
-        case .agent: return L("始终 AgentIsland", "Always AgentIsland")
         }
+    }
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        // 旧版配置里的 "auto" 自动迁移为默认优先 ServerIsland（是否自动切换由 agentAutoSwitch 独立控制）。
+        if raw == "auto" { self = .server; return }
+        self = Self(rawValue: raw) ?? .server
     }
 }
 
@@ -514,7 +518,11 @@ struct AppSettings: Codable, Equatable {
     var statusBarPopupOnError = true
 
     private enum LegacyStatusBarKey: String, CodingKey { case statusBarMetric }
-    var islandStartMode: IslandStartMode = .auto
+    /// 是否启用 AgentIsland（关闭后隐藏所有 AgentIsland 入口并停止后台采集与桌面/推送提醒）。
+    var agentIslandEnabled = true
+    /// 优先的一侧没有运行中任务、而另一侧活跃时自动切换（默认关闭，仅手动点击切换）。
+    var agentAutoSwitch = false
+    var islandStartMode: IslandStartMode = .server
     var lastAgentMode = false
     /// 桌宠窗口在 macOS 桌面坐标中的位置。
     var macPetPosition: CGPoint?
@@ -571,7 +579,16 @@ struct AppSettings: Codable, Equatable {
     var workbenchTheme: WorkbenchTheme = .system
 
     var wantsAgentDesktopAlerts: Bool {
-        agentDesktopAlerts && (agentAlertAttention || agentAlertDone || agentAlertError)
+        agentIslandEnabled && agentDesktopAlerts && (agentAlertAttention || agentAlertDone || agentAlertError)
+    }
+
+    var wantsAgentPhonePush: Bool {
+        agentIslandEnabled && phonePush.wantsAgents
+    }
+
+    /// 桌面 AgentIsland 或外接副屏任一开启时才在远端采集 AI Agent 日志。
+    var wantsRemoteAgents: Bool {
+        agentIslandEnabled || usbDisplay
     }
 
     init() {}
@@ -609,7 +626,9 @@ struct AppSettings: Codable, Equatable {
         }
         statusBarWindow = try c.decodeIfPresent(StatusBarWindow.self, forKey: .statusBarWindow) ?? .today
         statusBarPopupOnError = try c.decodeIfPresent(Bool.self, forKey: .statusBarPopupOnError) ?? true
-        islandStartMode = try c.decodeIfPresent(IslandStartMode.self, forKey: .islandStartMode) ?? .auto
+        agentIslandEnabled = try c.decodeIfPresent(Bool.self, forKey: .agentIslandEnabled) ?? true
+        agentAutoSwitch = try c.decodeIfPresent(Bool.self, forKey: .agentAutoSwitch) ?? false
+        islandStartMode = try c.decodeIfPresent(IslandStartMode.self, forKey: .islandStartMode) ?? .server
         lastAgentMode = try c.decodeIfPresent(Bool.self, forKey: .lastAgentMode) ?? false
         macPetPosition = try c.decodeIfPresent(CGPoint.self, forKey: .macPetPosition)
         petStyle = try c.decodeIfPresent(PetStyle.self, forKey: .petStyle) ?? .voxel3d

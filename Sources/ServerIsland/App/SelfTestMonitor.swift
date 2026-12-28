@@ -604,22 +604,53 @@ enum SelfTestMonitor {
               && mergedPartial && mergedTps == localTps && mergedHasModelCost,
               "远端 Agent：与本机用量合并（partialCost、加权 tps、24h、Claude 窗口、保留模型费用）")
 
-        check(IslandLayout.prefersAgentMode(mode: .auto, lastAgent: false, running: 1, states: [.working]) == false
-              && IslandLayout.prefersAgentMode(mode: .auto, lastAgent: false, running: 0, states: [.working]) == true
-              && IslandLayout.prefersAgentMode(mode: .remember, lastAgent: true, running: 3, states: [.done]) == true
-              && IslandLayout.prefersAgentMode(mode: .remember, lastAgent: false, running: 0, states: [.working]) == false
-              && IslandLayout.prefersAgentMode(mode: .server, lastAgent: true, running: 0, states: [.attention]) == false
-              && IslandLayout.prefersAgentMode(mode: .agent, lastAgent: false, running: 5, states: []) == true,
-              "AgentIsland：展开默认模式（auto / remember / server / agent）")
+        check(IslandLayout.prefersAgentMode(enabled: false, mode: .agent, autoSwitch: true, lastAgent: true, running: 0, states: [.attention]) == false
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .server, autoSwitch: false, lastAgent: true, running: 0, states: [.attention]) == false
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .agent, autoSwitch: false, lastAgent: false, running: 5, states: []) == true
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .remember, autoSwitch: false, lastAgent: true, running: 3, states: [.done]) == true
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .remember, autoSwitch: false, lastAgent: false, running: 0, states: [.working]) == false
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .server, autoSwitch: true, lastAgent: false, running: 1, states: [.working]) == false
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .server, autoSwitch: true, lastAgent: false, running: 0, states: [.working]) == true
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .server, autoSwitch: true, lastAgent: false, running: 0, states: [.done]) == false
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .agent, autoSwitch: true, lastAgent: false, running: 1, states: [.working]) == true
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .agent, autoSwitch: true, lastAgent: false, running: 1, states: [.done]) == false
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .agent, autoSwitch: true, lastAgent: false, running: 0, states: [.done]) == true
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .remember, autoSwitch: true, lastAgent: true, running: 1, states: [.done]) == false
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .remember, autoSwitch: true, lastAgent: false, running: 0, states: [.working]) == true
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .remember, autoSwitch: true, lastAgent: true, running: 1, states: [.working]) == true
+              && IslandLayout.prefersAgentMode(enabled: true, mode: .remember, autoSwitch: true, lastAgent: false, running: 0, states: [.done]) == false,
+              "AgentIsland：总开关、默认优先（server / agent / remember）与空闲自动切换")
 
         do {
+            let def = try? JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+            let legacyAuto = try? JSONDecoder().decode(AppSettings.self, from: Data(#"{"islandStartMode":"auto"}"#.utf8))
+            var custom = AppSettings()
+            custom.agentIslandEnabled = false
+            custom.agentAutoSwitch = true
+            custom.islandStartMode = .agent
+            custom.agentDesktopAlerts = true
+            custom.phonePush.enabled = true
+            custom.phonePush.agents = true
+            let rt = (try? JSONEncoder().encode(custom)).flatMap { try? JSONDecoder().decode(AppSettings.self, from: $0) }
+            var withDisplay = custom
+            withDisplay.usbDisplay = true
+            check(def?.agentIslandEnabled == true && def?.agentAutoSwitch == false && def?.islandStartMode == .server
+                  && legacyAuto?.islandStartMode == .server && legacyAuto?.agentAutoSwitch == false
+                  && rt?.agentIslandEnabled == false && rt?.agentAutoSwitch == true && rt?.islandStartMode == .agent
+                  && !custom.wantsAgentDesktopAlerts && !custom.wantsAgentPhonePush && !custom.wantsRemoteAgents
+                  && withDisplay.wantsRemoteAgents,
+                  "AgentIsland：配置默认值、旧版 auto 兼容迁移与关闭总开关后的后台门控")
+
             var cur = AppSettings(), imp = AppSettings()
             cur.lastAgentMode = true
+            imp.agentIslandEnabled = false
+            imp.agentAutoSwitch = true
             imp.islandStartMode = .remember
             imp.lastAgentMode = false
             let applied = ConfigTransfer.apply(current: cur, imported: imp, mode: .replace)
-            check(applied.islandStartMode == .remember && applied.lastAgentMode == true,
-                  "设置导入导出：替换模式保留上次界面模式记忆")
+            check(applied.islandStartMode == .remember && applied.lastAgentMode == true
+                  && applied.agentIslandEnabled == false && applied.agentAutoSwitch == true,
+                  "设置导入导出：替换模式保留上次界面模式记忆并迁移 AgentIsland 开关")
         }
 
         // 本机直读兜底统计（无 CC Switch 数据库时直接读取 Claude / Codex 本地日志）。
@@ -1282,6 +1313,11 @@ enum SelfTestMonitor {
             let doneBlocked = events.isEmpty
             engine.emitAgentDesktopAlert(dummyErr)
             let errAllowed = events.count == 1 && events.first?.kind == .failed
+            events = []
+            store.settings.agentIslandEnabled = false
+            engine.emitAgentDesktopAlert(dummyErr)
+            let disabledBlocked = events.isEmpty
+            store.settings.agentIslandEnabled = true
             store.settings.agentDesktopAlerts = false
             store.settings.agentAlertDone = true
 
@@ -1295,7 +1331,7 @@ enum SelfTestMonitor {
             let stall2hFired = events.count == 1 && events.first?.jobID == "901"
             store.settings.alertStalled = false
             store.settings.stalledMinutes = 30
-            results.items.append((priceFixOK && doneBlocked && errAllowed && stall2hSilent && stall2hFired,
+            results.items.append((priceFixOK && doneBlocked && errAllowed && disabledBlocked && stall2hSilent && stall2hFired,
                                   "价格匹配（step-5 / 档位 / 总价回退 / rollups）、Agent 细粒度提醒与可调卡住阈值"))
 
             // 副屏通知去重（USB/BLE 握手、服务器/本地 Agent/远端 Agent、失败回退、未转发事件、勿扰、静音）与细分 Tako 心情

@@ -92,7 +92,9 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
             L("给 AI", "For AI"), "sparkles"));
         var sc = Hue.For(job.State);
         trailing.Children.Add(Capsule(T(job.State.Label(), 10, FontWeight.Bold, sc), sc.WithAlpha(0.15), 7, 2.5));
-        trailing.Children.Add(IconButton("refresh", L("刷新详情", "Refresh details"), () => _ = LoadDetail(host, job, s), spinning: s.Loading));
+        bool spinning = s.Loading || engine.Snapshots.GetValueOrDefault(host.Id)?.IsRefreshing == true;
+        trailing.Children.Add(IconButton("refresh", L("刷新任务状态、详情与曲线", "Refresh job status, details & curves"),
+            () => _ = RefreshDetail(host, job, s), spinning: spinning));
         var header = PageHeader(job.Name, $"{host.DisplayName} · {kindText}" + (stillListed ? "" : L(" · 已不在列表中", " · no longer listed")), BackFromJob, trailing);
 
         if (job.Array is { } a)
@@ -132,6 +134,14 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
 
     public static bool PreviewMode => Preview.PreviewRenderer.Active;
 
+    RemoteJob LiveJob(Guid hostId, RemoteJob fallback)
+    {
+        var snap = engine.Snapshots.GetValueOrDefault(hostId);
+        return snap?.Jobs.FirstOrDefault(x => x.Id == fallback.Id)
+            ?? snap?.Jobs.Where(x => x.Array != null).SelectMany(x => x.Array!.Running).FirstOrDefault(x => x.Id == fallback.Id)
+            ?? fallback;
+    }
+
     async Task DetailLoop(HostConfig host, RemoteJob job, JobDetailState s)
     {
         // 打开期间每 4 秒刷新一次日志末尾；曲线（增量）每 20 秒一次。离开页面自动停止。
@@ -139,26 +149,60 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
         while (!s.Disposed)
         {
             await LoadDetail(host, job, s);
-            var live = engine.Snapshots.GetValueOrDefault(host.Id)?.Jobs.FirstOrDefault(x => x.Id == job.Id) ?? job;
-            if (tick % 5 == 0 && live.App is { } app && AppCurves.SourcesFor(app).Count > 0)
-            {
-                var c = await engine.FetchCurves(host, app);
-                if (!s.Disposed) { s.Curves = c; st.RequestRebuild(); }
-            }
+            if (tick % 5 == 0)
+                await LoadCurves(host, job, s);
             tick++;
             try { await Task.Delay(4000, s.Token); } catch { return; }
         }
     }
 
+    async Task RefreshDetail(HostConfig host, RemoteJob job, JobDetailState s)
+    {
+        if (PreviewMode) return;
+        // 同时刷新该服务器快照（更新进度、Loss、状态、费用与数组元素）以及详情日志与曲线。
+        engine.Refresh(host.Id);
+        if (job.Array != null) { st.RequestRebuild(); return; }
+        await LoadDetail(host, job, s);
+        await LoadCurves(host, job, s);
+    }
+
     async Task LoadDetail(HostConfig host, RemoteJob job, JobDetailState s)
     {
+        s.LoadingCount++;
         s.Loading = true;
         st.RequestRebuild();
-        var d = await engine.FetchDetail(host, job);
-        if (s.Disposed) return;
-        s.Detail = d;
-        s.Loading = false;
+        try
+        {
+            var d = await engine.FetchDetail(host, LiveJob(host.Id, job));
+            if (s.Disposed) return;
+            s.Detail = d;
+        }
+        finally
+        {
+            s.LoadingCount = Math.Max(0, s.LoadingCount - 1);
+            s.Loading = s.LoadingCount > 0;
+            if (!s.Disposed) st.RequestRebuild();
+        }
+    }
+
+    async Task LoadCurves(HostConfig host, RemoteJob job, JobDetailState s)
+    {
+        var live = LiveJob(host.Id, job);
+        if (live.App is not { } app || AppCurves.SourcesFor(app).Count == 0) return;
+        s.LoadingCount++;
+        s.Loading = true;
         st.RequestRebuild();
+        try
+        {
+            var c = await engine.FetchCurves(host, app);
+            if (!s.Disposed) s.Curves = c;
+        }
+        finally
+        {
+            s.LoadingCount = Math.Max(0, s.LoadingCount - 1);
+            s.Loading = s.LoadingCount > 0;
+            if (!s.Disposed) st.RequestRebuild();
+        }
     }
 
     /// 计算软件识别到的信息，排在服务器字段前面。

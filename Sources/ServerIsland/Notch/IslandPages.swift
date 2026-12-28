@@ -159,11 +159,22 @@ struct JobDetailPage: View {
     }
 
     @State private var detail: JobDetail?
-    @State private var loading = false
+    @State private var loadingCount = 0
     @State private var showStderr = false
     @State private var stage: CancelStage = .idle
     @State private var expandedChart: Int?
     @State private var curves: [AppCurve] = []
+
+    private var isLoading: Bool {
+        loadingCount > 0 || engine.snapshots[host.id]?.isRefreshing == true
+    }
+
+    private var liveJob: RemoteJob {
+        let snap = engine.snapshots[host.id]
+        return snap?.jobs.first { $0.id == job.id }
+            ?? snap?.jobs.compactMap(\.array).flatMap(\.running).first { $0.id == job.id }
+            ?? job
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -192,8 +203,10 @@ struct JobDetailPage: View {
                                        "Copy diagnostics (job info, solver progress, and log tail) to paste into an AI assistant"),
                                label: L("给 AI", "For AI"), icon: "sparkles")
                     stateChip
-                    IslandIconButton(systemName: "arrow.clockwise", help: L("刷新详情", "Refresh details"), spinning: loading) {
-                        Task { await load() }
+                    IslandIconButton(systemName: "arrow.clockwise",
+                                     help: L("刷新任务状态、详情与曲线", "Refresh job status, details & curves"),
+                                     spinning: isLoading) {
+                        Task { await refreshNow() }
                     }
                 }
             }
@@ -233,16 +246,18 @@ struct JobDetailPage: View {
             if let previewStage { stage = previewStage }
             if !preloadedCurves.isEmpty { curves = preloadedCurves; expandedChart = previewExpandedChart }
         }
+        .onChange(of: job.app?.dir) { _, dir in
+            guard preloaded == nil, job.array == nil, dir != nil else { return }
+            Task { await loadCurves() }
+        }
         .task(id: job.id) {
             guard preloaded == nil, job.array == nil else { return }
             // 打开期间每 4 秒刷新一次日志末尾；曲线（增量）每 20 秒一次。离开页面自动停止。
             var tick = 0
             while !Task.isCancelled {
                 await load()
-                let live = engine.snapshots[host.id]?.jobs.first { $0.id == job.id } ?? job
-                if tick % 5 == 0, let app = live.app, !AppCurves.sources(for: app).isEmpty {
-                    let c = await engine.fetchCurves(host: host, app: app)
-                    if c != curves { curves = c }
+                if tick % 5 == 0 {
+                    await loadCurves()
                 }
                 tick += 1
                 try? await Task.sleep(for: .seconds(4))
@@ -250,11 +265,28 @@ struct JobDetailPage: View {
         }
     }
 
+    private func refreshNow() async {
+        guard preloaded == nil else { return }
+        // 同时刷新该服务器快照（更新进度、Loss、状态、费用与数组元素）以及详情日志与曲线。
+        engine.refresh(host.id)
+        guard job.array == nil else { return }
+        await load()
+        await loadCurves()
+    }
+
     private func load() async {
-        loading = true
-        let d = await engine.fetchDetail(host: host, job: job)
+        loadingCount += 1
+        defer { loadingCount = max(0, loadingCount - 1) }
+        let d = await engine.fetchDetail(host: host, job: liveJob)
         if detail != d { detail = d }
-        loading = false
+    }
+
+    private func loadCurves() async {
+        guard let app = liveJob.app, !AppCurves.sources(for: app).isEmpty else { return }
+        loadingCount += 1
+        defer { loadingCount = max(0, loadingCount - 1) }
+        let c = await engine.fetchCurves(host: host, app: app)
+        if c != curves { curves = c }
     }
 
     private var stateChip: some View {

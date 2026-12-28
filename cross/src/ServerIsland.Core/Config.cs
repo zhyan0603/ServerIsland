@@ -82,8 +82,29 @@ public enum PetStyle { Voxel3d, Flat2d }
 /// 桌面小章鱼窗口尺寸。
 public enum PetSize { Small, Medium, Large }
 
-/// 展开灵动岛时默认显示 ServerIsland 还是 AgentIsland。
-public enum IslandStartMode { Auto, Remember, Server, Agent }
+/// 启用 AgentIsland 时，默认优先打开 ServerIsland 还是 AgentIsland（或记住上次模式）。
+/// 旧版配置里的 "auto" 会在反序列化时自动兼容回退为 Server。
+[JsonConverter(typeof(IslandStartModeConverter))]
+public enum IslandStartMode { Server, Agent, Remember }
+
+public sealed class IslandStartModeConverter : JsonConverter<IslandStartMode>
+{
+    public override IslandStartMode Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            var raw = reader.GetString();
+            if (string.Equals(raw, "auto", StringComparison.OrdinalIgnoreCase)) return IslandStartMode.Server;
+            if (Enum.TryParse<IslandStartMode>(raw, ignoreCase: true, out var mode)) return mode;
+        }
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var n) && Enum.IsDefined(typeof(IslandStartMode), n))
+            return (IslandStartMode)n;
+        return IslandStartMode.Server;
+    }
+
+    public override void Write(Utf8JsonWriter writer, IslandStartMode value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(JsonNamingPolicy.CamelCase.ConvertName(value.ToString()));
+}
 
 /// SSH 实现：系统 ssh（支持 ControlMaster 的平台）或内置的 SSH.NET（Windows 默认）。
 public enum SshBackend { Auto, OpenSsh, Managed }
@@ -263,18 +284,16 @@ public static class EnumLabels
 
     public static string Label(this IslandStartMode m) => m switch
     {
-        IslandStartMode.Auto => L("自动（空闲且有活跃 Agent 时进 AgentIsland）", "Automatic (AgentIsland when idle & agents active)"),
-        IslandStartMode.Remember => L("记住上次模式", "Remember Last Mode"),
-        IslandStartMode.Server => L("始终 ServerIsland", "Always ServerIsland"),
-        _ => L("始终 AgentIsland", "Always AgentIsland"),
+        IslandStartMode.Server => L("优先 ServerIsland", "Prefer ServerIsland"),
+        IslandStartMode.Agent => L("优先 AgentIsland", "Prefer AgentIsland"),
+        _ => L("记住上次模式", "Remember Last Mode"),
     };
 
     public static string ShortLabel(this IslandStartMode m) => m switch
     {
-        IslandStartMode.Auto => L("自动", "Automatic"),
-        IslandStartMode.Remember => L("记住上次", "Remember Last"),
-        IslandStartMode.Server => L("始终 ServerIsland", "Always ServerIsland"),
-        _ => L("始终 AgentIsland", "Always AgentIsland"),
+        IslandStartMode.Server => L("ServerIsland 优先", "Prefer ServerIsland"),
+        IslandStartMode.Agent => L("AgentIsland 优先", "Prefer AgentIsland"),
+        _ => L("记住上次", "Remember Last"),
     };
 
     public static string Label(this SshBackend b) => b switch
@@ -475,6 +494,10 @@ public sealed class AppSettings : IJsonOnDeserialized
     public string Currency { get; set; } = "¥";
     /// 手机推送（企业微信群机器人）。key 只存凭据库，不在这里。
     public PhonePushSettings PhonePush { get; set; } = new();
+    /// 是否启用 AgentIsland（关闭后隐藏所有 AgentIsland 入口并停止后台采集与桌面/推送提醒）。
+    public bool AgentIslandEnabled { get; set; } = true;
+    /// 优先的一侧没有运行中任务、而另一侧活跃时自动切换（默认关闭，仅手动点击切换）。
+    public bool AgentAutoSwitch { get; set; }
     public bool AgentDesktopAlerts { get; set; }
     public bool AgentAlertAttention { get; set; } = true;
     public bool AgentAlertDone { get; set; } = true;
@@ -482,7 +505,10 @@ public sealed class AppSettings : IJsonOnDeserialized
     public int AgentDailyBudget { get; set; }
     public bool AgentSessionAlerts { get; set; }
     public bool AgentAlertError { get; set; } = true;
-    [JsonIgnore] public bool WantsAgentDesktopAlerts => AgentDesktopAlerts && (AgentAlertAttention || AgentAlertDone || AgentAlertError);
+    [JsonIgnore] public bool WantsAgentDesktopAlerts => AgentIslandEnabled && AgentDesktopAlerts && (AgentAlertAttention || AgentAlertDone || AgentAlertError);
+    [JsonIgnore] public bool WantsAgentPhonePush => AgentIslandEnabled && PhonePush.WantsAgents;
+    /// 桌面 AgentIsland 或外接副屏任一开启时才在远端采集 AI Agent 日志。
+    [JsonIgnore] public bool WantsRemoteAgents => AgentIslandEnabled || UsbDisplay;
 
     // —— 只有 Windows / Linux 版用到的设置 ——
     public DisplayMode DisplayMode { get; set; } = DisplayMode.Island;
@@ -498,7 +524,7 @@ public sealed class AppSettings : IJsonOnDeserialized
     public string? LegacyStatusBarMetric { get; set; }
     /// 工作台外观（默认跟随系统；刘海与桌宠始终深色）。
     public WorkbenchTheme WorkbenchTheme { get; set; } = WorkbenchTheme.System;
-    public IslandStartMode IslandStartMode { get; set; } = IslandStartMode.Auto;
+    public IslandStartMode IslandStartMode { get; set; } = IslandStartMode.Server;
     public bool LastAgentMode { get; set; }
     public SshBackend SshBackend { get; set; } = SshBackend.Auto;
     /// 桌面小章鱼的位置（物理像素，屏幕坐标）。
@@ -628,7 +654,7 @@ public static class Json
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         WriteIndented = true,
-        Converters = { new DisplayModeConverter(), new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        Converters = { new DisplayModeConverter(), new IslandStartModeConverter(), new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 

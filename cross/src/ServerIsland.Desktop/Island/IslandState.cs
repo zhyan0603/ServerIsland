@@ -130,8 +130,8 @@ public sealed class IslandState
     public Action Unpinned = () => { };
     public Action RequestRebuild = () => { };
 
-    public double ContentHeight(List<(HostConfig Host, HostSnapshot Snap)> hosts, bool fold) =>
-        IsAgentMode ? IslandLayout.AgentHeight :
+    public double ContentHeight(List<(HostConfig Host, HostSnapshot Snap)> hosts, bool fold, bool agentEnabled = true) =>
+        agentEnabled && IsAgentMode ? IslandLayout.AgentHeight :
         Page.Kind == PageKind.List ? IslandLayout.ContentHeight(hosts, fold, ShowIdle) : IslandLayout.PageHeight;
 
     public T StateFor<T>(Func<T> create) where T : PageStateBase
@@ -158,6 +158,7 @@ public sealed class JobDetailState : PageStateBase
 {
     public JobDetail? Detail;
     public bool Loading;
+    public int LoadingCount;
     public bool ShowStderr;
     /// 详情页的小曲线（VASP 结构优化有能量和最大力两张，并排显示）。
     public List<AppCurve> Curves = [];

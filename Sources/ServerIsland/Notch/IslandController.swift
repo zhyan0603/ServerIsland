@@ -346,15 +346,17 @@ final class IslandController {
             return item
         }
         menu.addItem(addItem(L("打开工作台", "Open Workbench")) { [weak self] in self?.vm.openWorkbench() })
-        let nextAgent = !vm.isAgentMode
-        menu.addItem(addItem(nextAgent ? L("切换到 AgentIsland", "Switch to AgentIsland")
-                                       : L("切换到 ServerIsland", "Switch to ServerIsland")) { [weak self] in
-            guard let self else { return }
-            self.vm.page = .list
-            self.vm.isAgentMode = nextAgent
-            self.vm.pinned = true
-            self.setHovering(true, keepAgentMode: true)
-        })
+        if store.settings.agentIslandEnabled {
+            let nextAgent = !vm.isAgentMode
+            menu.addItem(addItem(nextAgent ? L("切换到 AgentIsland", "Switch to AgentIsland")
+                                           : L("切换到 ServerIsland", "Switch to ServerIsland")) { [weak self] in
+                guard let self, self.store.settings.agentIslandEnabled else { return }
+                self.vm.page = .list
+                self.vm.isAgentMode = nextAgent
+                self.vm.pinned = true
+                self.setHovering(true, keepAgentMode: true)
+            })
+        }
         menu.addItem(addItem(L("立即刷新", "Refresh Now")) { [weak self] in self?.engine.refreshAll() })
         menu.addItem(addItem(L("摸一摸 Tako", "Pet Tako")) { [weak self] in
             self?.petMotion.poke(spin: true, showHeart: true)
@@ -450,7 +452,9 @@ final class IslandController {
     /// 当前形状在屏幕上的矩形。
     private func shapeRect(for mode: IslandMode) -> NSRect {
         let g = vm.geometry
-        let spec = IslandLayout.spec(mode: mode, geometry: g, contentHeight: vm.contentHeight(engine.cardHosts, fold: store.settings.foldIdleHosts))
+        let spec = IslandLayout.spec(mode: mode, geometry: g,
+                                     contentHeight: vm.contentHeight(engine.cardHosts, fold: store.settings.foldIdleHosts,
+                                                                     agentEnabled: store.settings.agentIslandEnabled))
         if vm.floating, let frame = panel?.frame {
             return NSRect(x: frame.midX - spec.size.width / 2,
                           y: vm.anchorBottom ? frame.minY : frame.maxY - spec.size.height,
@@ -520,7 +524,14 @@ final class IslandController {
 
     func closeForWorkbench() { setHovering(false) }
 
+    func disableAgentMode() {
+        guard vm.isAgentMode else { return }
+        vm.isAgentMode = false
+        vm.page = .list
+    }
+
     func openAgentMode() {
+        guard store.settings.agentIslandEnabled else { return }
         if store.settings.displayMode == .statusBar {
             store.settings.displayMode = .island
             applyDisplayMode(.island)
@@ -535,19 +546,22 @@ final class IslandController {
         collapseWork?.cancel(); collapseWork = nil
         expandWork?.cancel(); expandWork = nil
         guard vm.hovering != on else {
-            if on && keepAgentMode { vm.isAgentMode = true }
+            if on && keepAgentMode && store.settings.agentIslandEnabled { vm.isAgentMode = true }
             return
         }
         // 弹窗期间悬停展开：直接跳到触发该提醒的上下文（Agent 提醒进 AgentIsland → 会话页，服务器提醒进 ServerIsland）。
         let activeEvent = on ? engine.currentEvent : nil
         if on && !keepAgentMode {
             if let ev = activeEvent {
-                vm.isAgentMode = ev.isAgent
-                if ev.isAgent { vm.agentTab = .sessions }
+                let openAgent = ev.isAgent && store.settings.agentIslandEnabled
+                vm.isAgentMode = openAgent
+                if openAgent { vm.agentTab = .sessions }
                 else { vm.page = .list }
             } else {
                 vm.isAgentMode = IslandLayout.prefersAgentMode(engine: engine, settings: store.settings)
             }
+        } else if on && !store.settings.agentIslandEnabled {
+            vm.isAgentMode = false
         }
         vm.hovering = on
         if !on { vm.page = .list; vm.agentTab = .usage; vm.pinned = false; vm.showIdle = false }

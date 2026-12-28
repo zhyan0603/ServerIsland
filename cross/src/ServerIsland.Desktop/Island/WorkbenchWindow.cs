@@ -230,11 +230,16 @@ public sealed class WorkbenchWindow : Window
                 case Key.D2: Jobs(new()); e.Handled = true; return;
                 case Key.D3: Jobs(new(Timeline: true)); e.Handled = true; return;
                 case Key.D4: Jobs(new(Focus: true)); e.Handled = true; return;
-                case Key.D5: SelectMode(true); e.Handled = true; return;
+                case Key.D5 when _store.Settings.AgentIslandEnabled: SelectMode(true); e.Handled = true; return;
                 case Key.D6 when _store.Settings.BillingEnabled:
                     SelectMode(false); State.Page = new IslandPage(PageKind.Costs); e.Handled = true; return;
             }
         }
+    }
+
+    public void DisableAgentMode()
+    {
+        if (State.IsAgentMode) SelectMode(false);
     }
 
     public void SelectMode(bool agent, Guid? host = null)
@@ -245,7 +250,7 @@ public sealed class WorkbenchWindow : Window
         State.JobsInitialHistory = false;
         State.ReturnPage = null;
         State.Page = IslandPage.List;
-        State.SelectAgentMode(agent);
+        State.SelectAgentMode(agent && _store.Settings.AgentIslandEnabled);
         State.ListOffset = default;
         State.ExpandedAgentSessions = _beforeSearch = null;
         State.WorkbenchQuery = "";
@@ -287,7 +292,7 @@ public sealed class WorkbenchWindow : Window
         if ((State.WorkbenchHost is Guid id && all.All(h => h.Host.Id != id)) ||
             (State.Page.Host != Guid.Empty && all.All(h => h.Host.Id != State.Page.Host))) SelectMode(false);
         var hosts = all.Where(h => State.WorkbenchHost == null || h.Host.Id == State.WorkbenchHost).ToList();
-        bool agent = State.IsAgentMode;
+        bool agent = _store.Settings.AgentIslandEnabled && State.IsAgentMode;
         bool schedule = IsSchedulePage;
         Title = L("工作台", "Workbench") + " — ServerIsland";
         Background = Hue.Canvas.B();
@@ -466,13 +471,14 @@ public sealed class WorkbenchWindow : Window
             }.Tip(hint);
         }
         var list = V(4, Nav("ServerIsland", "server", !agent && State.Page.Kind == PageKind.List && State.WorkbenchHost == null,
-                () => SelectMode(false), hosts.Sum(x => x.Snap.RunningCount), pending: hosts.Sum(x => x.Snap.PendingCount)),
-            Nav("AgentIsland", "wand", agent, () => SelectMode(true),
-                _engine.AllAgentSessions.Count(s => s.State == AgentState.Attention), Hue.Amber),
-            Section(L("任务", "Jobs")),
-            Nav(L("全部任务", "All Jobs"), "list", jobs && !State.Jobs.Timeline && !State.Jobs.Focus, () => Jobs(new())),
-            Nav(L("预计完成", "Finish Schedule"), "calendar", jobs && State.Jobs.Timeline, () => Jobs(new(Timeline: true))),
-            Nav(L("需要关注", "Needs Attention"), "warning", jobs && State.Jobs.Focus, () => Jobs(new(Focus: true)), _engine.FocusItems().Count, Hue.Amber));
+                () => SelectMode(false), hosts.Sum(x => x.Snap.RunningCount), pending: hosts.Sum(x => x.Snap.PendingCount)));
+        if (_store.Settings.AgentIslandEnabled)
+            list.Children.Add(Nav("AgentIsland", "wand", agent, () => SelectMode(true),
+                _engine.AllAgentSessions.Count(s => s.State == AgentState.Attention), Hue.Amber));
+        list.Children.Add(Section(L("任务", "Jobs")));
+        list.Children.Add(Nav(L("全部任务", "All Jobs"), "list", jobs && !State.Jobs.Timeline && !State.Jobs.Focus, () => Jobs(new())));
+        list.Children.Add(Nav(L("预计完成", "Finish Schedule"), "calendar", jobs && State.Jobs.Timeline, () => Jobs(new(Timeline: true))));
+        list.Children.Add(Nav(L("需要关注", "Needs Attention"), "warning", jobs && State.Jobs.Focus, () => Jobs(new(Focus: true)), _engine.FocusItems().Count, Hue.Amber));
         if (_store.Settings.BillingEnabled)
             list.Children.Add(Nav(L("费用", "Costs"), Billing.IconFor(_store.Settings.Currency), State.Page.Kind == PageKind.Costs,
                 () => { SelectMode(false); State.Page = new IslandPage(PageKind.Costs); }));

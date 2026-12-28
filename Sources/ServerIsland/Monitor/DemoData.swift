@@ -6,6 +6,7 @@ import Foundation
 enum DemoData {
     static func settings() -> AppSettings {
         var s = AppSettings()
+        s.agentIslandEnabled = true
         var a = HostConfig(alias: "hpc-login", displayName: L("HPC 集群", "HPC Cluster"), kind: .slurm)
         a.auth = .interactive
         a.readRemoteAgents = true

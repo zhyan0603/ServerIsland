@@ -122,22 +122,49 @@ public static class IslandLayout
         _ => engine.TotalRunning + engine.TotalPending > 0 || engine.HasProblem,
     };
 
+    /// 是否有正在运行或等待确认的 Agent 会话。
+    public static bool HasActiveAgents(IEnumerable<AgentState> states) =>
+        states.Any(s => s is AgentState.Working or AgentState.Attention);
+
     public static bool PrefersAgentMode(int running, IEnumerable<AgentState> states) =>
-        running == 0 && states.Any(s => s is AgentState.Working or AgentState.Attention);
+        running == 0 && HasActiveAgents(states);
 
     public static bool PrefersAgentMode(MonitorEngine engine) =>
-        PrefersAgentMode(engine.TotalRunning, engine.AllAgentSessions.Select(s => s.State));
+        PrefersAgentMode(engine, engine.Store.Settings);
 
     public static bool PrefersAgentMode(MonitorEngine engine, AppSettings settings) =>
-        PrefersAgentMode(settings.IslandStartMode, settings.LastAgentMode, engine.TotalRunning, engine.AllAgentSessions.Select(s => s.State));
+        PrefersAgentMode(settings.AgentIslandEnabled, settings.IslandStartMode, settings.AgentAutoSwitch,
+            settings.LastAgentMode, engine.TotalRunning, engine.AllAgentSessions.Select(s => s.State));
 
-    public static bool PrefersAgentMode(IslandStartMode mode, bool lastAgent, int running, IEnumerable<AgentState> states) => mode switch
+    public static bool PrefersAgentMode(bool enabled, IslandStartMode mode, bool autoSwitch,
+        bool lastAgent, int running, IEnumerable<AgentState> states)
     {
-        IslandStartMode.Auto => PrefersAgentMode(running, states),
-        IslandStartMode.Remember => lastAgent,
-        IslandStartMode.Server => false,
-        _ => true,
-    };
+        if (!enabled) return false;
+        bool serverBusy = running > 0;
+        bool agentBusy = HasActiveAgents(states);
+        if (!autoSwitch)
+        {
+            return mode switch
+            {
+                IslandStartMode.Server => false,
+                IslandStartMode.Agent => true,
+                _ => lastAgent,
+            };
+        }
+        return mode switch
+        {
+            // ServerIsland 优先：只有服务器空闲且有活跃 Agent 时自动切到 AgentIsland。
+            IslandStartMode.Server => !serverBusy && agentBusy,
+            // AgentIsland 优先：只有 Agent 空闲且有运行中的服务器任务时自动切到 ServerIsland。
+            IslandStartMode.Agent => !(serverBusy && !agentBusy),
+            // 记住上次：仅单侧在忙时自动切向忙碌一侧；两边都忙或都空闲时维持上次选择。
+            _ => serverBusy != agentBusy ? agentBusy : lastAgent,
+        };
+    }
+
+    public static bool PrefersAgentMode(IslandStartMode mode, bool lastAgent, int running, IEnumerable<AgentState> states,
+        bool enabled = true, bool autoSwitch = false) =>
+        PrefersAgentMode(enabled, mode, autoSwitch, lastAgent, running, states);
 
     public static IslandMode Mode(bool hovering, MonitorEngine engine, CollapsedStyle style, bool? agentMode = null)
     {

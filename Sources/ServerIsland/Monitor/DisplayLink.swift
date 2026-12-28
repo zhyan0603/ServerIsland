@@ -138,7 +138,8 @@ final class DisplayLink: ObservableObject {
         agents.onAlert = { [weak self] s in
             self?.sendAgentAlert(s)
         }
-        store.$settings.map { $0.phonePush.wantsAgents || $0.wantsAgentDesktopAlerts }.removeDuplicates()
+        store.$settings.map { ($0.agentIslandEnabled, $0.wantsAgentPhonePush, $0.wantsAgentDesktopAlerts) }
+            .removeDuplicates { $0 == $1 }
             .sink { [weak self] _ in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.updateAgentMonitor() } }
             }
@@ -161,7 +162,9 @@ final class DisplayLink: ObservableObject {
 
     private func updateAgentMonitor() {
         guard !engine.demo else { return }
-        if linked || agentPageVisible || agentIslandActive || store.settings.wantsAgentDesktopAlerts || store.settings.phonePush.wantsAgents {
+        let desktopWants = store.settings.agentIslandEnabled
+            && (agentPageVisible || agentIslandActive || store.settings.wantsAgentDesktopAlerts || store.settings.wantsAgentPhonePush)
+        if linked || desktopWants {
             agents.start()
         } else {
             agents.stop()

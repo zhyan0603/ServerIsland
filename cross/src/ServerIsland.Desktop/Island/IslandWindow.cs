@@ -300,7 +300,7 @@ public sealed class IslandWindow : Window
         if (!Floating && _surface.AnchorBottom) Reposition();
         var hosts = _engine.CardHosts;
         var mode = CurrentMode();
-        var contentHeight = State.ContentHeight(hosts, _store.Settings.FoldIdleHosts);
+        var contentHeight = State.ContentHeight(hosts, _store.Settings.FoldIdleHosts, _store.Settings.AgentIslandEnabled);
         var spec = IslandLayout.Spec(mode, State.Geometry, contentHeight, Floating);
         bool modeChanged = mode != _mode;
         bool toastChanged = mode == IslandMode.Toast && _engine.CurrentEvent?.Id != _toastId;
@@ -454,13 +454,20 @@ public sealed class IslandWindow : Window
         _collapseTimer = null;
     }
 
+    public void DisableAgentMode()
+    {
+        if (!State.IsAgentMode) return;
+        State.SelectAgentMode(false);
+        Rebuild();
+    }
+
     public void SetHovering(bool on, bool keepAgentMode = false)
     {
         CancelCollapse();
         CancelExpand();
         if (State.Hovering == on)
         {
-            if (on && keepAgentMode) { State.SelectAgentMode(true); Rebuild(); }
+            if (on && keepAgentMode && _store.Settings.AgentIslandEnabled) { State.SelectAgentMode(true); Rebuild(); }
             return;
         }
         State.Hovering = on;
@@ -479,13 +486,18 @@ public sealed class IslandWindow : Window
             {
                 if (activeEvent != null)
                 {
-                    State.SelectAgentMode(activeEvent.IsAgent);
-                    if (activeEvent.IsAgent) State.AgentSessionsTab = true;
+                    bool openAgent = activeEvent.IsAgent && _store.Settings.AgentIslandEnabled;
+                    State.SelectAgentMode(openAgent);
+                    if (openAgent) State.AgentSessionsTab = true;
                 }
                 else
                 {
                     State.SelectAgentMode(IslandLayout.PrefersAgentMode(_engine, _store.Settings));
                 }
+            }
+            else if (!_store.Settings.AgentIslandEnabled)
+            {
+                State.SelectAgentMode(false);
             }
             _engine.DismissEvent();
         }
@@ -496,6 +508,7 @@ public sealed class IslandWindow : Window
 
     public void OpenAgentMode()
     {
+        if (!_store.Settings.AgentIslandEnabled) return;
         if (StatusBarMode)
         {
             _statusHideTimer?.Dispose();

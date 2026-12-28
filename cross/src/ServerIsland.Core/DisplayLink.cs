@@ -148,14 +148,18 @@ public sealed class DisplayLink
     FileSystemWatcher? _watcher;
 
     /// 有页面或提醒使用时才读，启动时先静默加载现有会话。
-    bool AgentsWanted => !_engine.Demo && (Connected || _agentPageVisible || _agentIslandActive || _store.Settings.WantsAgentDesktopAlerts || _store.Settings.PhonePush.WantsAgents);
+    bool AgentsWanted => !_engine.Demo && (Connected || (_store.Settings.AgentIslandEnabled && (_agentPageVisible || _agentIslandActive || _store.Settings.WantsAgentDesktopAlerts || _store.Settings.WantsAgentPhonePush)));
     bool _agentPageVisible;
     bool _agentIslandActive;
 
     public void SetAgentIslandActive(bool active)
     {
         _agentIslandActive = active;
-        if (_started) PollAgents();
+        if (_started)
+        {
+            if (AgentsWanted) PollAgents();
+            else StopAgentsIfIdle();
+        }
     }
     public IReadOnlyList<AgentSession> AgentList => _agentList;
     public event Action? AgentListChanged;
@@ -501,7 +505,8 @@ public sealed class DisplayLink
         }
         if (!_store.Settings.UsbDisplay && _port != null) Disconnect("设置里关闭了副屏");
         UpdateBluetooth();
-        if (AgentsWanted != _agentsLive) PollAgents();
+        if (!AgentsWanted) StopAgentsIfIdle();
+        else if (!_agentsLive) PollAgents();
     }
 
     public void SendExtras(bool forceWeather)

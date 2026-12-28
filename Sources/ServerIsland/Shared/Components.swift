@@ -206,6 +206,7 @@ struct IslandIconButton: View {
                 .animation(spinning ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: spinning)
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(active ? activeTint.opacity(0.18) : (hovering ? Theme.surfaceStrong : Theme.surface)))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }

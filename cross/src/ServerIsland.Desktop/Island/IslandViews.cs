@@ -30,14 +30,16 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
 
     public Control Collapsed(bool? agentMode = null)
     {
-        bool showAgents = agentMode ?? IslandLayout.PrefersAgentMode(engine, store.Settings);
+        bool agentEnabled = store.Settings.AgentIslandEnabled;
+        bool showAgents = agentEnabled && (agentMode ?? IslandLayout.PrefersAgentMode(engine, store.Settings));
         int running = engine.TotalRunning, pending = engine.TotalPending;
-        var sessions = _pages.AgentSessions;
+        IReadOnlyList<AgentSession> sessions = agentEnabled ? _pages.AgentSessions : [];
         int attention = sessions.Count(s => s.State is AgentState.Attention or AgentState.Error);
         int working = sessions.Count(s => s.State == AgentState.Working);
-        long todayTokens = engine.Demo || Preview.PreviewRenderer.Active
-            ? (DemoData.AgentUsage["today"]?["tokens"]?.GetValue<long>() ?? 0)
-            : (engine.CachedTodayAgentTokens ?? 0);
+        long todayTokens = !agentEnabled ? 0
+            : engine.Demo || Preview.PreviewRenderer.Active
+                ? (DemoData.AgentUsage["today"]?["tokens"]?.GetValue<long>() ?? 0)
+                : (engine.CachedTodayAgentTokens ?? 0);
         var left = H(5, new PetView(showAgents ? engine.AgentPetMood : engine.PetMood,
             17, role: showAgents ? PetRole.Agent : PetRole.Server));
         if (showAgents ? attention > 0 : engine.FocusItems().Count > 0)
@@ -45,7 +47,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
         if (showAgents) left.Children.Add(T($"{working}", 12.5, FontWeight.SemiBold, working > 0 ? Hue.Mint : Hue.Secondary));
         else if (engine.HasProblem && running == 0) left.Children.Add(new Icon("exclamation", 11, LeftColor().B(), 3.2));
         else if (running > 0) left.Children.Add(T($"{running}", 12.5, FontWeight.SemiBold));
-        if (!showAgents && sessions.Any(s => s.State == AgentState.Attention))
+        if (!showAgents && agentEnabled && sessions.Any(s => s.State == AgentState.Attention))
             left.Children.Add(new Border { Width = 4, Height = 4, CornerRadius = new CornerRadius(2),
                 Background = Hue.Amber.B(), VerticalAlignment = VerticalAlignment.Center });
         left.HorizontalAlignment = HorizontalAlignment.Center;
@@ -168,8 +170,9 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
     public Control Expanded(double contentHeight, bool scrolls, double shapeWidth)
     {
         var hosts = engine.CardHosts;
+        bool isAgent = store.Settings.AgentIslandEnabled && st.IsAgentMode;
         Control body;
-        if (st.IsAgentMode) body = _pages.AgentsPage();
+        if (isAgent) body = _pages.AgentsPage();
         else if (st.Page.Kind != PageKind.List) body = Page();
         else if (hosts.Count == 0) body = EmptyState();
         else if (scrolls)
@@ -181,16 +184,16 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
             body = sv;
         }
         else body = Cards(hosts);
-        if (_previousMode != null && _previousMode != st.IsAgentMode && !Preview.PreviewRenderer.Active)
+        if (_previousMode != null && _previousMode != isAgent && !Preview.PreviewRenderer.Active)
         {
-            var shift = new TranslateTransform(st.IsAgentMode ? 12 : -12, 0);
+            var shift = new TranslateTransform(isAgent ? 12 : -12, 0);
             body.RenderTransform = shift;
             shift.Transitions = new Avalonia.Animation.Transitions {
                 new Avalonia.Animation.DoubleTransition { Property = TranslateTransform.XProperty, Duration = TimeSpan.FromMilliseconds(180) }
             };
             body.AttachedToVisualTree += (_, _) => shift.X = 0;
         }
-        _previousMode = st.IsAgentMode;
+        _previousMode = isAgent;
         body.Height = contentHeight;
         body.VerticalAlignment = VerticalAlignment.Top;
 
@@ -281,50 +284,86 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
         Control Summary(string icon, int value, Color c, string help) =>
             H(3, new Icon(icon, 9.5, (value > 0 ? c : Hue.Tertiary).B(), 2.8), T($"{value}", 11, FontWeight.SemiBold, value > 0 ? c : Hue.Tertiary)).Tip(help);
 
-        bool isAgent = st.IsAgentMode;
+        bool agentEnabled = store.Settings.AgentIslandEnabled;
+        bool isAgent = agentEnabled && st.IsAgentMode;
         var pet = new PetView(isAgent ? engine.AgentPetMood : engine.PetMood, 15, role: isAgent ? PetRole.Agent : PetRole.Server) { WaveUntil = st.WaveUntil };
-        Clickable? modeSwitch = null;
-        modeSwitch = new Clickable(() =>
+        Control titlePill;
+        if (agentEnabled)
         {
-            st.ToggleAgentMode();
-            if (!engine.Demo && !Preview.PreviewRenderer.Active)
+            Clickable? modeSwitch = null;
+            modeSwitch = new Clickable(() =>
             {
-                store.Settings.LastAgentMode = st.IsAgentMode;
-                store.Touch();
-            }
-        })
-        {
-            Child = H(5, pet, T(isAgent ? "AgentIsland" : "ServerIsland", 12.5, FontWeight.SemiBold),
-                new Icon("swap", 9, Hue.Secondary.B(), 2.8)),
-            Normal = Hue.Card,
-            CornerRadius = new CornerRadius(16),
-            BorderBrush = Hue.Hairline.B(),
-            BorderThickness = new Avalonia.Thickness(0.75),
-            Padding = new Thickness(8, 4),
-        };
-        modeSwitch.Tip(isAgent
-            ? L("切换到 ServerIsland（右键选默认模式）", "Switch to ServerIsland (right-click for default mode)")
-            : L("切换到 AgentIsland（右键选默认模式）", "Switch to AgentIsland (right-click for default mode)"));
-        modeSwitch.PointerPressed += (_, e) =>
-        {
-            if (!e.GetCurrentPoint(modeSwitch).Properties.IsRightButtonPressed) return;
-            e.Handled = true;
-            var entries = Enum.GetValues<IslandStartMode>().Select(m => new Menus.Entry(m.ShortLabel(), () =>
+                st.ToggleAgentMode();
+                if (!engine.Demo && !Preview.PreviewRenderer.Active)
+                {
+                    store.Settings.LastAgentMode = st.IsAgentMode;
+                    store.Touch();
+                }
+            })
             {
-                store.Settings.IslandStartMode = m;
-                if (m == IslandStartMode.Remember) store.Settings.LastAgentMode = st.IsAgentMode;
-                else if (m == IslandStartMode.Server) st.SelectAgentMode(false);
-                else if (m == IslandStartMode.Agent) st.SelectAgentMode(true);
-                store.Touch();
-                st.RequestRebuild();
-            }, store.Settings.IslandStartMode == m)).ToList();
-            Menus.Show(modeSwitch, entries, st);
-        };
-        var left = H(7, modeSwitch);
-        var waiting = _pages.AgentSessions.Count(s => s.State == AgentState.Attention);
+                Child = H(5, pet, T(isAgent ? "AgentIsland" : "ServerIsland", 12.5, FontWeight.SemiBold),
+                    new Icon("swap", 9, Hue.Secondary.B(), 2.8)),
+                Normal = Hue.Card,
+                CornerRadius = new CornerRadius(16),
+                BorderBrush = Hue.Hairline.B(),
+                BorderThickness = new Avalonia.Thickness(0.75),
+                Padding = new Thickness(8, 4),
+            };
+            modeSwitch.Tip(isAgent
+                ? L("切换到 ServerIsland（右键设置默认优先或关闭）", "Switch to ServerIsland (right-click for priority or to disable)")
+                : L("切换到 AgentIsland（右键设置默认优先或关闭）", "Switch to AgentIsland (right-click for priority or to disable)"));
+            modeSwitch.PointerPressed += (_, e) =>
+            {
+                if (!e.GetCurrentPoint(modeSwitch).Properties.IsRightButtonPressed) return;
+                e.Handled = true;
+                var entries = new List<Menus.Entry>
+                {
+                    new(L("空闲时自动切换", "Auto-Switch When Idle"), () =>
+                    {
+                        store.Settings.AgentAutoSwitch = !store.Settings.AgentAutoSwitch;
+                        store.Touch();
+                        st.RequestRebuild();
+                    }, store.Settings.AgentAutoSwitch),
+                    Menus.Sep,
+                };
+                entries.AddRange(Enum.GetValues<IslandStartMode>().Select(m => new Menus.Entry(m.ShortLabel(), () =>
+                {
+                    store.Settings.IslandStartMode = m;
+                    if (m == IslandStartMode.Remember) store.Settings.LastAgentMode = st.IsAgentMode;
+                    else if (!store.Settings.AgentAutoSwitch) st.SelectAgentMode(m == IslandStartMode.Agent);
+                    store.Touch();
+                    st.RequestRebuild();
+                }, store.Settings.IslandStartMode == m)));
+                entries.Add(Menus.Sep);
+                entries.Add(new(L("关闭 AgentIsland", "Disable AgentIsland"), () =>
+                {
+                    store.Settings.AgentIslandEnabled = false;
+                    st.SelectAgentMode(false);
+                    store.Touch();
+                    st.RequestRebuild();
+                }));
+                Menus.Show(modeSwitch, entries, st);
+            };
+            titlePill = modeSwitch;
+        }
+        else
+        {
+            titlePill = new Border
+            {
+                Child = H(5, pet, T("ServerIsland", 12.5, FontWeight.SemiBold)),
+                Background = Hue.Card.B(),
+                CornerRadius = new CornerRadius(16),
+                BorderBrush = Hue.Hairline.B(),
+                BorderThickness = new Avalonia.Thickness(0.75),
+                Padding = new Thickness(8, 4),
+            };
+        }
+        var left = H(7, titlePill);
+        IReadOnlyList<AgentSession> sessions = agentEnabled ? _pages.AgentSessions : [];
+        var waiting = sessions.Count(s => s.State == AgentState.Attention);
         if (isAgent)
         {
-            int working = _pages.AgentSessions.Count(s => s.State == AgentState.Working);
+            int working = sessions.Count(s => s.State == AgentState.Working);
             left.Children.Add(Summary("bolt", working, Hue.Mint, L("会话运行中", "Working sessions")).Margin(4, 0, 0, 0));
             if (waiting > 0)
                 left.Children.Add(Summary("warning", waiting, Hue.Amber, L($"{waiting} 个 Agent 会话待处理", $"{waiting} agent sessions need attention")));
@@ -338,7 +377,7 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
                 left.Children.Add(new Clickable(() => {
                     st.OpenAllJobs(); st.Jobs = new JobsFilter(Focus: true); st.RequestRebuild();
                 }) { Child = Summary("warningFill", alerts, Hue.Amber, L("需要关注", "Needs attention")) });
-            if (waiting > 0)
+            if (agentEnabled && waiting > 0)
                 left.Children.Add(new Border { Width = 5, Height = 5, CornerRadius = new CornerRadius(2.5),
                     Background = Hue.Amber.B(), VerticalAlignment = VerticalAlignment.Center }
                     .Tip(L($"{waiting} 个 Agent 会话待处理", $"{waiting} agent sessions need attention")));

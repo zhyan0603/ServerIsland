@@ -109,7 +109,10 @@ struct SettingsView: View {
                                        : L("任务结束推送到微信", "Job alerts to WeChat / WeCom"),
                                    symbol: "iphone.radiowaves.left.and.right", tint: .green)
                             .tag(SettingsPage.push)
-                        SidebarRow(title: L("Agent", "Agents"), subtitle: L("会话、钩子、桌面提醒", "Sessions, hooks, desktop alerts"),
+                        SidebarRow(title: L("Agent", "Agents"),
+                                   subtitle: store.settings.agentIslandEnabled
+                                       ? L("已开启 · 会话、用量、提醒", "On · sessions, usage, alerts")
+                                       : L("已关闭", "Off"),
                                    symbol: "terminal.fill", tint: .orange)
                             .tag(SettingsPage.agents)
                         // 外接副屏：只有在通用页底部打开以后才出现。
@@ -510,14 +513,6 @@ struct GeneralSettingsView: View {
                     ForEach(CollapsedStyle.allCases) { Text($0.label).tag($0) }
                 }
                 .disabled(store.settings.displayMode != .island)
-                Picker(selection: $store.settings.islandStartMode) {
-                    ForEach(IslandStartMode.allCases) { Text($0.shortLabel).tag($0) }
-                } label: {
-                    HelpLabel(L("展开默认模式", "Default Mode"),
-                              help: L("控制灵动岛展开和桌面小章鱼默认进入 ServerIsland 还是 AgentIsland。自动：所有服务器空闲且有 Agent 正在运行或待确认时进入 AgentIsland；也可固定在某一侧，或记住上次切换的模式。在刘海标题按钮上右键可快速切换。",
-                                      "Choose whether the island and desktop pet open in ServerIsland or AgentIsland. Automatic switches to AgentIsland when all servers are idle and agents are active. Right-click the island title pill to switch anytime."))
-                }
-                .disabled(store.settings.displayMode == .statusBar)
                 Picker(selection: $store.settings.islandScreen) {
                     ForEach(screenChoices, id: \.value) { Text($0.label).tag($0.value) }
                 } label: {

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.8.2 — 2026-12-28
+
+- **AgentIsland master toggle, default priority & auto-switch control (macOS, Windows & Linux)**:
+  - Turn **AgentIsland** on or off in *Settings → Agents* (or via the island title pill right-click menu). When disabled, all AgentIsland entry points (island switch pill, collapsed wings / header dots, desktop pet menu, menu bar / tray items, Workbench sidebar & `⌘/Ctrl+5`, remote agent toggle, and Agent phone push) are hidden and local/remote background polling and alerts stop completely while preserving existing hooks and preferences.
+  - Added **Default Priority** (`Prefer ServerIsland` by default, `Prefer AgentIsland`, or `Remember Last`) and a separate **Auto-Switch When Idle** toggle (off by default; legacy `"auto"` configs migrate safely to `Prefer ServerIsland` with auto-switch off).
+- **Job Details refresh button fix (macOS, Windows & Linux)**: clicking the refresh button on a job's details page now also refreshes that server's snapshot (updating solver progress, Loss, ETA, status, costs, and job array elements) and reloads loss/energy curves immediately, and fixes live array-element lookup.
+
 ## v0.8.1 — 2026-12-27
 
 - **macOS notch symmetry fix**: removed the automatic left-shift collapsed layout so the collapsed island always stays symmetrically centered around the hardware notch instead of falsely shifting left due to macOS status-bar layer windows.

@@ -10,7 +10,7 @@ public static class DemoData
 {
     public static AppSettings Settings()
     {
-        var s = new AppSettings();
+        var s = new AppSettings { AgentIslandEnabled = true };
         var a = new HostConfig("hpc-login", L("HPC 集群", "HPC Cluster"), HostKind.Slurm)
         {
             Auth = AuthMode.Interactive,

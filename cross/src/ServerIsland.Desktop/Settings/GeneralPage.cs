@@ -249,10 +249,6 @@ public sealed class GeneralPage(SettingsWindow window, SettingsKit k, ConfigStor
         col.Children.Add(k.Section(L("刘海", "Island"), "display", Color.Parse("#5E5CE6"), [
             k.Row(L("收起时", "When Collapsed"), L("灵动岛收起时两侧小翅膀的显示方式；从不显示时只在屏幕顶端留一条细把手。", "What the collapsed island shows; with Never only a thin handle stays at the top edge."),
                 collapsedCombo),
-            k.Row(L("展开默认模式", "Default Mode"),
-                L("控制灵动岛展开和桌面小章鱼默认进入 ServerIsland 还是 AgentIsland。自动：所有服务器空闲且有 Agent 正在运行或待确认时进入 AgentIsland；也可固定在某一侧，或记住上次切换的模式。在标题按钮上右键可快速切换。",
-                  "Choose whether the island and desktop pet open in ServerIsland or AgentIsland. Automatic switches to AgentIsland when all servers are idle and agents are active. Right-click the title pill to switch anytime."),
-                k.Combo(Enum.GetValues<IslandStartMode>().Select(m => (m, m.ShortLabel())), S.IslandStartMode, v => { S.IslandStartMode = v; Touch(); })),
             k.ToggleRow(L("合并空闲的服务器", "Group Idle Servers"), L("展开面板里，没有任务的服务器合并成一行，点击可以展开。全部空闲时照常显示。",
                 "Servers with no jobs are grouped into one line you can click to expand. All cards show when everything is idle."), S.FoldIdleHosts, v => { S.FoldIdleHosts = v; Touch(); }),
         ]));

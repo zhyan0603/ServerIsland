@@ -110,7 +110,7 @@ public sealed class SettingsWindow : Window
     {
         var hosts = _store.Settings.Hosts;
         var display = _engine.DisplayLink;
-        var key = $"{_kind}|{_hostID}|{_store.Settings.ProgressRules.Count}|{_store.Settings.UsbDisplay}|{_store.Settings.BillingEnabled}|{_store.Settings.PhonePush.Enabled}|{_store.Settings.PhonePush.WechatEnabled}|{_store.Settings.PhonePush.Scope}|{_engine.PhonePush.HasKey}|{_engine.PhonePush.WeChatBot.HasCredentials}|{display?.Connected}|" + string.Join(";", hosts.Select(h =>
+        var key = $"{_kind}|{_hostID}|{_store.Settings.ProgressRules.Count}|{_store.Settings.UsbDisplay}|{_store.Settings.BillingEnabled}|{_store.Settings.AgentIslandEnabled}|{_store.Settings.PhonePush.Enabled}|{_store.Settings.PhonePush.WechatEnabled}|{_store.Settings.PhonePush.Scope}|{_engine.PhonePush.HasKey}|{_engine.PhonePush.WeChatBot.HasCredentials}|{display?.Connected}|" + string.Join(";", hosts.Select(h =>
         {
             var s = _engine.Snapshots.GetValueOrDefault(h.Id);
             return $"{h.Id}|{h.DisplayName}|{h.Enabled}|{h.Paused}|{h.Muted}|{h.Kind}|{s?.Health}|{s?.RunningCount}|{s?.PendingCount}";
@@ -134,7 +134,8 @@ public sealed class SettingsWindow : Window
             pushOn ? L("已开启 · ", "On · ") + push.Scope.ShortLabel() : L("任务结束推送到微信", "Job alerts to WeChat / WeCom"),
             "phone", PhonePushPage.Tint, _kind == SettingsPageKind.Push, () => Select(SettingsPageKind.Push)));
         // 外接副屏：只有在通用页底部打开以后才出现。
-        list.Children.Add(SidebarRow(k, L("Agent", "Agents"), L("会话、钩子、桌面提醒", "Sessions, hooks, desktop alerts"),
+        list.Children.Add(SidebarRow(k, L("Agent", "Agents"),
+            _store.Settings.AgentIslandEnabled ? L("已开启 · 会话、用量、提醒", "On · sessions, usage, alerts") : L("已关闭", "Off"),
             "terminal", Color.Parse("#FF9500"), _kind == SettingsPageKind.Agents, () => Select(SettingsPageKind.Agents)));
         if (_store.Settings.UsbDisplay)
             list.Children.Add(SidebarRow(k, L("副屏", "Display"), display?.Connected == true ? L("已连接", "Connected") : L("ESP32 小屏幕", "ESP32 screen"),

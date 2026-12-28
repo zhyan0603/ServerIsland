@@ -42,13 +42,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         island = IslandController(engine: engine, store: store) { [weak self] in self?.settings.show() }
         island.vm.openWorkbench = { [weak self] in
             guard let self else { return }
-            let agent = self.island.vm.isAgentMode
+            let agent = self.store.settings.agentIslandEnabled && self.island.vm.isAgentMode
             self.island.closeForWorkbench()
             self.showWorkbench(agent: agent)
         }
         engine.onEvent = { [weak self] e in self?.postNotification(e) }
         engine.displayLink = DisplayLink(engine: engine, store: store)
-        engine.displayLink?.setAgentIslandActive(true)
+        engine.displayLink?.setAgentIslandActive(store.settings.agentIslandEnabled)
+        store.$settings.map(\.agentIslandEnabled).removeDuplicates().dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.engine.displayLink?.setAgentIslandActive(enabled)
+                    self.engine.syncAgentSummaryLoop()
+                    if !enabled {
+                        self.island.disableAgentMode()
+                        self.workbench?.disableAgentMode()
+                    }
+                }
+            }
+            .store(in: &cancellables)
         // 按设置的天数清理诊断日志：启动时一次，之后每 6 小时一次。
         DebugLog.prune(days: store.settings.logRetentionDays)
         logPruneTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
@@ -382,22 +396,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             let item = NSMenuItem(title: "\(dot)  \(host.displayName) — \(status)", action: nil, keyEquivalent: "")
             menu.addItem(item)
         }
-        let sessions = AgentIslandPage.sessions(for: engine)
-        let working = sessions.filter { $0.state == .working }.count
-        let waiting = sessions.filter { $0.state == .attention }.count
-        let errors = sessions.filter { $0.state == .error }.count
-        let cachedTok = engine.cachedTodayAgentTokens
-        if !sessions.isEmpty || (cachedTok ?? 0) > 0 {
-            let dot = waiting > 0 ? "🟡" : (errors > 0 ? "🔴" : (working > 0 ? "🟢" : "⚪️"))
-            var parts: [String] = []
-            if working > 0 { parts.append(L("运行 \(working)", "\(working) running")) }
-            if waiting > 0 { parts.append(L("待确认 \(waiting)", "\(waiting) needs you")) }
-            if errors > 0 { parts.append(L("出错 \(errors)", "\(errors) error")) }
-            if parts.isEmpty { parts.append(L("空闲", "idle")) }
-            if let tok = cachedTok, tok > 0 {
-                parts.append(L("今日 \(Format.tokens(tok))", "\(Format.tokens(tok)) today"))
+        if store.settings.agentIslandEnabled {
+            let sessions = AgentIslandPage.sessions(for: engine)
+            let working = sessions.filter { $0.state == .working }.count
+            let waiting = sessions.filter { $0.state == .attention }.count
+            let errors = sessions.filter { $0.state == .error }.count
+            let cachedTok = engine.cachedTodayAgentTokens
+            if !sessions.isEmpty || (cachedTok ?? 0) > 0 {
+                let dot = waiting > 0 ? "🟡" : (errors > 0 ? "🔴" : (working > 0 ? "🟢" : "⚪️"))
+                var parts: [String] = []
+                if working > 0 { parts.append(L("运行 \(working)", "\(working) running")) }
+                if waiting > 0 { parts.append(L("待确认 \(waiting)", "\(waiting) needs you")) }
+                if errors > 0 { parts.append(L("出错 \(errors)", "\(errors) error")) }
+                if parts.isEmpty { parts.append(L("空闲", "idle")) }
+                if let tok = cachedTok, tok > 0 {
+                    parts.append(L("今日 \(Format.tokens(tok))", "\(Format.tokens(tok)) today"))
+                }
+                menu.addItem(NSMenuItem(title: "\(dot)  Agent — \(parts.joined(separator: " · "))", action: nil, keyEquivalent: ""))
             }
-            menu.addItem(NSMenuItem(title: "\(dot)  Agent — \(parts.joined(separator: " · "))", action: nil, keyEquivalent: ""))
         }
         menu.addItem(.separator())
         if case .available(let r) = UpdateChecker.shared.state {
@@ -416,8 +432,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         modeItem.submenu = modeMenu
         menu.addItem(modeItem)
-        menu.addItem(item(L("打开 AgentIsland", "Open AgentIsland"), #selector(openAgentIsland), ""))
-        menu.addItem(item(L("Agent 设置…", "Agent Settings…"), #selector(openAgents), ""))
+        if store.settings.agentIslandEnabled {
+            menu.addItem(item(L("打开 AgentIsland", "Open AgentIsland"), #selector(openAgentIsland), ""))
+            menu.addItem(item(L("Agent 设置…", "Agent Settings…"), #selector(openAgents), ""))
+        }
         menu.addItem(item(L("设置…", "Settings…"), #selector(openSettings), ","))
         menu.addItem(.separator())
         menu.addItem(item(L("退出 ServerIsland", "Quit ServerIsland"), #selector(quit), "q"))
@@ -466,7 +484,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         guard let mode = sender.representedObject as? DisplayMode else { return }
         store.settings.displayMode = mode
     }
-    @objc private func openAgentIsland() { island.openAgentMode() }
+    @objc private func openAgentIsland() {
+        guard store.settings.agentIslandEnabled else { return }
+        island.openAgentMode()
+    }
     @objc private func openAgents() { SettingsView.open(.agents) { settings.show() } }
     @objc private func quit() { NSApp.terminate(nil) }
 

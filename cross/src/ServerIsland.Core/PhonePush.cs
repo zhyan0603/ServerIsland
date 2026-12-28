@@ -176,7 +176,7 @@ public sealed class PhonePush
     /// Agent 会话的提醒（"需要确认 / 回答完了 / 出错"时由 DisplayLink / MonitorEngine 调用）。
     public void Agent(AgentSession s)
     {
-        if (!Settings.WantsAgents || !IsAnyActive || _demo) return;
+        if (!_store.Settings.WantsAgentPhonePush || !IsAnyActive || _demo) return;
         if (s.HostID is { } hid && _store.Host(hid)?.Muted == true) return;
         var attention = s.State == AgentState.Attention;
         if (attention ? !Settings.AgentAttention : !Settings.AgentDone) return;

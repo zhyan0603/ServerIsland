@@ -83,18 +83,20 @@ struct PhonePushSettingsView: View {
                     HelpLabel(L("服务器警告", "Server Warnings"),
                               help: L("磁盘快满等服务器级的提醒，不受上面的任务范围影响。", "Server-level alerts such as a nearly full disk. Not affected by the job scope above."))
                 }
-                Toggle(isOn: s.agents) {
-                    HelpLabel(L("Agent", "Agents"),
-                              help: L("对话需要你确认、回答完了、出错时推送。在设置的 Agent 页管理钩子。",
-                                      "Push when a session needs your OK, is done, or hits an error. Manage hooks on the Agents settings page."))
-                }
-                if store.settings.phonePush.agents {
-                    LabeledContent(L("Agent 事件", "Agent events")) {
-                        HStack(spacing: 14) {
-                            Toggle(L("需要你确认", "Needs you"), isOn: s.agentAttention)
-                            Toggle(L("回答完了 / 出错", "Done / error"), isOn: s.agentDone)
+                if store.settings.agentIslandEnabled {
+                    Toggle(isOn: s.agents) {
+                        HelpLabel(L("Agent", "Agents"),
+                                  help: L("对话需要你确认、回答完了、出错时推送。在设置的 Agent 页管理钩子。",
+                                          "Push when a session needs your OK, is done, or hits an error. Manage hooks on the Agents settings page."))
+                    }
+                    if store.settings.phonePush.agents {
+                        LabeledContent(L("Agent 事件", "Agent events")) {
+                            HStack(spacing: 14) {
+                                Toggle(L("需要你确认", "Needs you"), isOn: s.agentAttention)
+                                Toggle(L("回答完了 / 出错", "Done / error"), isOn: s.agentDone)
+                            }
+                            .toggleStyle(.checkbox)
                         }
-                        .toggleStyle(.checkbox)
                     }
                 }
             } header: {

@@ -639,19 +639,23 @@ public sealed class PetWindow : Window
         }
 
         menu.Items.Add(Item(L("打开工作台", "Open Workbench"), _openWorkbench));
-        bool nextAgent = !_island.State.IsAgentMode;
-        menu.Items.Add(Item(nextAgent ? L("切换到 AgentIsland", "Switch to AgentIsland")
-                                      : L("切换到 ServerIsland", "Switch to ServerIsland"), () =>
+        if (_store.Settings.AgentIslandEnabled)
         {
-            if (nextAgent) _island.OpenAgentMode();
-            else
+            bool nextAgent = !_island.State.IsAgentMode;
+            menu.Items.Add(Item(nextAgent ? L("切换到 AgentIsland", "Switch to AgentIsland")
+                                          : L("切换到 ServerIsland", "Switch to ServerIsland"), () =>
             {
-                _island.State.Page = IslandPage.List;
-                _island.State.SelectAgentMode(false);
-                _island.State.Pinned = true;
-                _island.SetHovering(true);
-            }
-        }));
+                if (!_store.Settings.AgentIslandEnabled) return;
+                if (nextAgent) _island.OpenAgentMode();
+                else
+                {
+                    _island.State.Page = IslandPage.List;
+                    _island.State.SelectAgentMode(false);
+                    _island.State.Pinned = true;
+                    _island.SetHovering(true);
+                }
+            }));
+        }
         menu.Items.Add(Item(L("立即刷新", "Refresh Now"), _engine.RefreshAll));
         menu.Items.Add(Item(L("摸一摸 Tako", "Pet Tako"), () => Poke(spin: true, showHeart: true)));
         menu.Items.Add(new Separator());

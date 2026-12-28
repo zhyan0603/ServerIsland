@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 namespace ServerIsland.Core;
@@ -606,11 +607,33 @@ public static class SelfTestMonitor
               "远端 Agent：与本机用量合并（partialCost、加权 tps、24h、Claude 窗口、保留模型费用）");
 
         {
+            var def = JsonSerializer.Deserialize<AppSettings>("{}", Json.Options)!;
+            var legacyAuto = JsonSerializer.Deserialize<AppSettings>("""{"islandStartMode":"auto"}""", Json.Options)!;
+            var custom = new AppSettings
+            {
+                AgentIslandEnabled = false,
+                AgentAutoSwitch = true,
+                IslandStartMode = IslandStartMode.Agent,
+                AgentDesktopAlerts = true,
+            };
+            custom.PhonePush.Enabled = true;
+            custom.PhonePush.Agents = true;
+            var rt = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(custom, Json.Options), Json.Options)!;
+            var withDisplay = custom.Clone();
+            withDisplay.UsbDisplay = true;
+            check(def.AgentIslandEnabled && !def.AgentAutoSwitch && def.IslandStartMode == IslandStartMode.Server
+                  && legacyAuto.IslandStartMode == IslandStartMode.Server && !legacyAuto.AgentAutoSwitch
+                  && !rt.AgentIslandEnabled && rt.AgentAutoSwitch && rt.IslandStartMode == IslandStartMode.Agent
+                  && !custom.WantsAgentDesktopAlerts && !custom.WantsAgentPhonePush && !custom.WantsRemoteAgents
+                  && withDisplay.WantsRemoteAgents,
+                  "AgentIsland：配置默认值、旧版 auto 兼容迁移与关闭总开关后的后台门控");
+
             var cur = new AppSettings { LastAgentMode = true };
-            var imp = new AppSettings { IslandStartMode = IslandStartMode.Remember, LastAgentMode = false };
+            var imp = new AppSettings { AgentIslandEnabled = false, AgentAutoSwitch = true, IslandStartMode = IslandStartMode.Remember, LastAgentMode = false };
             var applied = ConfigTransfer.Apply(cur, imp, ConfigTransfer.Mode.Replace);
-            check(applied.IslandStartMode == IslandStartMode.Remember && applied.LastAgentMode == true,
-                  "设置导入导出：替换模式保留上次界面模式记忆");
+            check(applied.IslandStartMode == IslandStartMode.Remember && applied.LastAgentMode == true
+                  && !applied.AgentIslandEnabled && applied.AgentAutoSwitch,
+                  "设置导入导出：替换模式保留上次界面模式记忆并迁移 AgentIsland 开关");
         }
 
         // 本机直读兜底统计（无 CC Switch 数据库时直接读取 Claude / Codex 本地日志）。
@@ -1246,6 +1269,11 @@ public static class SelfTestMonitor
         bool doneBlocked = events.Count == 0;
         engine.EmitAgentDesktopAlert(new AgentSession("claude", "g2", "/tmp/p", "t", AgentState.Error, "", DateTime.Now));
         bool errAllowed = events.Count == 1 && events[0].Kind == EventKind.Failed;
+        events.Clear();
+        store.Settings.AgentIslandEnabled = false;
+        engine.EmitAgentDesktopAlert(new AgentSession("claude", "g2", "/tmp/p", "t", AgentState.Error, "", DateTime.Now));
+        bool disabledBlocked = events.Count == 0;
+        store.Settings.AgentIslandEnabled = true;
         store.Settings.AgentDesktopAlerts = false;
         store.Settings.AgentAlertDone = true;
 
@@ -1259,7 +1287,7 @@ public static class SelfTestMonitor
         bool stall2hFired = events.Count == 1 && events[0].JobID == "901";
         store.Settings.AlertStalled = false;
         store.Settings.StalledMinutes = 30;
-        check(priceFixOk && doneBlocked && errAllowed && stall2hSilent && stall2hFired,
+        check(priceFixOk && doneBlocked && errAllowed && disabledBlocked && stall2hSilent && stall2hFired,
               "价格匹配（step-5 / 档位 / 总价回退 / rollups）、Agent 细粒度提醒与可调卡住阈值");
 
         // 副屏通知去重（USB/BLE 握手、服务器/本地 Agent/远端 Agent、失败回退、未转发事件、勿扰、静音、声音跳过）与细分 Tako 心情

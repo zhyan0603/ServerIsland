@@ -170,6 +170,7 @@ enum AIUsage {
         switch raw.trimmingCharacters(in: .whitespaces).lowercased() {
         case "claude-desktop": return "claude"
         case "agy": return "antigravity"
+        case "deepseek-harness", "deepseek_harness": return "dsh"
         case let s: return s
         }
     }
@@ -1407,9 +1408,23 @@ enum AIUsage {
         } catch {
             return nil
         }
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        timer.schedule(deadline: .now() + 10)
+        timer.setEventHandler {
+            if proc.isRunning { proc.terminate() }
+        }
+        timer.resume()
         let data = outPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
+        timer.cancel()
         return proc.terminationStatus == 0 ? data : nil
+    }
+
+    private static func int64Any(_ dict: [String: Any], _ keys: [String]) -> Int64 {
+        for k in keys {
+            if let n = dict[k] as? NSNumber { return n.int64Value }
+        }
+        return 0
     }
 
     private static func hasLocalAgentLogs(home: String) -> Bool {
@@ -1718,17 +1733,23 @@ enum AIUsage {
                             guard let sessDirs = try? fm.contentsOfDirectory(at: ws, includingPropertiesForKeys: nil) else { continue }
                             for sessDir in sessDirs {
                                 let sid = sessDir.lastPathComponent
-                                guard let files = try? fm.contentsOfDirectory(at: sessDir, includingPropertiesForKeys: nil) else { continue }
-                                for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                                guard let files = try? fm.contentsOfDirectory(at: sessDir, includingPropertiesForKeys: [.contentModificationDateKey]) else { continue }
+                                let candidates = files.filter { f in
+                                    let name = f.lastPathComponent
+                                    return name.hasPrefix("session")
+                                        && (name.hasSuffix(".jsonl") || name.hasSuffix(".jsonl.zstd") || name.hasSuffix(".jsonl.zst"))
+                                }.sorted { a, b in
+                                    let ma = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                                    let mb = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                                    return ma == mb ? a.lastPathComponent > b.lastPathComponent : ma > mb
+                                }
+                                var sawOldFile = false
+                                for file in candidates {
                                     let name = file.lastPathComponent
-                                    guard name.hasPrefix("session") else { continue }
                                     let compressed = name.hasSuffix(".jsonl.zstd") || name.hasSuffix(".jsonl.zst")
-                                    let plain = name.hasSuffix(".jsonl")
-                                    guard compressed || plain else { continue }
                                     if compressed && zstdExe == nil { continue }
                                     guard let s = sig(of: file) else {
-                                        // 文件早于近 8 天窗口，说明该会话无需再用 projcache 兜底。
-                                        if fm.fileExists(atPath: file.path) { parsedSessions.insert(sid) }
+                                        if fm.fileExists(atPath: file.path) { sawOldFile = true }
                                         continue
                                     }
                                     if useCache {
@@ -1738,7 +1759,7 @@ enum AIUsage {
                                             cacheLock.unlock()
                                             out += hit.buckets
                                             parsedSessions.insert(sid)
-                                            continue
+                                            break
                                         }
                                         cacheLock.unlock()
                                     }
@@ -1766,10 +1787,10 @@ enum AIUsage {
                                                   let u = d["usage"] as? [String: Any],
                                                   let dt = parseISO(o["time"] ?? o["timestamp"]),
                                                   dt >= cutoff {
-                                            let inT = ((u["inputTokens"] ?? u["uncachedInputTokens"]) as? NSNumber)?.int64Value ?? 0
-                                            let outT = (u["outputTokens"] as? NSNumber)?.int64Value ?? 0
-                                            let crT = (u["cacheReadTokens"] as? NSNumber)?.int64Value ?? 0
-                                            let cwT = (u["cacheWriteTokens"] as? NSNumber)?.int64Value ?? 0
+                                            let inT = int64Any(u, ["inputTokens", "uncachedInputTokens", "input_tokens"])
+                                            let outT = int64Any(u, ["outputTokens", "output_tokens"])
+                                            let crT = int64Any(u, ["cacheReadTokens", "cache_read_tokens", "cache_read_input_tokens"])
+                                            let cwT = int64Any(u, ["cacheWriteTokens", "cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens"])
                                             guard (inT + outT + crT + cwT) > 0 else { continue }
                                             let src = (d["message"] as? [String: Any])?["source"] as? [String: Any]
                                             let model = ((src?["model"] as? String) ?? (d["model"] as? String) ?? curModel)
@@ -1789,6 +1810,10 @@ enum AIUsage {
                                     }
                                     out += parsed
                                     parsedSessions.insert(sid)
+                                    break
+                                }
+                                if !parsedSessions.contains(sid) && sawOldFile {
+                                    parsedSessions.insert(sid)
                                 }
                             }
                         }
@@ -1807,10 +1832,10 @@ enum AIUsage {
                                       let rows = record["rows"] as? [String: Any],
                                       let tuVal = (rows["tokenUsage"] as? [String: Any])?["val"] as? [String: Any],
                                       let totals = tuVal["totals"] as? [String: Any] else { return [] }
-                                let inT = ((totals["uncachedInputTokens"] ?? totals["inputTokens"]) as? NSNumber)?.int64Value ?? 0
-                                let outT = (totals["outputTokens"] as? NSNumber)?.int64Value ?? 0
-                                let crT = (totals["cacheReadTokens"] as? NSNumber)?.int64Value ?? 0
-                                let cwT = (totals["cacheWriteTokens"] as? NSNumber)?.int64Value ?? 0
+                                let inT = int64Any(totals, ["uncachedInputTokens", "inputTokens", "input_tokens"])
+                                let outT = int64Any(totals, ["outputTokens", "output_tokens"])
+                                let crT = int64Any(totals, ["cacheReadTokens", "cache_read_tokens", "cache_read_input_tokens"])
+                                let cwT = int64Any(totals, ["cacheWriteTokens", "cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens"])
                                 guard (inT + outT + crT + cwT) > 0 else { return [] }
                                 let metaVal = (rows["sessionListMetadata"] as? [String: Any])?["val"] as? [String: Any]
                                 let ident = record["identity"] as? [String: Any]

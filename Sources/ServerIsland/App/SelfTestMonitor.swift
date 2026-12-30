@@ -774,6 +774,7 @@ enum SelfTestMonitor {
                     p.arguments = ["-s"]
                     var env = ProcessInfo.processInfo.environment
                     env["HOME"] = rHome.path
+                    env.removeValue(forKey: "DSH_HOME")
                     p.environment = env
                     let inp = Pipe(), outp = Pipe()
                     p.standardInput = inp; p.standardOutput = outp; p.standardError = outp
@@ -877,6 +878,7 @@ enum SelfTestMonitor {
                 p2.arguments = ["-s"]
                 var env2 = ProcessInfo.processInfo.environment
                 env2["HOME"] = v2Home.path
+                env2.removeValue(forKey: "DSH_HOME")
                 p2.environment = env2
                 let inp2 = Pipe(), outp2 = Pipe()
                 p2.standardInput = inp2; p2.standardOutput = outp2; p2.standardError = outp2

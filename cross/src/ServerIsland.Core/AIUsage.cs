@@ -169,6 +169,7 @@ public static partial class AIUsage
     {
         "claude-desktop" => "claude",
         "agy" => "antigravity",
+        "deepseek-harness" or "deepseek_harness" => "dsh",
         var s => s,
     };
 
@@ -1331,7 +1332,8 @@ public static partial class AIUsage
         if (home == AppPaths.Home && Environment.GetEnvironmentVariable("DSH_HOME") is { Length: > 0 } env)
             candidates.Add(env);
         candidates.Add(Path.Combine(home, ".dsh"));
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var cmp = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var seen = new HashSet<string>(cmp);
         var result = new List<string>();
         foreach (var path in candidates)
         {
@@ -1344,7 +1346,18 @@ public static partial class AIUsage
 
     static string? FindZstdExecutable()
     {
-        if (!OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
+        {
+            var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var lad = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            foreach (var p in new[]
+            {
+                Path.Combine(lad, "Microsoft", "WinGet", "Links", "zstd.exe"),
+                Path.Combine(pf, "zstd", "zstd.exe"),
+            })
+                if (File.Exists(p)) return p;
+        }
+        else
         {
             foreach (var p in new[] { "/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd", "/opt/local/bin/zstd" })
                 if (File.Exists(p)) return p;
@@ -1377,13 +1390,25 @@ public static partial class AIUsage
             psi.ArgumentList.Add(path);
             using var proc = Process.Start(psi);
             if (proc == null) return null;
+            var outTask = proc.StandardOutput.ReadToEndAsync();
             var errTask = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd();
-            proc.WaitForExit();
-            _ = errTask.Result;
-            return proc.ExitCode == 0 ? output : null;
+            if (!proc.WaitForExit(10_000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
+            _ = errTask.GetAwaiter().GetResult();
+            return proc.ExitCode == 0 ? outTask.GetAwaiter().GetResult() : null;
         }
         catch { return null; }
+    }
+
+    static long Int64Any(JsonElement obj, params string[] keys)
+    {
+        foreach (var k in keys)
+            if (obj.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number)
+                return v.TryGetInt64(out var i) ? i : (long)v.GetDouble();
+        return 0;
     }
 
     static bool HasLocalAgentLogs(string home)
@@ -1730,7 +1755,8 @@ public static partial class AIUsage
                 var zstdExe = FindZstdExecutable();
                 foreach (var dshRoot in roots)
                 {
-                    var parsedSessions = new HashSet<string>(StringComparer.Ordinal);
+                    var sidCmp = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+                    var parsedSessions = new HashSet<string>(sidCmp);
                     var sessionsRoot = Path.Combine(dshRoot, "sessions");
                     if (Directory.Exists(sessionsRoot))
                     {
@@ -1739,17 +1765,24 @@ public static partial class AIUsage
                             foreach (var sessDir in Directory.EnumerateDirectories(ws))
                             {
                                 var sid = Path.GetFileName(sessDir);
-                                foreach (var file in Directory.EnumerateFiles(sessDir).OrderBy(Path.GetFileName, StringComparer.Ordinal))
+                                var candidates = Directory.EnumerateFiles(sessDir)
+                                    .Where(f =>
+                                    {
+                                        var n = Path.GetFileName(f);
+                                        return n.StartsWith("session", StringComparison.Ordinal)
+                                            && (n.EndsWith(".jsonl", StringComparison.Ordinal) || n.EndsWith(".jsonl.zstd", StringComparison.Ordinal) || n.EndsWith(".jsonl.zst", StringComparison.Ordinal));
+                                    })
+                                    .OrderByDescending(f => { try { return File.GetLastWriteTimeUtc(f); } catch { return DateTime.MinValue; } })
+                                    .ThenByDescending(Path.GetFileName, StringComparer.Ordinal);
+                                bool sawOldFile = false;
+                                foreach (var file in candidates)
                                 {
                                     var name = Path.GetFileName(file);
-                                    if (!name.StartsWith("session", StringComparison.Ordinal)) continue;
                                     bool compressed = name.EndsWith(".jsonl.zstd", StringComparison.Ordinal) || name.EndsWith(".jsonl.zst", StringComparison.Ordinal);
-                                    bool plain = name.EndsWith(".jsonl", StringComparison.Ordinal);
-                                    if (!compressed && !plain) continue;
                                     if (compressed && zstdExe == null) continue;
                                     if (FileSig(file) is not { } s)
                                     {
-                                        if (File.Exists(file)) parsedSessions.Add(sid);
+                                        if (File.Exists(file)) sawOldFile = true;
                                         continue;
                                     }
                                     if (useCache)
@@ -1760,7 +1793,7 @@ public static partial class AIUsage
                                             {
                                                 collected.AddRange(hit.Buckets);
                                                 parsedSessions.Add(sid);
-                                                continue;
+                                                break;
                                             }
                                     }
                                     IEnumerable<string>? lines = null;
@@ -1802,10 +1835,10 @@ public static partial class AIUsage
                                                 && (ParseObjTs(o, "time") ?? ParseObjTs(o, "timestamp")) is { } dt
                                                 && dt >= cutoffUtc)
                                             {
-                                                long inT = u.TryGetProperty("inputTokens", out _) ? Int64Prop(u, "inputTokens") : Int64Prop(u, "uncachedInputTokens");
-                                                long outT = Int64Prop(u, "outputTokens");
-                                                long crT = Int64Prop(u, "cacheReadTokens");
-                                                long cwT = Int64Prop(u, "cacheWriteTokens");
+                                                long inT = Int64Any(u, "inputTokens", "uncachedInputTokens", "input_tokens");
+                                                long outT = Int64Any(u, "outputTokens", "output_tokens");
+                                                long crT = Int64Any(u, "cacheReadTokens", "cache_read_tokens", "cache_read_input_tokens");
+                                                long cwT = Int64Any(u, "cacheWriteTokens", "cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens");
                                                 if (inT + outT + crT + cwT <= 0) continue;
                                                 string model = "";
                                                 if (d.TryGetProperty("message", out var msgObj) && msgObj.ValueKind == JsonValueKind.Object
@@ -1825,7 +1858,9 @@ public static partial class AIUsage
                                     if (useCache) lock (CacheLock) LocalFileCache[file] = (s, parsed);
                                     collected.AddRange(parsed);
                                     parsedSessions.Add(sid);
+                                    break;
                                 }
+                                if (!parsedSessions.Contains(sid) && sawOldFile) parsedSessions.Add(sid);
                             }
                         }
                     }
@@ -1850,10 +1885,10 @@ public static partial class AIUsage
                                         || !tu.TryGetProperty("val", out var tuVal) || tuVal.ValueKind != JsonValueKind.Object
                                         || !tuVal.TryGetProperty("totals", out var totals) || totals.ValueKind != JsonValueKind.Object)
                                         return [];
-                                    long inT = totals.TryGetProperty("uncachedInputTokens", out _) ? Int64Prop(totals, "uncachedInputTokens") : Int64Prop(totals, "inputTokens");
-                                    long outT = Int64Prop(totals, "outputTokens");
-                                    long crT = Int64Prop(totals, "cacheReadTokens");
-                                    long cwT = Int64Prop(totals, "cacheWriteTokens");
+                                    long inT = Int64Any(totals, "uncachedInputTokens", "inputTokens", "input_tokens");
+                                    long outT = Int64Any(totals, "outputTokens", "output_tokens");
+                                    long crT = Int64Any(totals, "cacheReadTokens", "cache_read_tokens", "cache_read_input_tokens");
+                                    long cwT = Int64Any(totals, "cacheWriteTokens", "cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens");
                                     if (inT + outT + crT + cwT <= 0) return [];
                                     DateTime? dt = null;
                                     if (rows.TryGetProperty("sessionListMetadata", out var meta) && meta.ValueKind == JsonValueKind.Object

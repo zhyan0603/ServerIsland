@@ -755,6 +755,7 @@ public static class SelfTestMonitor
                         };
                         psi.Environment["HOME"] = rHome;
                         psi.Environment["USERPROFILE"] = rHome;
+                        psi.Environment.Remove("DSH_HOME");
                         psi.Environment["PYTHONIOENCODING"] = "utf-8";
                         psi.ArgumentList.Add("-s");
                         using var p = Process.Start(psi)!;
@@ -863,6 +864,7 @@ public static class SelfTestMonitor
                         };
                         psi2.Environment["HOME"] = v2Home;
                         psi2.Environment["USERPROFILE"] = v2Home;
+                        psi2.Environment.Remove("DSH_HOME");
                         psi2.Environment["PYTHONIOENCODING"] = "utf-8";
                         psi2.ArgumentList.Add("-s");
                         using var p2 = Process.Start(psi2)!;

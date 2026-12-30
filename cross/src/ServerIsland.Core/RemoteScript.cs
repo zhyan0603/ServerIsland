@@ -701,6 +701,18 @@ public static class RemoteScript
                 except OSError:
                     return None
 
+            def int_any(d, *keys):
+                if not isinstance(d, dict):
+                    return 0
+                for k in keys:
+                    v = d.get(k)
+                    if v is not None and not isinstance(v, bool):
+                        try:
+                            return int(v)
+                        except Exception:
+                            pass
+                return 0
+
             def scan_dsh_jsonl(p, sig):
                 raw = read_dsh_bytes(p)
                 if raw is None:
@@ -746,10 +758,10 @@ public static class RemoteScript
                         u = d.get("usage")
                         if not isinstance(u, dict):
                             continue
-                        in_t = int(u.get("inputTokens") if "inputTokens" in u else (u.get("uncachedInputTokens") or 0))
-                        out_t = int(u.get("outputTokens") or 0)
-                        cr_t = int(u.get("cacheReadTokens") or 0)
-                        cw_t = int(u.get("cacheWriteTokens") or 0)
+                        in_t = int_any(u, "inputTokens", "uncachedInputTokens", "input_tokens")
+                        out_t = int_any(u, "outputTokens", "output_tokens")
+                        cr_t = int_any(u, "cacheReadTokens", "cache_read_tokens", "cache_read_input_tokens")
+                        cw_t = int_any(u, "cacheWriteTokens", "cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens")
                         tot = in_t + out_t + cr_t + cw_t
                         if tot <= 0:
                             continue
@@ -778,10 +790,10 @@ public static class RemoteScript
                 rows = rec.get("rows") if isinstance(rec.get("rows"), dict) else {}
                 tu = (rows.get("tokenUsage") or {}).get("val") if isinstance(rows.get("tokenUsage"), dict) else {}
                 totals = tu.get("totals") if isinstance(tu, dict) and isinstance(tu.get("totals"), dict) else {}
-                in_t = int(totals.get("uncachedInputTokens") if "uncachedInputTokens" in totals else (totals.get("inputTokens") or 0))
-                out_t = int(totals.get("outputTokens") or 0)
-                cr_t = int(totals.get("cacheReadTokens") or 0)
-                cw_t = int(totals.get("cacheWriteTokens") or 0)
+                in_t = int_any(totals, "uncachedInputTokens", "inputTokens", "input_tokens")
+                out_t = int_any(totals, "outputTokens", "output_tokens")
+                cr_t = int_any(totals, "cacheReadTokens", "cache_read_tokens", "cache_read_input_tokens")
+                cw_t = int_any(totals, "cacheWriteTokens", "cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens")
                 tot = in_t + out_t + cr_t + cw_t
                 if tot <= 0:
                     return
@@ -883,18 +895,33 @@ public static class RemoteScript
                     continue
                 seen_dsh.add(dsh_real)
                 parsed_dsh = set()
-                for p in sorted(glob.glob(os.path.join(dsh_root, "sessions", "*", "*", "session*.jsonl*"))):
+                dsh_by_sid = {}
+                for p in glob.glob(os.path.join(dsh_root, "sessions", "*", "*", "session*.jsonl*")):
                     if not (p.endswith(".jsonl") or p.endswith(".jsonl.zstd") or p.endswith(".jsonl.zst")):
                         continue
                     sid = os.path.basename(os.path.dirname(p))
-                    sig = file_sig(p)
-                    if sig is None:
-                        parsed_dsh.add(sid)
-                        continue
-                    if cached.get(p) == sig:
-                        print(f"K\t{tsv(p)}")
-                        parsed_dsh.add(sid)
-                    elif scan_dsh_jsonl(p, sig):
+                    dsh_by_sid.setdefault(sid, []).append(p)
+                for sid, paths in sorted(dsh_by_sid.items()):
+                    def _mtime(fp):
+                        try:
+                            return os.stat(fp).st_mtime
+                        except OSError:
+                            return 0.0
+                    paths.sort(key=lambda fp: (_mtime(fp), os.path.basename(fp)), reverse=True)
+                    saw_old = False
+                    for p in paths:
+                        sig = file_sig(p)
+                        if sig is None:
+                            saw_old = True
+                            continue
+                        if cached.get(p) == sig:
+                            print(f"K\t{tsv(p)}")
+                            parsed_dsh.add(sid)
+                            break
+                        if scan_dsh_jsonl(p, sig):
+                            parsed_dsh.add(sid)
+                            break
+                    if sid not in parsed_dsh and saw_old:
                         parsed_dsh.add(sid)
                 for p in sorted(glob.glob(os.path.join(dsh_root, "storages", "session_projcache", "sessions", "*.json"))):
                     sid = os.path.splitext(os.path.basename(p))[0]

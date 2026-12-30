@@ -127,7 +127,7 @@ public static class RemoteScript
                 .Select(kv => $"{kv.Key}\t{kv.Value}"));
         var envPrefix = sigPayload.Length == 0 ? "" : $"SI_ASIG={ShellQuote(sigPayload)} ";
         const string pyBody = """
-            import glob, json, os, sqlite3, time
+            import glob, json, os, shutil, sqlite3, subprocess, time
             from datetime import datetime, timezone
             from pathlib import Path
 
@@ -665,6 +665,167 @@ public static class RemoteScript
                 slist.sort(reverse=True)
                 emit_file(p, sig, "opencode", fb, slist[:12])
 
+            _zstd_exe = shutil.which("zstd")
+            if not _zstd_exe:
+                for _zp in ("/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd", "/opt/local/bin/zstd"):
+                    if os.path.isfile(_zp) and os.access(_zp, os.X_OK):
+                        _zstd_exe = _zp
+                        break
+
+            def read_dsh_bytes(p):
+                if p.endswith((".zstd", ".zst")):
+                    try:
+                        from compression import zstd as _pyzstd
+                        with open(p, "rb") as f:
+                            return _pyzstd.decompress(f.read())
+                    except Exception:
+                        pass
+                    try:
+                        import zstandard as _zstd
+                        with open(p, "rb") as f:
+                            with _zstd.ZstdDecompressor().stream_reader(f) as r:
+                                return r.read()
+                    except Exception:
+                        pass
+                    if _zstd_exe:
+                        try:
+                            res = subprocess.run([_zstd_exe, "-dc", "--", p], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
+                            if res.returncode == 0:
+                                return res.stdout
+                        except Exception:
+                            pass
+                    return None
+                try:
+                    with open(p, "rb") as f:
+                        return f.read()
+                except OSError:
+                    return None
+
+            def int_any(d, *keys):
+                if not isinstance(d, dict):
+                    return 0
+                for k in keys:
+                    v = d.get(k)
+                    if v is not None and not isinstance(v, bool):
+                        try:
+                            return int(v)
+                        except Exception:
+                            pass
+                return 0
+
+            def scan_dsh_jsonl(p, sig):
+                raw = read_dsh_bytes(p)
+                if raw is None:
+                    return False
+                sid = os.path.basename(os.path.dirname(p))
+                cwd = ""
+                title = ""
+                cur_model = ""
+                last_ts = 0.0
+                in_turn = False
+                sess_tok = 0
+                fb = {}
+                for line in raw.splitlines():
+                    if not line:
+                        continue
+                    try:
+                        o = json.loads(line.decode("utf-8", "replace"))
+                    except Exception:
+                        continue
+                    t = o.get("type") or ""
+                    d = o.get("data") if isinstance(o.get("data"), dict) else {}
+                    ts = parse_ts(o.get("time") or o.get("timestamp"))
+                    if ts > last_ts:
+                        last_ts = ts
+                    if t == "session":
+                        if o.get("cwd"):
+                            cwd = str(o.get("cwd"))
+                    elif t == "session/title":
+                        if d.get("title"):
+                            title = clean_title(d.get("title"))
+                    elif t == "request/header":
+                        cfg = (d.get("header") or {}).get("config") if isinstance(d.get("header"), dict) else None
+                        if isinstance(cfg, dict) and cfg.get("model"):
+                            cur_model = str(cfg.get("model")).strip()
+                    elif t == "request/context":
+                        if d.get("model"):
+                            cur_model = str(d.get("model")).strip()
+                    elif t == "turn/start":
+                        in_turn = True
+                    elif t == "turn/end":
+                        in_turn = False
+                    elif t == "assistant/message":
+                        u = d.get("usage")
+                        if not isinstance(u, dict):
+                            continue
+                        in_t = int_any(u, "inputTokens", "uncachedInputTokens", "input_tokens")
+                        out_t = int_any(u, "outputTokens", "output_tokens")
+                        cr_t = int_any(u, "cacheReadTokens", "cache_read_tokens", "cache_read_input_tokens")
+                        cw_t = int_any(u, "cacheWriteTokens", "cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens")
+                        tot = in_t + out_t + cr_t + cw_t
+                        if tot <= 0:
+                            continue
+                        msg = d.get("message") if isinstance(d.get("message"), dict) else {}
+                        src = msg.get("source") if isinstance(msg.get("source"), dict) else {}
+                        model = str(src.get("model") or d.get("model") or cur_model or "").strip()
+                        if model:
+                            cur_model = model
+                        sess_tok += tot
+                        if ts >= cutoff:
+                            add_bucket(fb, hour_utc(ts), model, in_t, out_t, cr_t, cw_t)
+                slist = []
+                if last_ts > 0 and (now - last_ts) < 7200:
+                    st = "working" if (in_turn and (now - last_ts) < 300) else "done"
+                    slist.append((last_ts, sid, st, cwd, cur_model, sess_tok, title))
+                emit_file(p, sig, "dsh", fb, slist)
+                return True
+
+            def scan_dsh_projcache(p, sig):
+                try:
+                    with open(p, "r", encoding="utf-8", errors="replace") as f:
+                        o = json.load(f)
+                except Exception:
+                    return
+                rec = o.get("record") if isinstance(o.get("record"), dict) else {}
+                rows = rec.get("rows") if isinstance(rec.get("rows"), dict) else {}
+                tu = (rows.get("tokenUsage") or {}).get("val") if isinstance(rows.get("tokenUsage"), dict) else {}
+                totals = tu.get("totals") if isinstance(tu, dict) and isinstance(tu.get("totals"), dict) else {}
+                in_t = int_any(totals, "uncachedInputTokens", "inputTokens", "input_tokens")
+                out_t = int_any(totals, "outputTokens", "output_tokens")
+                cr_t = int_any(totals, "cacheReadTokens", "cache_read_tokens", "cache_read_input_tokens")
+                cw_t = int_any(totals, "cacheWriteTokens", "cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens")
+                tot = in_t + out_t + cr_t + cw_t
+                if tot <= 0:
+                    return
+                meta = (rows.get("sessionListMetadata") or {}).get("val") if isinstance(rows.get("sessionListMetadata"), dict) else {}
+                ident = rec.get("identity") if isinstance(rec.get("identity"), dict) else {}
+                try:
+                    mtime = os.stat(p).st_mtime
+                except OSError:
+                    mtime = 0.0
+                ts = parse_ts((meta or {}).get("lastPromptAt")) or parse_ts((ident or {}).get("createdAt")) or mtime
+                if ts < cutoff:
+                    return
+                stats = (rows.get("sessionStats") or {}).get("val") if isinstance(rows.get("sessionStats"), dict) else {}
+                steps = int((stats or {}).get("steps") or 0)
+                turns = int((stats or {}).get("turns") or 0)
+                calls = max(1, steps if steps > 0 else turns)
+                ms = (rows.get("modelSelection") or {}).get("val") if isinstance(rows.get("modelSelection"), dict) else {}
+                lu = (ms or {}).get("lastUsed") if isinstance(ms, dict) else {}
+                model = str((lu or {}).get("model") or "").strip()
+                fb = {(hour_utc(ts), model): [calls, in_t, out_t, cr_t, cw_t]}
+                slist = []
+                if (now - ts) < 7200:
+                    sid = os.path.splitext(os.path.basename(p))[0]
+                    wd = (rows.get("workingDirectory") or {}).get("val") if isinstance(rows.get("workingDirectory"), dict) else ""
+                    cwd = str(wd or (ident or {}).get("cwd") or "")
+                    tval = (rows.get("title") or {}).get("val") if isinstance(rows.get("title"), dict) else ""
+                    tb = (rows.get("turnBoundary") or {}).get("val") if isinstance(rows.get("turnBoundary"), dict) else {}
+                    in_turn = isinstance(tb, dict) and tb.get("openTurnStartSeq") is not None
+                    st = "working" if (in_turn and (now - ts) < 300) else "done"
+                    slist.append((ts, sid, st, cwd, model, tot, clean_title(tval)))
+                emit_file(p, sig, "dsh", fb, slist)
+
             for root in ("antigravity-cli", "antigravity", "antigravity-ide"):
                 for p in sorted(glob.glob(os.path.expanduser(f"~/.gemini/{root}/brain/*/.system_generated/logs/transcript.jsonl"))):
                     sig = file_sig(p)
@@ -721,10 +882,62 @@ public static class RemoteScript
                         print(f"K\t{tsv(oc_db)}")
                     else:
                         scan_opencode(oc_db, sig)
+
+            dsh_candidates = []
+            dsh_env = os.environ.get("DSH_HOME")
+            if dsh_env:
+                dsh_candidates.append(dsh_env)
+            dsh_candidates.append(os.path.expanduser("~/.dsh"))
+            seen_dsh = set()
+            for dsh_root in dsh_candidates:
+                dsh_real = os.path.realpath(dsh_root)
+                if dsh_real in seen_dsh or not os.path.isdir(dsh_root):
+                    continue
+                seen_dsh.add(dsh_real)
+                parsed_dsh = set()
+                dsh_by_sid = {}
+                for p in glob.glob(os.path.join(dsh_root, "sessions", "*", "*", "session*.jsonl*")):
+                    if not (p.endswith(".jsonl") or p.endswith(".jsonl.zstd") or p.endswith(".jsonl.zst")):
+                        continue
+                    sid = os.path.basename(os.path.dirname(p))
+                    dsh_by_sid.setdefault(sid, []).append(p)
+                for sid, paths in sorted(dsh_by_sid.items()):
+                    def _mtime(fp):
+                        try:
+                            return os.stat(fp).st_mtime
+                        except OSError:
+                            return 0.0
+                    paths.sort(key=lambda fp: (_mtime(fp), os.path.basename(fp)), reverse=True)
+                    saw_old = False
+                    for p in paths:
+                        sig = file_sig(p)
+                        if sig is None:
+                            saw_old = True
+                            continue
+                        if cached.get(p) == sig:
+                            print(f"K\t{tsv(p)}")
+                            parsed_dsh.add(sid)
+                            break
+                        if scan_dsh_jsonl(p, sig):
+                            parsed_dsh.add(sid)
+                            break
+                    if sid not in parsed_dsh and saw_old:
+                        parsed_dsh.add(sid)
+                for p in sorted(glob.glob(os.path.join(dsh_root, "storages", "session_projcache", "sessions", "*.json"))):
+                    sid = os.path.splitext(os.path.basename(p))[0]
+                    if sid in parsed_dsh:
+                        continue
+                    sig = file_sig(p)
+                    if sig is None:
+                        continue
+                    if cached.get(p) == sig:
+                        print(f"K\t{tsv(p)}")
+                    else:
+                        scan_dsh_projcache(p, sig)
             SI_AGENTS_PY
             fi
             """;
-        return "if command -v python3 >/dev/null 2>&1 && { [ -d \"$HOME/.gemini\" ] || [ -d \"$HOME/.claude/projects\" ] || [ -d \"$HOME/.codex/sessions\" ] || [ -f \"${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db\" ] || [ -f \"$HOME/.local/share/opencode/opencode.db\" ] || [ -f \"$HOME/.opencode/opencode.db\" ]; }; then\n"
+        return "if command -v python3 >/dev/null 2>&1 && { [ -d \"$HOME/.gemini\" ] || [ -d \"$HOME/.claude/projects\" ] || [ -d \"$HOME/.codex/sessions\" ] || [ -f \"${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db\" ] || [ -f \"$HOME/.local/share/opencode/opencode.db\" ] || [ -f \"$HOME/.opencode/opencode.db\" ] || [ -d \"${DSH_HOME:-$HOME/.dsh}/sessions\" ] || [ -d \"${DSH_HOME:-$HOME/.dsh}/storages/session_projcache/sessions\" ] || [ -d \"$HOME/.dsh/sessions\" ] || [ -d \"$HOME/.dsh/storages/session_projcache/sessions\" ]; }; then\n"
                + envPrefix + "python3 - <<'SI_AGENTS_PY'\n" + pyBody.Replace("\r\n", "\n");
     }
 

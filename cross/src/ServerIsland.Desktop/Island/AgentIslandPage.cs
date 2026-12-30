@@ -902,6 +902,7 @@ public sealed partial class IslandPages
         "antigravity" => Hue.Mint,
         "claude" or "claude-desktop" => Hue.Violet,
         "opencode" => Hue.Amber,
+        "dsh" => Hue.Blue,
         _ => Hue.Cyan,
     };
 

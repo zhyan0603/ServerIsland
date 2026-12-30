@@ -774,6 +774,7 @@ enum SelfTestMonitor {
                     p.arguments = ["-s"]
                     var env = ProcessInfo.processInfo.environment
                     env["HOME"] = rHome.path
+                    env.removeValue(forKey: "DSH_HOME")
                     p.environment = env
                     let inp = Pipe(), outp = Pipe()
                     p.standardInput = inp; p.standardOutput = outp; p.standardError = outp
@@ -851,7 +852,7 @@ enum SelfTestMonitor {
                 let v2Db = v2Dir.appendingPathComponent("opencode.db").path
                 let seedV2 = Process()
                 seedV2.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-                let oldTsMs = Int64(now.addingTimeInterval(-3600).timeIntervalSince1970 * 1000)
+                let oldTsMs = Int64(now.addingTimeInterval(-60).timeIntervalSince1970 * 1000)
                 let newTsMs = Int64(now.addingTimeInterval(-10).timeIntervalSince1970 * 1000)
                 seedV2.arguments = ["python3", "-c", """
                 import sqlite3, json, sys
@@ -877,6 +878,7 @@ enum SelfTestMonitor {
                 p2.arguments = ["-s"]
                 var env2 = ProcessInfo.processInfo.environment
                 env2["HOME"] = v2Home.path
+                env2.removeValue(forKey: "DSH_HOME")
                 p2.environment = env2
                 let inp2 = Pipe(), outp2 = Pipe()
                 p2.standardInput = inp2; p2.standardOutput = outp2; p2.standardError = outp2
@@ -892,8 +894,52 @@ enum SelfTestMonitor {
                       && v2Parsed.sessions.first { $0.id == "v2a" }?.state == "working"
                       && v2Parsed.sessions.first { $0.id == "v2b" }?.state == "error"
                       && v2Parsed.sessions.first { $0.id == "v2b" }?.model == "step-5"
-                      && (v2Local?["today"] as? [String: Any])?["tokens"] as? Int64 == 520,
+                      && (v2Local?["week"] as? [String: Any])?["tokens"] as? Int64 == 520,
                       "OpenCode v2：session_v2 / session_message、model.id 与本地兜底统计")
+
+                // DeepSeek Harness (dsh)：jsonl 精确事件优先（不与 projcache 重复计），无 jsonl 时走 projcache 兜底。
+                let dshHome = FileManager.default.temporaryDirectory.appendingPathComponent("si-dsh-\(UUID().uuidString)")
+                defer { try? FileManager.default.removeItem(at: dshHome) }
+                let dshSessDir = dshHome.appendingPathComponent(".dsh/sessions/ws-demo/session-a1")
+                let dshProjDir = dshHome.appendingPathComponent(".dsh/storages/session_projcache/sessions")
+                try FileManager.default.createDirectory(at: dshSessDir, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: dshProjDir, withIntermediateDirectories: true)
+                let dshLines = [
+                    #"{"type":"session","id":"session-a1","cwd":"/home/demo/dsh","createdAt":\#(newTsMs)}"#,
+                    #"{"type":"session/title","time":\#(newTsMs),"data":{"title":"DSH Test Task"}}"#,
+                    #"{"type":"turn/start","time":\#(newTsMs),"data":{"turn":1}}"#,
+                    #"{"type":"assistant/message","time":\#(newTsMs),"data":{"message":{"role":"assistant","source":{"kind":"model","model":"deepseek-flash"}},"usage":{"inputTokens":200,"outputTokens":50,"cacheReadTokens":1000,"cacheWriteTokens":0,"totalTokens":1250}}}"#,
+                ].joined(separator: "\n") + "\n"
+                try dshLines.write(to: dshSessDir.appendingPathComponent("session.v4.jsonl"), atomically: true, encoding: .utf8)
+                // 与 session-a1 同名的 projcache 应被跳过（不重复计）；session-b2 仅在 projcache 中，应走兜底计入。
+                let dshDupProj = #"{"version":7,"record":{"identity":{"createdAt":\#(newTsMs),"cwd":"/home/demo/dsh"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":200,"outputTokens":50,"cacheReadTokens":1000,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-flash"}}},"sessionStats":{"val":{"steps":1,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":\#(newTsMs)}}}}}"#
+                let dshFallbackProj = #"{"version":7,"record":{"identity":{"createdAt":\#(newTsMs),"cwd":"/home/demo/dsh2"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":300,"outputTokens":100,"cacheReadTokens":600,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-reasoner"}}},"sessionStats":{"val":{"steps":2,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":\#(newTsMs)}},"title":{"val":"ProjCache Fallback"}}}}"#
+                try dshDupProj.write(to: dshProjDir.appendingPathComponent("session-a1.json"), atomically: true, encoding: .utf8)
+                try dshFallbackProj.write(to: dshProjDir.appendingPathComponent("session-b2.json"), atomically: true, encoding: .utf8)
+
+                let dshBody = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.remoteAgentsScript() + "\nprintf '@@SI:RC 0\\n@@SI:END\\n'"
+                let pDsh = Process()
+                pDsh.executableURL = URL(fileURLWithPath: "/bin/bash")
+                pDsh.arguments = ["-s"]
+                var envDsh = ProcessInfo.processInfo.environment
+                envDsh["HOME"] = dshHome.path
+                envDsh.removeValue(forKey: "DSH_HOME")
+                pDsh.environment = envDsh
+                let inDsh = Pipe(), outDsh = Pipe()
+                pDsh.standardInput = inDsh; pDsh.standardOutput = outDsh; pDsh.standardError = outDsh
+                try? pDsh.run()
+                try? inDsh.fileHandleForWriting.write(contentsOf: Data(dshBody.utf8))
+                try? inDsh.fileHandleForWriting.close()
+                let dshParsed = Parsers.remoteAgents(RemoteScript.parse(String(decoding: outDsh.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)).sections["agents"]?.lines ?? [])
+                pDsh.waitUntilExit()
+                let dshRemTok = dshParsed.buckets.reduce(0) { $0 + $1.inputTokens + $1.outputTokens + $1.cacheReadTokens + $1.cacheWriteTokens }
+                let dshLocal = AIUsage.snapshot(databasePath: dshHome.appendingPathComponent("none.db").path, localHome: dshHome.path, now: now, dashboard: true)
+                check(dshParsed.buckets.allSatisfy { $0.tool == "dsh" }
+                      && dshRemTok == 2250
+                      && dshParsed.sessions.first { $0.id == "session-a1" }?.state == "working"
+                      && dshParsed.sessions.first { $0.id == "session-b2" }?.state == "done"
+                      && (dshLocal?["week"] as? [String: Any])?["tokens"] as? Int64 == 2250,
+                      "DeepSeek Harness (dsh)：jsonl 事件解析、projcache 兜底去重与远端采集")
             }
         } catch {
             check(false, "远端 Agent 脚本实测失败：\(error)")

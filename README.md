@@ -36,7 +36,7 @@
 
 - **一眼看完所有服务器**：鼠标移到刘海上，每台服务器一张卡片：运行数、排队数、CPU、内存、GPU。空闲的机器自动合并成一行；支持**刘海 / 灵动岛**、**桌面小章鱼**与**纯状态栏 / 托盘**三种显示方式（状态栏支持自定义指标顺序、完成时间窗、完成薄荷绿呼吸动效与异常自动弹窗）。
 - **独立工作台（Workbench）与一键排障给 AI**：从刘海或菜单栏打开大屏工作台，支持卡片 / 列表总览、单机仪表盘、**预计完成排期**（甘特时间轴与 7/14/28 天日历）、浅色 / 深色 / 跟随系统主题与快捷筛选 / 快捷键；在任务详情与失败历史里点一下「给 AI」，即可零额外 SSH 复制结构化 Markdown 排障上下文。
-- **内置 AgentIsland**：点一下顶部切换，在同一个刘海里查看本机（CC Switch / 本地日志）和远端服务器（只读 SSH）的 AI 编程助手 Token 用量、24 小时 / 7 天 / 30 天趋势、模型费用与性能，以及 Claude Code、Codex、OpenCode、Antigravity 等工具的实时会话和计划进度。
+- **内置 AgentIsland**：点一下顶部切换，在同一个刘海里查看本机（CC Switch / 本地日志）和远端服务器（只读 SSH）的 AI 编程助手 Token 用量（支持 DeepSeek Harness、Codex 等）、24 小时 / 7 天 / 30 天趋势、模型费用与性能，以及 Claude Code、Codex、OpenCode、Antigravity 等工具的实时会话和计划进度。
 - **真实进度，而不只是 "RUNNING"**：按工作目录里的文件识别 NEP、WPT、HyFF、TorchNEP、MACE、DeePMD-kit、GPUMD、VASP、LAMMPS，显示进度、速度和剩余时间，还有 loss 曲线，VASP 结构优化的能量 / 最大力曲线与 NEB 能垒图。
 - **好好对待 Slurm 和 PBS**：数组作业合并成一条分段进度条；排队原因翻译成人话；按需查看 Slurm 各分区的空闲 CPU / GPU / DCU（支持按 GPU / CPU 排序和仅看有空闲）；保留 7 天跨服务器历史记录，带工作目录和失败日志末尾预览。PBS Pro、OpenPBS、Torque 也支持。
 - **只看你关心的**：可以让一台服务器只显示某些目录（比如 `~/projects/LLZO`）下的作业和进程。

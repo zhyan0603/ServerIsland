@@ -257,7 +257,7 @@ enum AppCurves {
         var steps: [Int: [Int: Double]] = [:]          // 像点 -> 离子步 -> E0（OSZICAR）
         var last: [Int: Double] = [:], force: [Int: Double] = [:]
         for r in rows where r.count >= 3 {
-            let i = Int(r[0]), st = Int(r[1])
+            guard let i = Parsers.safeInt(r[0]), let st = Parsers.safeInt(r[1]), r[2].isFinite else { continue }
             if st > 0 { steps[i, default: [:]][st] = r[2] } else if st == 0 { last[i] = r[2] } else { force[i] = r[2] }
         }
         let allIdx = Set(steps.keys).union(last.keys)
@@ -285,9 +285,10 @@ enum AppCurves {
                             logY: false, xLabel: L("像点", "image"),
                             threshold: bars.isEmpty ? nil : ediffg.flatMap { $0 < 0 ? -$0 : nil }, note: nil,
                             bars: bars, barsLabel: L("力", "force"))]
-        // 能垒随离子步
+        // 能垒随离子步（只遍历实际出现过的离子步，避免异常极大步号拖垮循环）
         var history: [CGPoint] = []
-        for st in 1...s {
+        let candidateSteps = (steps[middle[0]]?.keys.filter { $0 >= 1 && $0 <= s }.sorted()) ?? []
+        for st in candidateSteps {
             let es = middle.compactMap { steps[$0]?[st] }
             guard es.count == middle.count, let r = ref(st), let m = es.max() else { continue }
             history.append(CGPoint(x: Double(st), y: m - r))
@@ -314,9 +315,13 @@ enum AppCurves {
             case .nep:
                 // loss.out 是追加写入的：重新开始 / 续跑时代数从头数起，所以横轴不用第一列，而是按行累加
                 // （每行间隔 output_interval 代，默认 100；新版 GPUMD 每段开头的 # output_interval 会改变之后的间隔）。
-                var step = extra["interval"].flatMap(Double.init) ?? 100, x = 0.0
+                var step = extra["interval"].flatMap(Double.init).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 100, x = 0.0
                 data = rows.compactMap { r in
-                    if r[0] < 0 { step = r[1]; return nil }
+                    guard r[0].isFinite else { return nil }
+                    if r[0] < 0 {
+                        if r.count >= 2, r[1].isFinite, r[1] > 0 { step = r[1] }
+                        return nil
+                    }
                     x += step
                     return [x] + r.dropFirst()
                 }
@@ -347,7 +352,7 @@ enum AppCurves {
             }
             let series: [AppCurve.Series] = cols.compactMap { name, i in
                 let pts = data.compactMap { r -> CGPoint? in
-                    guard i < r.count, r[i] > 0 else { return nil }
+                    guard i < r.count, r[0].isFinite, r[i].isFinite, r[i] > 0 else { return nil }
                     return CGPoint(x: r[0], y: r[i])
                 }
                 return pts.count >= 2 ? .init(name: name, points: downsample(pts)) : nil
@@ -355,15 +360,19 @@ enum AppCurves {
             guard !series.isEmpty else { return nil }
             return AppCurve(title: "Loss", series: series, logY: true, xLabel: kind == .nep ? L("代", "gen") : "epoch")
         case .vaspEnergy:
-            let pts = rows.map { CGPoint(x: $0[0], y: $0[1]) }
+            let pts = rows.compactMap { r -> CGPoint? in
+                guard r.count >= 2, r[0].isFinite, r[1].isFinite else { return nil }
+                return CGPoint(x: r[0], y: r[1])
+            }
+            guard pts.count >= 2 else { return nil }
             return AppCurve(title: L("能量 E0（eV）", "Energy E0 (eV)"), series: [.init(name: "E0", points: downsample(pts))],
                             logY: false, xLabel: L("离子步", "ionic step"))
         case .neb:
             return nil
         case .vaspForce:
             // 有 VTST 的 max atom（第一列是 1）就只用它，否则用自己算的（第一列是 0）。按顺序就是离子步 1、2、3…
-            let vtst = rows.filter { $0[0] == 1 }
-            let used = vtst.isEmpty ? rows.filter { $0[0] == 0 } : vtst
+            let vtst = rows.filter { $0.count >= 2 && $0[0] == 1 && $0[1].isFinite }
+            let used = vtst.isEmpty ? rows.filter { $0.count >= 2 && $0[0] == 0 && $0[1].isFinite } : vtst
             guard used.count >= 2 else { return nil }
             let pts = used.enumerated().map { CGPoint(x: Double($0.offset + 1), y: max($0.element[1], 1e-6)) }
             // 共轭梯度（IBRION=2）会走试探步，最大力会上下跳：再画一条"目前最低"的淡线。
@@ -385,7 +394,7 @@ enum AppCurves {
         let names = AppDetectors.deepmdLabels(header)
         let data = monotonic(rows.filter { $0.count == names.count })
         func points(_ i: Int) -> [CGPoint] {
-            data.compactMap { r in r[i].isFinite && r[i] > 0 ? CGPoint(x: r[0], y: r[i]) : nil }
+            data.compactMap { r in r[0].isFinite && r[i].isFinite && r[i] > 0 ? CGPoint(x: r[0], y: r[i]) : nil }
         }
         func column(_ q: String?, _ split: String) -> Int? {
             names.indices.dropFirst().first { i in
@@ -412,7 +421,7 @@ enum AppCurves {
         guard data.count >= 2 else { return [] }
         func series(_ name: String, _ col: Int) -> AppCurve.Series? {
             let pts = data.compactMap { r -> CGPoint? in
-                guard col < r.count, r[col].isFinite, r[col] > 0 else { return nil }
+                guard col < r.count, r[0].isFinite, r[col].isFinite, r[col] > 0 else { return nil }
                 return CGPoint(x: r[0], y: r[col])
             }
             return pts.count >= 2 ? .init(name: name, points: downsample(pts)) : nil
@@ -437,7 +446,8 @@ enum AppCurves {
     static func monotonic(_ rows: [[Double]]) -> [[Double]] {
         var out: [[Double]] = []
         for r in rows {
-            while let l = out.last, l[0] >= r[0] { out.removeLast() }
+            guard let x = r.first, x.isFinite else { continue }
+            while let l = out.last, l[0] >= x { out.removeLast() }
             out.append(r)
         }
         return out

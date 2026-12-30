@@ -304,7 +304,7 @@ final class WeChatBotPush: ObservableObject {
         await send(PhonePush.testMessage(), retry: false, test: true)
     }
 
-    func send(_ text: String, retry: Bool, test: Bool = false) async {
+    func send(_ text: String, retry: Bool, test: Bool = false, shouldRetry: (@MainActor () -> Bool)? = nil) async {
         guard let creds = ensureLoaded(), !creds.botToken.isEmpty else { return }
         guard !creds.contextToken.isEmpty, !creds.ilinkUserID.isEmpty else {
             contextExpired = true
@@ -356,6 +356,8 @@ final class WeChatBotPush: ObservableObject {
             DebugLog.log("微信推送失败（网络）：\(m) · \(title)" + (retry ? "，30 秒后重试" : ""))
             if retry {
                 try? await Task.sleep(for: .seconds(30))
+                // 重试前再次确认凭据与总开关仍有效，避免等待期间关闭推送或解绑后仍重发。
+                guard canPush && (shouldRetry?() ?? true) else { return }
                 await send(text, retry: false)
             }
         }
@@ -372,7 +374,10 @@ final class WeChatBotPush: ObservableObject {
     }
 
     private func fetchQRCode() async throws -> (qrcode: String, content: String) {
-        let url = URL(string: Self.defaultBaseURL + "/ilink/bot/get_bot_qrcode?bot_type=3")!
+        guard let url = URL(string: Self.defaultBaseURL + "/ilink/bot/get_bot_qrcode?bot_type=3") else {
+            throw NSError(domain: "WeChatBotPush", code: -2,
+                          userInfo: [NSLocalizedDescriptionKey: L("无效的二维码接口地址", "Invalid QR code API URL")])
+        }
         let req = Self.makeRequest(url: url, method: "GET", token: nil, timeout: 15)
         let (data, _) = try await URLSession.shared.data(for: req)
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -385,9 +390,16 @@ final class WeChatBotPush: ObservableObject {
     }
 
     private func pollQRCodeStatus(qrcode: String) async throws -> QRPollResponse {
-        var comps = URLComponents(string: Self.defaultBaseURL + "/ilink/bot/get_qrcode_status")!
+        guard var comps = URLComponents(string: Self.defaultBaseURL + "/ilink/bot/get_qrcode_status") else {
+            throw NSError(domain: "WeChatBotPush", code: -2,
+                          userInfo: [NSLocalizedDescriptionKey: L("无效的扫码状态接口地址", "Invalid QR status API URL")])
+        }
         comps.queryItems = [URLQueryItem(name: "qrcode", value: qrcode)]
-        let req = Self.makeRequest(url: comps.url!, method: "GET", token: nil, timeout: 15)
+        guard let url = comps.url else {
+            throw NSError(domain: "WeChatBotPush", code: -2,
+                          userInfo: [NSLocalizedDescriptionKey: L("无法构造扫码状态查询地址", "Couldn't build QR status query URL")])
+        }
+        let req = Self.makeRequest(url: url, method: "GET", token: nil, timeout: 15)
         let (data, _) = try await URLSession.shared.data(for: req)
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         return QRPollResponse(
@@ -401,7 +413,10 @@ final class WeChatBotPush: ObservableObject {
 
     private func requestGetUpdates(creds: Credentials) async throws -> (Int, Data) {
         let base = Self.effectiveBaseURL(creds.baseURL)
-        let url = URL(string: base + "/ilink/bot/getupdates")!
+        guard let url = URL(string: base + "/ilink/bot/getupdates") else {
+            throw NSError(domain: "WeChatBotPush", code: -2,
+                          userInfo: [NSLocalizedDescriptionKey: L("无效的服务地址：", "Invalid server URL: ") + base])
+        }
         var req = Self.makeRequest(url: url, method: "POST", token: creds.botToken, timeout: Self.pollTimeout)
         req.httpBody = try? JSONSerialization.data(withJSONObject: Self.getUpdatesPayload(buf: creds.getUpdatesBuf))
         let (data, resp) = try await URLSession.shared.data(for: req)

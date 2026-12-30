@@ -61,7 +61,7 @@
 | `disk` | showDisk，且距上次查磁盘已满 5 分钟（或手动刷新） | `df -P -k ~` |
 | `progress` | readProgressFiles | 逐个 `cat` 进度文件 `~/.serverisland/progress/*.json`（每个最多 4KB） |
 
-squeue 的解析是**从两端按位置取列**，所以作业名里有 `|` 也能正确解析；也兼容没有 `%F|%K` 两列的老格式。数组作业从 `%F`/`%K` 识别，没有这两列时从编号 `123_5` 或 `123_[7-99%10]` 里拆出来。排队的一整段元素数量以编号里的 `_[...]` 为准（`%K` 在有的 Slurm 版本里不带方括号）。
+squeue 从两端按位置取列，保留作业名里的 `|`。如果状态列错位，解析器会根据状态、已用时间和节点数定位排队原因，重新拼接其中的 `|`。也兼容没有 `%F|%K` 两列的老格式。数组作业从 `%F`/`%K` 识别，没有这两列时从编号 `123_5` 或 `123_[7-99%10]` 里拆出来。排队的一整段元素数量以编号里的 `_[...]` 为准（`%K` 在有的 Slurm 版本里不带方括号）。
 
 ## PBS（PBS Pro / OpenPBS / Torque，2026-10-18）
 
@@ -135,7 +135,7 @@ squeue 的解析是**从两端按位置取列**，所以作业名里有 `|` 也�
    - **HyFF**（2026-12-16）：`train_config.json`（含 `"ewald_cache_mib"` 或 `"muon_lr_ratio"`）。总 epoch 取自 `train_config.json` 的 `epochs`；进度合并 `metrics.jsonl`（每轮末尾写入 `epoch`、`train_loss`、`valid` 里的 `loss` / `energy_mae_meV_atom` / `force_mae_meV_A` / `stress_mae_GPa`、`early_stopped`）与训练日志（`log` / `*.log` / `*.out`，`  ep  E/T [B/N] loss=...` 实时给出当前轮内的小数进度与 batch loss，以及 `[EarlyStop]` 结束标记）。
      - 签名：`train_config.json`、`metrics.jsonl`、`checkpoint.json`、`train_summary.json` 及最近 5 个日志的 `%Y.%s`，没变就 `same=1`。
      - 曲线：第 1 轮尚未写满 2 条 `metrics.jsonl` 时回退读取日志里的每步 loss（`head=step|...`）；写满 2 条后自动 `reset=1` 切换到增量读取 `metrics.jsonl`（`head=ep|...`），并排绘制 `Loss`（训练 / 验证）与 `验证 MAE`（`E` / `F` / `S`），缺省值写 `-1` 占位、过一遍 `monotonic` 处理断点续训。
-   - `run.in` + (`neighbor.out` | `thermo.out`) → GPUMD：目标是所有 `run N` 之和；当前步数优先取 `neighbor.out` 最后一行（`Neighbor info at step N: radial(max=,actual=), angular(...)`），否则用 `thermo.out` 的有效行数 × `dump_thermo`；
+   - `run.in` + (`neighbor.out` | `thermo.out`) → GPUMD：目标是所有 `run N` 之和；当前步数优先取 `neighbor.out` 最后一行（`Neighbor info at step N: radial(max=,actual=), angular(...)`），否则用 `thermo.out` 的有效行数 × `dump_thermo`；同时检查常见日志末尾是否含 `Finished running gpumd.`（只输出 `done=1`）。因 `neighbor.out` 仅在重建近邻表时输出且多段 `run` 会重置步数，无 `sacct` 时不凭 `current < total` 硬判失败（仅在确认完成时判成功，其余记为已结束）；
    - 同时输出 `mtime=$(stat -c %Y …)`，用来判断输出是否停止更新。
 3. loss.out 的列：`gen Total L1 L2 Energy Force Virial [E-test F-test V-test]`（7 列及以上），或者 `epoch Loss Energy Force Virial`。test 列全为 0 时不显示。
 4. 速度由引擎在两次采样之间计算（`applyAppRate`：指数平滑；数字倒退时重置）。

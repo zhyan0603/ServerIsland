@@ -63,6 +63,8 @@ public sealed class DisplayLink
     internal void TriggerAgentAlertForTest(AgentSession s) => SendAgentAlert(s);
 
     public bool Connected { get; private set; }
+    /// 给上层（如 MonitorEngine）查询当前副屏是否已握手连接。
+    public bool IsConnected => Connected;
     public string? Firmware { get; private set; }
     /// 板子上的设置（板子发来的 settings 消息，布尔值也转成 0 / 1）。
     public Dictionary<string, int> Board { get; private set; } = [];
@@ -84,6 +86,10 @@ public sealed class DisplayLink
         _store = store;
     }
 
+    CancellationTokenSource? _scanCts;
+    CancellationTokenSource? _connectedCts;
+    CancellationTokenSource? _agentPollCts;
+
     public void Start()
     {
         if (_started) return;
@@ -94,11 +100,55 @@ public sealed class DisplayLink
         _extrasKey = ExtrasKey(_store.Settings);
         _lastLockSync = _store.Settings.DisplayLockSync;
         WatchAgentEvents();
-        // 插拔检测用定时扫描（每 3 秒一次）；状态一变就推，另外每 10 秒推一次当心跳，副屏 35 秒收不到就显示断开。
-        _ = Every(TimeSpan.FromSeconds(3), Scan);
-        _ = Every(TimeSpan.FromSeconds(10), SendSnapshot);
+        SyncScanTimer();
+        SyncAgentPollTimer();
+        if (AgentsWanted) PollAgents();
+    }
+
+    async Task Every(TimeSpan interval, Action action, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try { await Task.Delay(interval, ct); }
+            catch (OperationCanceledException) { return; }
+            if (ct.IsCancellationRequested) return;
+            try { action(); } catch (Exception e) { DebugLog.Log("副屏：" + e.Message); }
+        }
+    }
+
+    /// 仅在开启副屏开关时启动 3 秒插拔扫描循环；关闭时立刻取消并断开现有连接。
+    void SyncScanTimer()
+    {
+        if (!_started) return;
+        if (_store.Settings.UsbDisplay)
+        {
+            if (_scanCts == null)
+            {
+                _scanCts = new CancellationTokenSource();
+                _ = Every(TimeSpan.FromSeconds(3), Scan, _scanCts.Token);
+            }
+            Scan();
+        }
+        else
+        {
+            _scanCts?.Cancel();
+            _scanCts?.Dispose();
+            _scanCts = null;
+            UpdateBluetooth();
+            if (_port != null) Disconnect("设置里关闭了副屏");
+        }
+    }
+
+    /// 仅在副屏已握手连接期间运行心跳、AI 用量、慢速推送与锁屏检测循环。
+    void StartConnectedTimers()
+    {
+        if (!_started || _connectedCts != null) return;
+        var cts = _connectedCts = new CancellationTokenSource();
+        var ct = cts.Token;
+        // 状态一变就推，另外每 10 秒推一次当心跳，副屏 35 秒收不到就显示断开。
+        _ = Every(TimeSpan.FromSeconds(10), SendSnapshot, ct);
         // 用量只供参考，三分钟读一次。
-        _ = Every(TimeSpan.FromSeconds(180), SendAIUsage);
+        _ = Every(TimeSpan.FromSeconds(180), SendAIUsage, ct);
         // Agents 列表（里面有"多久之前"）和任务历史：半分钟发一次；截止日期和天气 5 分钟一次（天气自己有 30 分钟的缓存）。
         var tick = 0;
         _ = Every(TimeSpan.FromSeconds(30), () =>
@@ -106,19 +156,33 @@ public sealed class DisplayLink
             SendAgents();
             SendHistory();
             if (++tick % 10 == 0) SendExtras(false);
-        });
-        _ = Every(TimeSpan.FromSeconds(5), PollAgents);
-        _ = Every(TimeSpan.FromSeconds(3), PollLock);
-        Scan();
-        PollAgents();
+        }, ct);
+        _ = Every(TimeSpan.FromSeconds(3), PollLock, ct);
     }
 
-    async Task Every(TimeSpan interval, Action action)
+    void StopConnectedTimers()
     {
-        while (true)
+        _connectedCts?.Cancel();
+        _connectedCts?.Dispose();
+        _connectedCts = null;
+    }
+
+    void SyncAgentPollTimer()
+    {
+        if (!_started) return;
+        if (AgentsWanted)
         {
-            await Task.Delay(interval);
-            try { action(); } catch (Exception e) { DebugLog.Log("副屏：" + e.Message); }
+            if (_agentPollCts == null)
+            {
+                _agentPollCts = new CancellationTokenSource();
+                _ = Every(TimeSpan.FromSeconds(5), PollAgents, _agentPollCts.Token);
+            }
+        }
+        else
+        {
+            _agentPollCts?.Cancel();
+            _agentPollCts?.Dispose();
+            _agentPollCts = null;
         }
     }
 
@@ -157,26 +221,37 @@ public sealed class DisplayLink
         _agentIslandActive = active;
         if (_started)
         {
+            SyncAgentPollTimer();
             if (AgentsWanted) PollAgents();
             else StopAgentsIfIdle();
         }
     }
     public IReadOnlyList<AgentSession> AgentList => _agentList;
+    internal int AgentListVersion { get; private set; }
     public event Action? AgentListChanged;
 
     public void SetAgentPageVisible(bool visible)
     {
         _agentPageVisible = visible;
-        if (_started) PollAgents();
+        if (_started)
+        {
+            SyncAgentPollTimer();
+            if (AgentsWanted) PollAgents();
+            else StopAgentsIfIdle();
+        }
     }
 
     void StopAgentsIfIdle()
     {
         if (AgentsWanted) return;
+        _agentPollCts?.Cancel();
+        _agentPollCts?.Dispose();
+        _agentPollCts = null;
         if (_agentsLive || _agentsReading) _agentsGeneration++;
         _agentsLive = false;
         if (_agentList.Count == 0) return;
         _agentList = [];
+        AgentListVersion++;
         AgentListChanged?.Invoke();
     }
 
@@ -206,8 +281,12 @@ public sealed class DisplayLink
             {
                 _agentsLive = true;
                 var changed = !_agentList.SequenceEqual(result.List);
-                _agentList = result.List;
-                if (changed) AgentListChanged?.Invoke();
+                if (changed)
+                {
+                    _agentList = result.List;
+                    AgentListVersion++;
+                    AgentListChanged?.Invoke();
+                }
                 if (silent || changed) SendAgents();
                 foreach (var alert in result.Alerts)
                 {
@@ -260,7 +339,11 @@ public sealed class DisplayLink
             return;
         }
         if (devices.FirstOrDefault() is not { } path) return;
-        var link = SerialLink.Open(path, line => Post(() => Handle(line, Transport.Usb)), () => Post(() => Disconnect("串口断开")));
+        SerialLink? link = null;
+        link = SerialLink.Open(
+            path,
+            line => Post(() => { if (_port != link) return; Handle(line, Transport.Usb); }),
+            () => Post(() => { if (_port != link) return; Disconnect("串口断开"); }));
         if (link == null)
         {
             DebugLog.Log("副屏：打不开 " + path);
@@ -356,6 +439,7 @@ public sealed class DisplayLink
         if (wasConnected != Connected) _agentsGeneration++;
         if (now == null)
         {
+            StopConnectedTimers();
             StopAgentsIfIdle();
             DebugLog.Log("副屏：断开");
             Firmware = null;
@@ -370,6 +454,8 @@ public sealed class DisplayLink
 
     void Linked()
     {
+        StartConnectedTimers();
+        SyncAgentPollTimer();
         DebugLog.Log($"副屏：通过{(Current == Transport.Usb ? "USB" : "蓝牙")}连接（固件 {Firmware ?? "?"}）");
         _lastRemoteUsageSig = "";
         _lastRemoteAgentSig = "";
@@ -503,8 +589,8 @@ public sealed class DisplayLink
             _lastLockSync = _store.Settings.DisplayLockSync;
             SendScreenState();
         }
-        if (!_store.Settings.UsbDisplay && _port != null) Disconnect("设置里关闭了副屏");
-        UpdateBluetooth();
+        SyncScanTimer();
+        SyncAgentPollTimer();
         if (!AgentsWanted) StopAgentsIfIdle();
         else if (!_agentsLive) PollAgents();
     }
@@ -549,12 +635,12 @@ public sealed class DisplayLink
         _lastRemoteUsageSig = RemoteUsageSignature();
         try
         {
-            var msg = await Task.Run(() =>
-            {
-                var local = AIUsage.SharedSnapshot(dashboard: true);
-                var prices = AIUsage.ModelPrices();
-                return AiUsageMessage(local, remotes, prices);
-            });
+            var (local, prices) = await _engine.RefreshLocalAgentUsageAsync(dashboard: true);
+            var curRemotes = _engine.RemoteAgentHosts;
+            var precomputed = curRemotes.Select(r => _engine.CachedRemoteSnapshot(r.Id, r.Data.Buckets, prices)).ToList();
+            var localClone = local?.DeepClone().AsObject();
+            var remClones = precomputed.Select(s => s.DeepClone().AsObject()).ToList();
+            var msg = await Task.Run(() => AiUsageMessage(localClone, curRemotes, prices, precomputedRemotes: remClones));
             if (Connected && msg != null) Write(msg);
         }
         catch (Exception e) { DebugLog.Log("AI 用量：" + e.Message); }
@@ -579,10 +665,13 @@ public sealed class DisplayLink
     public static JsonObject? AiUsageMessage(JsonObject? local,
         IReadOnlyList<(Guid Id, string Name, RemoteAgentData Data)> remotes,
         IReadOnlyDictionary<string, AIUsage.ModelPrice>? prices = null,
-        DateTime? nowArg = null)
+        DateTime? nowArg = null,
+        IReadOnlyList<JsonObject>? precomputedRemotes = null)
     {
         var now = nowArg ?? DateTime.Now;
-        var remoteSnaps = remotes.Select(r => AIUsage.RemoteSnapshot(r.Data.Buckets, now, prices: prices)).ToList();
+        IReadOnlyList<JsonObject> remoteSnaps = precomputedRemotes != null && precomputedRemotes.Count == remotes.Count
+            ? precomputedRemotes
+            : remotes.Select(r => AIUsage.RemoteSnapshot(r.Data.Buckets, now, prices: prices)).ToList();
         var msg = AIUsage.MergedSnapshot(local, remoteSnaps);
         if (msg == null) return null;
 
@@ -1045,8 +1134,15 @@ sealed class SerialLink
     readonly SerialPort _port;
     readonly Action<string> _onLine;
     readonly Action _onClose;
-    readonly System.Threading.Channels.Channel<byte[]> _writes = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
-    volatile bool _closed;
+    readonly System.Threading.Channels.Channel<byte[]> _writes = System.Threading.Channels.Channel.CreateBounded<byte[]>(
+        new System.Threading.Channels.BoundedChannelOptions(64)
+        {
+            // 队满时 TryWrite 立即返回 false，让提醒走本机兜底，不挤掉已接收的事件。
+            FullMode = System.Threading.Channels.BoundedChannelFullMode.Wait,
+            SingleReader = true,
+        });
+    int _closed;
+    bool IsClosed => Volatile.Read(ref _closed) != 0;
 
     SerialLink(string path, SerialPort port, Action<string> onLine, Action onClose)
     {
@@ -1079,7 +1175,7 @@ sealed class SerialLink
         }
     }
 
-    public bool Write(byte[] data) => !_closed && _writes.Writer.TryWrite(data);
+    public bool Write(byte[] data) => !IsClosed && _writes.Writer.TryWrite(data);
 
     async Task WriteLoop()
     {
@@ -1087,9 +1183,9 @@ sealed class SerialLink
         {
             await foreach (var data in _writes.Reader.ReadAllAsync())
             {
-                if (_closed) break;
+                if (IsClosed) break;
                 try { _port.BaseStream.Write(data, 0, data.Length); _port.BaseStream.Flush(); }
-                catch (TimeoutException) { }
+                catch (TimeoutException) { Fail(); break; }
                 catch { Fail(); break; }
             }
         }
@@ -1100,7 +1196,7 @@ sealed class SerialLink
     {
         var buffer = new List<byte>(4096);
         var chunk = new byte[4096];
-        while (!_closed)
+        while (!IsClosed)
         {
             int n;
             try { n = _port.BaseStream.Read(chunk, 0, chunk.Length); }
@@ -1121,15 +1217,15 @@ sealed class SerialLink
 
     void Fail()
     {
-        if (_closed) return;
-        Close();
+        if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+        _writes.Writer.TryComplete();
+        try { _port.Close(); } catch { }
         _onClose();
     }
 
     public void Close()
     {
-        if (_closed) return;
-        _closed = true;
+        if (Interlocked.Exchange(ref _closed, 1) != 0) return;
         _writes.Writer.TryComplete();
         try { _port.Close(); } catch { }
     }

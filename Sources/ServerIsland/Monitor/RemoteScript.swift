@@ -145,7 +145,7 @@ enum RemoteScript {
         return "if command -v python3 >/dev/null 2>&1 && { [ -d \"$HOME/.gemini\" ] || [ -d \"$HOME/.claude/projects\" ] || [ -d \"$HOME/.codex/sessions\" ] || [ -f \"${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db\" ] || [ -f \"$HOME/.local/share/opencode/opencode.db\" ] || [ -f \"$HOME/.opencode/opencode.db\" ] || [ -d \"${DSH_HOME:-$HOME/.dsh}/sessions\" ] || [ -d \"${DSH_HOME:-$HOME/.dsh}/storages/session_projcache/sessions\" ] || [ -d \"$HOME/.dsh/sessions\" ] || [ -d \"$HOME/.dsh/storages/session_projcache/sessions\" ]; }; then\n"
             + envPrefix + "python3 - <<'SI_AGENTS_PY'\n"
             + #"""
-    import glob, json, os, shutil, sqlite3, subprocess, time
+    import glob, json, math, os, shutil, sqlite3, subprocess, time
     from datetime import datetime, timezone
     from pathlib import Path
 
@@ -161,9 +161,20 @@ enum RemoteScript {
         return str(s or "").replace("\t", " ").replace("\r", " ").replace("\n", " ")
 
     def parse_ts(v):
-        if isinstance(v, (int, float)):
-            t = float(v)
-            return t / 1000.0 if t > 1e12 else t
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            try:
+                t = float(v)
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+            if not math.isfinite(t) or t <= 0:
+                return 0.0
+            if t > 1e17:
+                t /= 1e9
+            elif t > 1e14:
+                t /= 1e6
+            elif t > 1e11:
+                t /= 1e3
+            return t if 0 < t < 253402300800 else 0.0
         if not isinstance(v, str) or len(v) < 19:
             return 0.0
         try:
@@ -178,13 +189,18 @@ enum RemoteScript {
                 sgn = -1 if rest[0] == "-" else 1
                 z = rest[1:].replace(":", "")
                 if len(z) >= 4 and z[:4].isdigit():
-                    return dt.timestamp() - sgn * (int(z[:2]) * 3600 + int(z[2:4]) * 60)
-            return dt.timestamp()
+                    t = dt.timestamp() - sgn * (int(z[:2]) * 3600 + int(z[2:4]) * 60)
+                    return t if 0 < t < 253402300800 else 0.0
+            t = dt.timestamp()
+            return t if 0 < t < 253402300800 else 0.0
         except Exception:
             return 0.0
 
     def hour_utc(ts):
-        return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H")
+        try:
+            return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H")
+        except (OSError, OverflowError, ValueError):
+            return ""
 
     def clean_title(s):
         if not s:
@@ -219,6 +235,8 @@ enum RemoteScript {
         return sig if mtime >= cutoff else None
 
     def add_bucket(fb, hour, model, in_t, out_t, cr_t, cw_t=0):
+        if not hour:
+            return
         k = (hour, model)
         b = fb.get(k)
         if b is None:
@@ -255,6 +273,8 @@ enum RemoteScript {
                     try:
                         d = json.loads(raw)
                     except Exception:
+                        continue
+                    if not isinstance(d, dict):
                         continue
                     if not cwd and isinstance(d.get("cwd"), str):
                         cwd = d["cwd"]
@@ -349,6 +369,8 @@ enum RemoteScript {
                         d = json.loads(raw)
                     except Exception:
                         continue
+                    if not isinstance(d, dict):
+                        continue
                     if d.get("isSidechain"):
                         continue
                     t = d.get("type") or ""
@@ -433,8 +455,12 @@ enum RemoteScript {
                         o = json.loads(raw)
                     except Exception:
                         continue
+                    if not isinstance(o, dict):
+                        continue
                     t = o.get("type") or ""
-                    pl = o.get("payload") or {}
+                    pl = o.get("payload")
+                    if not isinstance(pl, dict):
+                        pl = {}
                     pt = pl.get("type") or ""
                     ts = parse_ts(o.get("timestamp"))
                     if t == "session_meta":
@@ -628,6 +654,8 @@ enum RemoteScript {
                     d = json.loads(raw)
                 except Exception:
                     continue
+                if not isinstance(d, dict):
+                    continue
                 sid = str(sid)
                 role = str(mtype or d.get("role") or "").strip()
                 mobj = d.get("model")
@@ -731,6 +759,22 @@ enum RemoteScript {
                     pass
         return 0
 
+    def dsh_dict(v):
+        return v if isinstance(v, dict) else {}
+
+    def dsh_row(rows, key):
+        return dsh_dict(rows.get(key)).get("val")
+
+    def dsh_ts(v):
+        try:
+            ts = parse_ts(v)
+            # Reject non-finite and out-of-range times before bucketing or emitting sessions.
+            if 0 < ts < 253402300800:
+                return ts
+        except (TypeError, ValueError, OverflowError):
+            pass
+        return 0.0
+
     def scan_dsh_jsonl(p, sig):
         raw = read_dsh_bytes(p)
         if raw is None:
@@ -750,9 +794,11 @@ enum RemoteScript {
                 o = json.loads(line.decode("utf-8", "replace"))
             except Exception:
                 continue
+            if not isinstance(o, dict):
+                continue
             t = o.get("type") or ""
-            d = o.get("data") if isinstance(o.get("data"), dict) else {}
-            ts = parse_ts(o.get("time") or o.get("timestamp"))
+            d = dsh_dict(o.get("data"))
+            ts = dsh_ts(o.get("time")) or dsh_ts(o.get("timestamp"))
             if ts > last_ts:
                 last_ts = ts
             if t == "session":
@@ -804,10 +850,10 @@ enum RemoteScript {
                 o = json.load(f)
         except Exception:
             return
-        rec = o.get("record") if isinstance(o.get("record"), dict) else {}
-        rows = rec.get("rows") if isinstance(rec.get("rows"), dict) else {}
-        tu = (rows.get("tokenUsage") or {}).get("val") if isinstance(rows.get("tokenUsage"), dict) else {}
-        totals = tu.get("totals") if isinstance(tu, dict) and isinstance(tu.get("totals"), dict) else {}
+        rec = dsh_dict(dsh_dict(o).get("record"))
+        rows = dsh_dict(rec.get("rows"))
+        tu = dsh_dict(dsh_row(rows, "tokenUsage"))
+        totals = dsh_dict(tu.get("totals"))
         in_t = int_any(totals, "uncachedInputTokens", "inputTokens", "input_tokens")
         out_t = int_any(totals, "outputTokens", "output_tokens")
         cr_t = int_any(totals, "cacheReadTokens", "cache_read_tokens", "cache_read_input_tokens")
@@ -815,31 +861,31 @@ enum RemoteScript {
         tot = in_t + out_t + cr_t + cw_t
         if tot <= 0:
             return
-        meta = (rows.get("sessionListMetadata") or {}).get("val") if isinstance(rows.get("sessionListMetadata"), dict) else {}
-        ident = rec.get("identity") if isinstance(rec.get("identity"), dict) else {}
+        meta = dsh_dict(dsh_row(rows, "sessionListMetadata"))
+        ident = dsh_dict(rec.get("identity"))
         try:
             mtime = os.stat(p).st_mtime
         except OSError:
             mtime = 0.0
-        ts = parse_ts((meta or {}).get("lastPromptAt")) or parse_ts((ident or {}).get("createdAt")) or mtime
+        ts = dsh_ts(meta.get("lastPromptAt")) or dsh_ts(ident.get("createdAt")) or mtime
         if ts < cutoff:
             return
-        stats = (rows.get("sessionStats") or {}).get("val") if isinstance(rows.get("sessionStats"), dict) else {}
-        steps = int((stats or {}).get("steps") or 0)
-        turns = int((stats or {}).get("turns") or 0)
+        stats = dsh_dict(dsh_row(rows, "sessionStats"))
+        steps = int_any(stats, "steps")
+        turns = int_any(stats, "turns")
         calls = max(1, steps if steps > 0 else turns)
-        ms = (rows.get("modelSelection") or {}).get("val") if isinstance(rows.get("modelSelection"), dict) else {}
-        lu = (ms or {}).get("lastUsed") if isinstance(ms, dict) else {}
-        model = str((lu or {}).get("model") or "").strip()
+        ms = dsh_dict(dsh_row(rows, "modelSelection"))
+        lu = dsh_dict(ms.get("lastUsed"))
+        model = str(lu.get("model") or "").strip()
         fb = {(hour_utc(ts), model): [calls, in_t, out_t, cr_t, cw_t]}
         slist = []
         if (now - ts) < 7200:
             sid = os.path.splitext(os.path.basename(p))[0]
-            wd = (rows.get("workingDirectory") or {}).get("val") if isinstance(rows.get("workingDirectory"), dict) else ""
-            cwd = str(wd or (ident or {}).get("cwd") or "")
-            tval = (rows.get("title") or {}).get("val") if isinstance(rows.get("title"), dict) else ""
-            tb = (rows.get("turnBoundary") or {}).get("val") if isinstance(rows.get("turnBoundary"), dict) else {}
-            in_turn = isinstance(tb, dict) and tb.get("openTurnStartSeq") is not None
+            wd = dsh_row(rows, "workingDirectory")
+            cwd = str(wd or ident.get("cwd") or "")
+            tval = dsh_row(rows, "title")
+            tb = dsh_dict(dsh_row(rows, "turnBoundary"))
+            in_turn = tb.get("openTurnStartSeq") is not None
             st = "working" if (in_turn and (now - ts) < 300) else "done"
             slist.append((ts, sid, st, cwd, model, tot, clean_title(tval)))
         emit_file(p, sig, "dsh", fb, slist)
@@ -852,7 +898,10 @@ enum RemoteScript {
             if cached.get(p) == sig:
                 print(f"K\t{tsv(p)}")
             else:
-                scan_antigravity(p, sig)
+                try:
+                    scan_antigravity(p, sig)
+                except Exception:
+                    continue
 
     for p in sorted(glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl"))):
         if os.path.basename(p).startswith("agent-"):
@@ -863,7 +912,10 @@ enum RemoteScript {
         if cached.get(p) == sig:
             print(f"K\t{tsv(p)}")
         else:
-            scan_claude(p, sig)
+            try:
+                scan_claude(p, sig)
+            except Exception:
+                continue
 
     codex_root = os.path.expanduser("~/.codex/sessions")
     if os.path.isdir(codex_root):
@@ -880,7 +932,10 @@ enum RemoteScript {
                 if cached.get(p) == sig:
                     print(f"K\t{tsv(p)}")
                 else:
-                    scan_codex(p, sig)
+                    try:
+                        scan_codex(p, sig)
+                    except Exception:
+                        continue
 
     oc_candidates = []
     xdg_data = os.environ.get("XDG_DATA_HOME")
@@ -899,7 +954,10 @@ enum RemoteScript {
             if cached.get(oc_db) == sig:
                 print(f"K\t{tsv(oc_db)}")
             else:
-                scan_opencode(oc_db, sig)
+                try:
+                    scan_opencode(oc_db, sig)
+                except Exception:
+                    continue
 
     dsh_candidates = []
     dsh_env = os.environ.get("DSH_HOME")
@@ -936,9 +994,13 @@ enum RemoteScript {
                     print(f"K\t{tsv(p)}")
                     parsed_dsh.add(sid)
                     break
-                if scan_dsh_jsonl(p, sig):
-                    parsed_dsh.add(sid)
-                    break
+                try:
+                    if scan_dsh_jsonl(p, sig):
+                        parsed_dsh.add(sid)
+                        break
+                except (AttributeError, TypeError, ValueError, OverflowError, RecursionError):
+                    # A malformed DSH file must not discard other tools' results.
+                    continue
             if sid not in parsed_dsh and saw_old:
                 parsed_dsh.add(sid)
         for p in sorted(glob.glob(os.path.join(dsh_root, "storages", "session_projcache", "sessions", "*.json"))):
@@ -951,7 +1013,10 @@ enum RemoteScript {
             if cached.get(p) == sig:
                 print(f"K\t{tsv(p)}")
             else:
-                scan_dsh_projcache(p, sig)
+                try:
+                    scan_dsh_projcache(p, sig)
+                except (AttributeError, TypeError, ValueError, OverflowError, RecursionError):
+                    continue
     SI_AGENTS_PY
     fi
     """#
@@ -960,6 +1025,7 @@ enum RemoteScript {
     static func sacctScript(for host: HostConfig, jobIDs: [String]) -> String {
         if host.kind == .pbs {
             let ids = jobIDs.compactMap(safeSlurmID).map { SSHRunner.shellQuote(pbsID($0)) }.joined(separator: " ")
+            if ids.isEmpty { return wrap(host, [("sacct", "true")]) }
             return wrap(host, [("sacct", pbsQuery + pbsFunction + "si_qstat -t \(ids) 2>/dev/null | si_pbs a")])
         }
         let cmd = host.commands.sacct.replacingOccurrences(of: "{jobs}", with: jobIDs.joined(separator: ","))
@@ -1185,7 +1251,17 @@ enum RemoteScript {
         case (true, false): body = "j=$(si_jobid $p); [ -n \"$j\" ] || continue; d=$(readlink /proc/$p/cwd 2>/dev/null)"
         case (false, _): body = "j=; d=$(readlink /proc/$p/cwd 2>/dev/null) || continue"
         }
-        return "SI_PT=$(for p in $(pgrep -u \(me)); do \(body); printf '%s|%s|%s\\n' \"$p\" \"$j\" \"$d\"; done 2>/dev/null)\n"
+        let scan = "SI_PT=$(for p in $(pgrep -u \(me)); do \(body); printf '%s|%s|%s\\n' \"$p\" \"$j\" \"$d\"; done 2>/dev/null)"
+        // 调度器主机在不列出直连进程时，SI_PT 仅用于补充运行中作业的工作目录；当前无作业时直接跳过 /proc 遍历。
+        if !lists {
+            if host.kind == .slurm && host.commands.squeue == CommandSet.defaults.squeue {
+                return "if [ -n \"$SI_JW\" ]; then \(scan); else SI_PT=\"\"; fi\n"
+            }
+            if host.kind == .pbs {
+                return "if [ -n \"$SI_PQ\" ]; then \(scan); else SI_PT=\"\"; fi\n"
+            }
+        }
+        return scan + "\n"
     }
 
     /// PBS（PBS Pro / OpenPBS / Torque）：把 `qstat -f` 的全文转换成和 squeue / sacct 一样的行，后面的解析、数组合并、提醒全部沿用 Slurm 的。

@@ -190,8 +190,19 @@ extension SSHRunner {
                 // 用户输入口令需要时间（多跳时要输好几次），最多等 5 分钟。
                 let deadline = Date().addingTimeInterval(silent ? 40 : 300)
                 while p.isRunning && Date() < deadline { usleep(200_000) }
-                if p.isRunning { p.terminate() }
-                continuation.resume(returning: (p.terminationStatus, (try? String(contentsOf: errFile, encoding: .utf8)) ?? ""))
+                var timedOut = false
+                if p.isRunning {
+                    timedOut = true
+                    p.terminate()
+                    // 给子进程最多 1.5 秒优雅退出，仍存活时强制 SIGKILL，避免读取未退出进程的 terminationStatus 崩溃。
+                    let killDeadline = Date().addingTimeInterval(1.5)
+                    while p.isRunning && Date() < killDeadline { usleep(100_000) }
+                    if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+                    p.waitUntilExit()
+                }
+                let status: Int32 = (timedOut || p.isRunning) ? -1 : p.terminationStatus
+                let errText = (try? String(contentsOf: errFile, encoding: .utf8)) ?? ""
+                continuation.resume(returning: (status, timedOut && errText.isEmpty ? L("登录超时", "Login timed out") : errText))
             }
         }
 

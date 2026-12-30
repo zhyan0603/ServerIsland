@@ -49,7 +49,7 @@ public static class SelfTestMonitor
               "sacct 仍显示运行中：不当成完成");
         check(Outcome("COMPLETED") == ("COMPLETED", EventKind.Finished) && Outcome("OUT_OF_MEMORY") == ("OUT_OF_MEMORY", EventKind.Failed)
               && Outcome("CANCELLED by 123") == ("CANCELLED by 123", EventKind.Failed) && Outcome("SPECIAL_EXIT") == ("SPECIAL_EXIT", EventKind.Info),
-              "sacct 结束状态：完成 / 失败 / 不认识的状态");
+              "sacct 结束状态：完成 / 失败 / 已取消 / 不认识的状态");
 
         // —— 数组整体结束：sacct 里还有运行中的元素时不算成功 ——
         var arr = MonitorEngine.ArrayCounts(Parsers.Sacct(["500_1|scan|COMPLETED|00:10:00|0:0", "500_2|scan|RUNNING|00:09:00|0:0"]).Values.Select(f => f.State));
@@ -410,6 +410,27 @@ public static class SelfTestMonitor
             check(needsInput == 5 && tools.Sessions.GetValueOrDefault("opencode|o")?.State == AgentState.Working, "OpenCode：问题及权限答复均解除等待");
             tools.Apply(Ev("opencode", "o", "session.status", ("status", "idle")), false);
             check(tools.Sessions.GetValueOrDefault("opencode|o")?.State == AgentState.Done, "OpenCode：idle 状态不会误判为工作中");
+
+            var oc2 = new AgentMonitor();
+            var oc2Alerts = new List<AgentState>();
+            oc2.OnAlert = s => oc2Alerts.Add(s.State);
+            oc2.Apply(Ev("opencode", "v2", "session.execution.started"), true);
+            oc2.Apply(Ev("opencode", "v2", "form.created", ("message", "Pick a target")), true);
+            oc2.Apply(Ev("opencode", "v2", "form.replied"), true);
+            oc2.Apply(Ev("opencode", "v2", "session.execution.interrupted"), true);
+            oc2.Apply(Ev("opencode", "v2", "session.execution.started"), true);
+            oc2.Apply(Ev("opencode", "v2", "session.execution.succeeded"), true);
+            oc2.Apply(Ev("opencode", "v2", "session.execution.started"), true);
+            oc2.Apply(Ev("opencode", "v2", "session.execution.failed"), true);
+            check(oc2Alerts.SequenceEqual([AgentState.Attention, AgentState.Done, AgentState.Error])
+                  && oc2.Sessions.GetValueOrDefault("opencode|v2")?.State == AgentState.Error,
+                  "OpenCode v2：execution 生命周期、form 提问与中断静默处理");
+            var ocPlugin = Path.Combine(dir, "serverisland.js");
+            var ocErr = AgentHooks.SetOpenCode(true, "/tmp/si-test", ocPlugin);
+            var ocJS = File.Exists(ocPlugin) ? File.ReadAllText(ocPlugin) : "";
+            check(ocErr == null && AgentHooks.IsOpenCodeCurrent(ocPlugin, "/tmp/si-test")
+                  && ocJS.Contains("export default plugin") && ocJS.Contains("function setup(ctx)"),
+                  "OpenCode v3 插件：默认导出兼容 v1 / v2");
 
             tools.Apply(Ev("claude", "late", "Stop", ("at", t0 + 5)), false);
             tools.Apply(Ev("claude", "late", "PostToolUse", ("at", t0 + 4), ("plan", new JsonObject { ["set"] = new JsonArray(new JsonArray("新清单", "completed")) })), false);
@@ -894,17 +915,21 @@ public static class SelfTestMonitor
                             var tsStr = newTsMs.ToString(CultureInfo.InvariantCulture);
                             string DshTs(string s) => s.Replace("__TS__", tsStr);
                             File.WriteAllLines(Path.Combine(dshSessDir, "session.v4.jsonl"), [
+                                "null", // 非对象 JSON 不能中断后续有效事件或其他工具的采集。
+                                """{"type":"request/context","time":1e309,"data":[]}""",
                                 DshTs("""{"type":"session","id":"session-a1","cwd":"/home/demo/dsh","createdAt":__TS__}"""),
                                 DshTs("""{"type":"session/title","time":__TS__,"data":{"title":"DSH Test Task"}}"""),
                                 DshTs("""{"type":"turn/start","time":__TS__,"data":{"turn":1}}"""),
                                 DshTs("""{"type":"assistant/message","time":__TS__,"data":{"message":{"role":"assistant","source":{"kind":"model","model":"deepseek-flash"}},"usage":{"inputTokens":200,"outputTokens":50,"cacheReadTokens":1000,"cacheWriteTokens":0,"totalTokens":1250}}}"""),
                             ]);
+                            // 坏缓存不能阻断后面有效缓存；B2 的坏字段回退读取 turns 和 identity.createdAt。
+                            File.WriteAllText(Path.Combine(dshProjDir, "0-invalid.json"), "[]");
                             File.WriteAllText(Path.Combine(dshProjDir, "session-a1.json"),
                                 DshTs("""{"version":7,"record":{"identity":{"createdAt":__TS__,"cwd":"/home/demo/dsh"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":200,"outputTokens":50,"cacheReadTokens":1000,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-flash"}}},"sessionStats":{"val":{"steps":1,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":__TS__}}}}}"""));
                             File.WriteAllText(Path.Combine(dshProjDir, "session-b2.json"),
-                                DshTs("""{"version":7,"record":{"identity":{"createdAt":__TS__,"cwd":"/home/demo/dsh2"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":300,"outputTokens":100,"cacheReadTokens":600,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-reasoner"}}},"sessionStats":{"val":{"steps":2,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":__TS__}},"title":{"val":"ProjCache Fallback"}}}}"""));
+                                DshTs("""{"version":7,"record":{"identity":{"createdAt":__TS__,"cwd":"/home/demo/dsh2"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":300,"outputTokens":100,"cacheReadTokens":600,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-reasoner"}}},"sessionStats":{"val":{"steps":"invalid","turns":2}},"sessionListMetadata":{"val":["invalid"]},"title":{"val":"ProjCache Fallback"}}}}"""));
 
-                            var bodyDsh = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.RemoteAgentsScript(null) + "\nprintf '@@SI:RC 0\\n@@SI:END\\n'";
+                            var bodyDsh = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.RemoteAgentsScript(null) + "\nprintf '@@SI:RC %s\\n@@SI:END\\n' \"$?\"";
                             var psiDsh = new ProcessStartInfo(SelfTest.BashPath!)
                             {
                                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
@@ -913,6 +938,7 @@ public static class SelfTestMonitor
                             psiDsh.Environment["HOME"] = dshHome;
                             psiDsh.Environment["USERPROFILE"] = dshHome;
                             psiDsh.Environment.Remove("DSH_HOME");
+                            psiDsh.Environment.Remove("XDG_DATA_HOME");
                             psiDsh.Environment["PYTHONIOENCODING"] = "utf-8";
                             psiDsh.ArgumentList.Add("-s");
                             using var pDsh = Process.Start(psiDsh)!;
@@ -921,15 +947,16 @@ public static class SelfTestMonitor
                             pDsh.StandardInput.Write(bodyDsh.Replace("\r\n", "\n"));
                             pDsh.StandardInput.Close();
                             pDsh.WaitForExit();
-                            var dshParsed = Parsers.RemoteAgents(RemoteScript.Parse(outDsh.Result + errDsh.Result).Sections.GetValueOrDefault("agents")?.Lines ?? []);
+                            var dshSection = RemoteScript.Parse(outDsh.Result + errDsh.Result).Sections.GetValueOrDefault("agents");
+                            var dshParsed = Parsers.RemoteAgents(dshSection?.Lines ?? []);
                             var dshRemTok = dshParsed.Buckets.Sum(b => b.InputTokens + b.OutputTokens + b.CacheReadTokens + b.CacheWriteTokens);
                             var dshLocal = AIUsage.Snapshot(Path.Combine(dshHome, "none.db"), dshHome, now.UtcDateTime, dashboard: true);
-                            check(dshParsed.Buckets.All(b => b.Tool == "dsh")
-                                  && dshRemTok == 2250
+                            check(dshSection?.ExitCode == 0 && dshParsed.Buckets.All(b => b.Tool == "dsh")
+                                  && dshRemTok == 2250 && dshParsed.Buckets.Sum(b => b.Calls) == 3
                                   && dshParsed.Sessions.FirstOrDefault(s => s.Id == "session-a1")?.State == "working"
                                   && dshParsed.Sessions.FirstOrDefault(s => s.Id == "session-b2")?.State == "done"
                                   && (long?)dshLocal?["week"]?["tokens"] == 2250,
-                                  "DeepSeek Harness (dsh)：jsonl 事件解析、projcache 兜底去重与远端采集");
+                                  "DeepSeek Harness (dsh)：jsonl 事件解析、projcache 兜底去重与异常字段容错");
                         }
                         finally { try { Directory.Delete(dshHome, true); } catch { } }
                     }

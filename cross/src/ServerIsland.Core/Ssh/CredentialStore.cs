@@ -111,10 +111,23 @@ public static class CredentialStore
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         using var p = Process.Start(psi)!;
-        if (stdin != null) p.StandardInput.Write(stdin);
-        p.StandardInput.Close();
-        var o = p.StandardOutput.ReadToEnd();
-        if (!p.WaitForExit(10_000)) { try { p.Kill(); } catch { } return (-1, ""); }
+        // 并发异步读 stdout / stderr，防止管道写满或子进程挂起时同步 ReadToEnd 永久卡死。
+        var outTask = p.StandardOutput.ReadToEndAsync();
+        var errTask = p.StandardError.ReadToEndAsync();
+        try
+        {
+            if (stdin != null) p.StandardInput.Write(stdin);
+            p.StandardInput.Close();
+        }
+        catch { }
+        if (!p.WaitForExit(10_000))
+        {
+            try { p.Kill(entireProcessTree: true); } catch { }
+            return (-1, "");
+        }
+        string o = "";
+        try { o = outTask.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult(); } catch { }
+        try { errTask.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult(); } catch { }
         return (p.ExitCode, o);
     }
 

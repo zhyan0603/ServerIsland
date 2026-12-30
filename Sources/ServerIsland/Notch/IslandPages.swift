@@ -1447,25 +1447,23 @@ struct AllJobsPage: View {
                     .padding(.bottom, 10)
                 }
             } else {
-                TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    MaybeScroll(showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: IslandLayout.jobGap) {
-                            if groups.isEmpty { empty }
-                            ForEach(groups) { g in
-                                groupHeader(g)
-                                ForEach(g.jobs) { job in
-                                    let starred = engine.isStarred(g.host.id, job.id)
-                                    JobRowButton(job: job, kind: g.host.kind, now: ctx.date, sampledAt: g.host.paused || g.snap.health.isProblem ? nil : g.snap.lastUpdate,
-                                                 starred: starred, onStar: { engine.toggleStar(hostID: g.host.id, job: job) }) {
-                                        onOpen(g.host, job)
-                                    }
-                                    .frame(height: IslandLayout.jobRow)
-                                    .opacity(g.host.paused ? 0.45 : 1)
+                MaybeScroll(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: IslandLayout.jobGap) {
+                        if groups.isEmpty { empty }
+                        ForEach(groups) { g in
+                            groupHeader(g)
+                            ForEach(g.jobs) { job in
+                                let starred = engine.isStarred(g.host.id, job.id)
+                                JobRowButton(job: job, kind: g.host.kind, sampledAt: g.host.paused || g.snap.health.isProblem ? nil : g.snap.lastUpdate,
+                                             starred: starred, onStar: { engine.toggleStar(hostID: g.host.id, job: job) }) {
+                                    onOpen(g.host, job)
                                 }
+                                .frame(height: IslandLayout.jobRow)
+                                .opacity(g.host.paused ? 0.45 : 1)
                             }
                         }
-                        .padding(.horizontal, 6)
                     }
+                    .padding(.horizontal, 6)
                 }
                 .frame(maxHeight: .infinity)
                 .clipped()
@@ -1480,11 +1478,9 @@ struct AllJobsPage: View {
         let starred = Set(store.settings.starredJobs.filter { $0.hostID == host.id }.map(\.jobID))
         return VStack(spacing: 6) {
             groupHeader(Group(host: host, snap: snapshot, jobs: group.jobs))
-            TimelineView(.periodic(from: .now, by: 1)) { time in
-                WorkbenchJobs(host: host, snap: snapshot, now: time.date, starred: starred,
-                              onStar: { engine.toggleStar(hostID: host.id, job: $0) },
-                              onOpen: { onOpen(host, $0) })
-            }
+            WorkbenchJobs(host: host, snap: snapshot, starred: starred,
+                          onStar: { engine.toggleStar(hostID: host.id, job: $0) },
+                          onOpen: { onOpen(host, $0) })
         }
         .workbenchPanel()
     }

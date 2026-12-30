@@ -315,6 +315,7 @@ struct PetView: View {
     var animated = true
     var waveUntil: Date = .distantPast
     var showGlow = true
+    @Environment(\.timelinePaused) private var timelinePaused
 
     private func pose(_ date: Date, tick: Int) -> PetMood {
         if role == .agent {
@@ -336,9 +337,11 @@ struct PetView: View {
     }
 
     var body: some View {
-        if animated {
-            TimelineView(.periodic(from: .now, by: interval)) { ctx in
-                let tick = Int(ctx.date.timeIntervalSinceReferenceDate / interval)
+        if animated && !timelinePaused && mood != .sad {
+            // 同一节拍的刘海和工作台一起更新，避免错开触发两轮窗口布局。
+            let start = floor(Date.timeIntervalSinceReferenceDate / interval) * interval
+            TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: start), by: interval)) { ctx in
+                let tick = Int((ctx.date.timeIntervalSinceReferenceDate / interval).rounded())
                 sprite(tick: tick, mood: pose(ctx.date, tick: tick))
             }
         } else {
@@ -357,6 +360,29 @@ struct PetView: View {
     }
 
     private func sprite(tick: Int, mood: PetMood) -> some View {
+        // 保留原节拍计算姿态，只把视觉相同的帧归到同一个绘制编号。
+        let frame: Int
+        switch mood {
+        case .idle: frame = tick % 14 == 0 ? 0 : 1
+        case .worried where role == .server: frame = tick % 6 == 0 ? 0 : 1
+        case .sad, .flower: frame = 0
+        case .sparkle: frame = tick % 8 < 4 ? 0 : 4
+        case .bubble: frame = tick % 8 / 2 * 2
+        case .music: frame = tick % 8
+        default: frame = tick % 2
+        }
+        return PetFrame(mood: mood, role: role, size: size, showGlow: showGlow, tick: frame).equatable()
+    }
+}
+
+private struct PetFrame: View, Equatable {
+    let mood: PetMood
+    let role: PetRole
+    let size: CGFloat
+    let showGlow: Bool
+    let tick: Int
+
+    var body: some View {
         let width = role == .agent ? PetSprite.agentWidth : PetSprite.width
         let height = role == .agent ? PetSprite.agentHeight : PetSprite.height
         let px = size / CGFloat(height)

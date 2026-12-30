@@ -33,6 +33,12 @@ public sealed class IslandState
     public RemoteJob? PinnedJob;
     /// 菜单 / 右键菜单打开期间鼠标会移到形状外，此时不要收起。
     public int MenusOpen;
+    /// 长按危险操作按钮按住期间暂缓后台数据重建，避免打断长按手势。
+    public bool HoldActive;
+    /// 菜单或长按结束时的回调，用于补执行暂缓的重建。
+    public Action OnInteractionIdle = () => { };
+    /// 按主机 ID 查询当前刷新状态（供卡片加载圈原地切换可见性）。
+    public Func<Guid, bool>? IsHostRefreshing;
     /// 卡片列表可以滚动时的位置（重建后恢复）。
     public Avalonia.Vector ListOffset;
     /// 全部任务页的筛选条件（打开详情再返回时保留）。
@@ -224,6 +230,8 @@ public sealed record JobsFilter(string Query = "", Guid? Host = null, JobsStatus
 public sealed class AllJobsState : PageStateBase
 {
     public Avalonia.Controls.TextBox? SearchBox;
+    public Avalonia.Controls.Control? SearchClearButton;
+    public Avalonia.Controls.Border? SearchCapsule;
     public Avalonia.Vector ScrollOffset;
     public bool ShowHistory;
     public List<(Guid Host, string Id)> Compare = [];

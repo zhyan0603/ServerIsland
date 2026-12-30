@@ -130,8 +130,9 @@ struct AppProgress: Equatable {
         return c >= t
     }
 
-    /// 任务结束时能否判断成功 / 失败：有目标值或有结束标记。
-    var canJudge: Bool { endMarker != nil || hasTarget }
+    /// 任务结束时能否判断成功 / 失败：有结束标记或有目标值。
+    /// GPUMD 的 neighbor.out 只在重建近邻表时记录（多段 run 还会重置步数），未到目标时不能硬判失败，仅在确认完成时判成功。
+    var canJudge: Bool { endMarker != nil || (kind == .gpumd ? finished : hasTarget) }
 
     var eta: TimeInterval? {
         guard let c = current, let t = total, let r = rate, r > 0, c < t else { return nil }
@@ -164,14 +165,16 @@ struct AppProgress: Equatable {
     }
 
     static func compact(_ v: Double) -> String {
+        guard v.isFinite else { return "—" }
         let a = abs(v)
         if a >= 1e9 { return String(format: "%.2fG", v / 1e9) }
         if a >= 1e6 { return String(format: "%.2fM", v / 1e6) }
         if a >= 100 || v == v.rounded() {
+            let rounded = v.rounded()
             let f = NumberFormatter()
             f.numberStyle = .decimal
             f.maximumFractionDigits = 0
-            return f.string(from: NSNumber(value: v.rounded())) ?? String(Int(v.rounded()))
+            return f.string(from: NSNumber(value: rounded)) ?? String(format: "%.0f", rounded)
         }
         return String(format: "%.2f", v)
     }
@@ -436,7 +439,13 @@ enum AppDetectors {
             echo "mtime=$(stat -c %Y "$d/metrics.jsonl" ${lf:+"$d/$lf"} "$d/checkpoint.json" 2>/dev/null | sort -n | tail -n 1)"; fi
           elif [ -f "$d/run.in" ] && { [ -f "$d/neighbor.out" ] || [ -f "$d/thermo.out" ]; }; then
             printf '\(marker)DIR %s|%s\\n' "$id" "$d"; echo kind=gpumd
-            sg=$(stat -c '%Y.%s' "$d/run.in" "$d/neighbor.out" "$d/thermo.out" 2>/dev/null | tr '\\n' ' ')
+            lg="slurm-$id.out"
+            if [ ! -f "$d/$lg" ]; then
+              lg=$(cd "$d" 2>/dev/null && ls -td -- log *.log nohup.out gpumd*.out 2>/dev/null | grep -v '^slurm-' | head -n 1)
+            fi
+            if [ ! -f "$d/$lg" ] || [ "$d/run.in" -nt "$d/$lg" ] || [ "$d/neighbor.out" -nt "$d/$lg" ] || [ "$d/thermo.out" -nt "$d/$lg" ]; then lg=; fi
+            sg=$(stat -c '%Y.%s' -- "$d/run.in" "$d/neighbor.out" "$d/thermo.out" ${lg:+"$d/$lg"} 2>/dev/null | tr '\\n' ' ')
+            [ -z "$sg" ] || sg="$id:$lg:$sg"
             if si_same "$d" "$sg"; then echo same=1; else echo "sig=$sg"
             awk '$1=="run" && $2~/^[0-9]+$/ {s+=$2} END {if (s>0) print "total="s}' "$d/run.in"
             awk '$1=="dump_thermo" && $2~/^[0-9]+$/ && $2>0 {print "interval="$2; exit}' "$d/run.in"
@@ -444,6 +453,9 @@ enum AppDetectors {
               echo "neighbor=$(tail -n 1 "$d/neighbor.out")"; echo "mtime=$(stat -c %Y "$d/neighbor.out" 2>/dev/null)"
             else
               echo "thermo_rows=$(grep -cv '^[[:space:]]*#' "$d/thermo.out")"; echo "mtime=$(stat -c %Y "$d/thermo.out" 2>/dev/null)"
+            fi
+            if [ -n "$lg" ]; then
+              tail -n 30 "$d/$lg" 2>/dev/null | awk 'NF {done=($0 ~ /^[[:space:]]*Finished running gpumd[.][[:space:]]*$/)} END {if(done) print "done=1"}'
             fi; fi
           elif [ -f "$d/INCAR" ] && [ -f "$d/01/OSZICAR" ] && grep -qiE '^[[:space:]]*IMAGES[[:space:]]*=[[:space:]]*[1-9]' "$d/INCAR"; then
             printf '\(marker)DIR %s|%s\\n' "$id" "$d"; echo kind=vasp; echo neb=1
@@ -500,7 +512,7 @@ enum AppDetectors {
             var p = AppProgress(kind: kind, dir: dir)
             if kv["same"] == "1" { p.unchanged = true; out[id] = p; return }
             p.signature = kv["sig"].flatMap { $0.isEmpty ? nil : $0 }
-            p.updatedAt = kv["mtime"].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
+            p.updatedAt = kv["mtime"].flatMap(Double.init).flatMap(Parsers.safeUnixDate)
             switch kv["done"] {
             case "1": p.endMarker = true
             case "0": p.endMarker = false
@@ -826,11 +838,12 @@ enum AppDetectors {
         let logTot = logEpPair.count == 2 ? logEpPair[1] : nil
         let epLoss = epParts.count >= 2 ? Double(epParts[1]) : nil
 
-        let total = kv["total"].flatMap(Double.init).flatMap { $0 > 0 ? $0 : nil }
+        let total = kv["total"].flatMap(Double.init).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
             ?? (stepTot ?? logTot).flatMap { $0 > 0 ? Double($0) : nil }
-        let mep = kv["mep"].flatMap(Double.init)
+        let mep = kv["mep"].flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil }
+        let mepInt = mep.flatMap(Parsers.safeInt)
         let maxLogEp = [stepEp, logEp].compactMap { $0 }.max()
-        let staleMetrics = kv["log_newer"] == "1" && mep != nil && maxLogEp != nil && Int(mep!) > maxLogEp!
+        let staleMetrics = kv["log_newer"] == "1" && mepInt != nil && maxLogEp != nil && mepInt! > maxLogEp!
 
         var logProgress: Double?
         let atEp = kv["at_ep"] == "1"
@@ -843,10 +856,10 @@ enum AppDetectors {
         }
 
         let current: Double? = staleMetrics ? logProgress : [mep, logProgress].compactMap { $0 }.max()
-        guard let cur = current else { return nil }
+        guard let cur = current, cur.isFinite else { return nil }
         if let t = total, cur > t * 1.000001 { return nil }
 
-        let inNewEpoch = !atEp && stepLoss != nil && (staleMetrics || (stepEp ?? 0) > Int(mep ?? 0))
+        let inNewEpoch = !atEp && stepLoss != nil && (staleMetrics || (stepEp ?? 0) > (mepInt ?? 0))
         let trainLoss = inNewEpoch ? stepLoss : (staleMetrics ? (epLoss ?? stepLoss) : (kv["tloss"].flatMap(Double.init) ?? epLoss ?? stepLoss))
         let valLoss = staleMetrics ? nil : kv["vloss"].flatMap(Double.init)
         var values: [AppProgress.Value] = []

@@ -404,6 +404,26 @@ enum SelfTestApps {
               "HyFF：无验证集时只显示 Train Loss 和单张曲线")
         check(detect(make("hyff-other", ["train_config.json": #"{"epochs": 10}"#])) == nil, "HyFF：非 HyFF 的 train_config.json 不误识别")
 
+        // GPUMD：neighbor.out 未到总步数时不硬判失败（canJudge=false）；日志含 Finished running gpumd. 时判定完成
+        let gpumdDir = make("gpumd-run", [
+            "run.in": "run 100000\ndump_thermo 1000\n",
+            "neighbor.out": "Neighbor info at step 99000: radial(max=50,actual=32), angular(max=20,actual=12)\n",
+        ])
+        try? "Finished running gpumd.\n".write(toFile: gpumdDir + "/slurm-100.out", atomically: true, encoding: .utf8)
+        let gpumdRun = detect(gpumdDir)
+        check(gpumdRun?.kind == .gpumd && gpumdRun?.current == 99_000 && gpumdRun?.total == 100_000 && gpumdRun?.hasTarget == true
+              && gpumdRun?.endMarker == nil && gpumdRun?.finished == false && gpumdRun?.canJudge == false,
+              "GPUMD：neighbor.out 未到总步数时不硬判失败")
+        try? "Time used for this run = 12.3 second.\nFinished running gpumd.\n"
+            .write(toFile: gpumdDir + "/log", atomically: true, encoding: .utf8)
+        try? "Run interrupted\n".write(toFile: gpumdDir + "/slurm-101.out", atomically: true, encoding: .utf8)
+        let gpumdCurrent = bash(AppDetectors.finalStateScript(id: "101", dir: gpumdDir))
+        check(AppDetectors.parse(gpumdCurrent.components(separatedBy: "\n"))["101"]?.finished == false,
+              "GPUMD：当前作业未完成，忽略旧作业和通用日志的成功标记")
+        let gpumdDone = detect(gpumdDir)
+        check(gpumdDone?.kind == .gpumd && gpumdDone?.endMarker == true && gpumdDone?.finished == true && gpumdDone?.canJudge == true,
+              "GPUMD：日志含 Finished running gpumd. 时判定完成")
+
         // 完整的轮询脚本（含两条规则）语法正确
         let saved = ProgressRule.active
         ProgressRule.active = [kw, tf]

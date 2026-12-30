@@ -24,7 +24,8 @@ public sealed class IslandWindow : Window
     IslandMode _mode = IslandMode.Hidden;
     Guid? _toastId;
     LiveScope? _live;
-    bool _rebuildPending, _shownOnce;
+    RefreshScope? _refreshScope;
+    bool _rebuildPending, _shownOnce, _openedOnce, _deferredRebuild;
     Point? _pointer;
     IDisposable? _expandTimer, _collapseTimer;
     readonly DispatcherTimer _liveTimer, _watchTimer;
@@ -68,6 +69,15 @@ public sealed class IslandWindow : Window
         };
         State.ModeChanged += RequestRebuild;
         State.Unpinned = () => CheckPointer();
+        State.IsHostRefreshing = id => _engine.Snapshots.GetValueOrDefault(id)?.IsRefreshing == true;
+        State.OnInteractionIdle = () =>
+        {
+            if (_deferredRebuild && State.MenusOpen == 0 && !State.HoldActive)
+            {
+                _deferredRebuild = false;
+                RequestRebuild();
+            }
+        };
 
         _surface.AnimationFinished += UpdateInputRegion;
         PointerEntered += (_, e) => OnPointer(e.GetPosition(this));
@@ -87,6 +97,7 @@ public sealed class IslandWindow : Window
             _liveTimer.Stop();
             _watchTimer.Stop();
             _macTimer?.Stop();
+            if (_openedOnce) Screens.Changed -= OnScreensChanged;
         };
     }
 
@@ -94,14 +105,20 @@ public sealed class IslandWindow : Window
     bool _macIgnoring = true;
     DispatcherTimer? _macTimer;
 
+    void OnScreensChanged(object? sender, EventArgs e) => Reposition();
+
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
-        if (OperatingSystem.IsMacOS()) SetupMac();
+        if (!_openedOnce)
+        {
+            _openedOnce = true;
+            if (OperatingSystem.IsMacOS()) SetupMac();
+            Screens.Changed += OnScreensChanged;
+        }
         Native.SetToolWindow(this);
         UpdateActivation();
         Reposition();
-        Screens.Changed += (_, _) => Reposition();
         Rebuild();
     }
 
@@ -125,6 +142,7 @@ public sealed class IslandWindow : Window
         Height = size.Height;
         MacNative.MakeOverlay(this);
         MacNative.SetIgnoresMouse(this, true);
+        _macTimer?.Stop();
         _macTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(30), DispatcherPriority.Input, (_, _) =>
         {
             if (!IsVisible || MacNative.CursorInWindow(this) is not { } p) return;
@@ -210,6 +228,12 @@ public sealed class IslandWindow : Window
 
     // MARK: - 重建
 
+    public void UpdateRefreshSpinners()
+    {
+        if (IsVisible && _mode == IslandMode.Expanded)
+            _refreshScope?.Update();
+    }
+
     public void RequestRebuild()
     {
         if (_rebuildPending) return;
@@ -248,10 +272,10 @@ public sealed class IslandWindow : Window
     /// 仅托盘模式下检查异常事件和主机断连：开启"状态异常时自动弹出"时临时显示面板，收起后自动隐藏。
     public void CheckStatusBarPopups()
     {
+        if (!StatusBarMode) return;
         var nowProblems = CurrentProblemHosts();
         var added = nowProblems.Except(_knownProblemHosts).Any();
         _knownProblemHosts = nowProblems;
-        if (!StatusBarMode) return;
 
         var ev = _engine.CurrentEvent;
         if (ev != null && _store.Settings.StatusBarPopupOnError && ev.Kind is EventKind.Failed or EventKind.Warning)
@@ -298,9 +322,42 @@ public sealed class IslandWindow : Window
         State.StatusBarMode = StatusBarMode;
         _surface.Floating = Floating;
         if (!Floating && _surface.AnchorBottom) Reposition();
-        var hosts = _engine.CardHosts;
         var mode = CurrentMode();
-        var contentHeight = State.ContentHeight(hosts, _store.Settings.FoldIdleHosts, _store.Settings.AgentIslandEnabled);
+
+        if (Floating && mode == IslandMode.Hidden)
+        {
+            _mode = mode;
+            _toastId = null;
+            _deferredRebuild = false;
+            if (IsVisible) Hide();
+            State.Hovering = false;
+            UpdateTimers();
+            return;
+        }
+        if (StatusBarMode && (mode == IslandMode.Hidden || !_statusBarPopupActive))
+        {
+            _mode = mode;
+            _toastId = null;
+            _deferredRebuild = false;
+            if (IsVisible) Hide();
+            if (!State.Hovering) _statusBarPopupActive = false;
+            UpdateTimers();
+            return;
+        }
+
+        // 菜单打开或正在长按危险操作时暂缓展开面板的刷新重建，避免卸载锚点控件或打断长按。
+        if (IsVisible && _mode == IslandMode.Expanded && mode == IslandMode.Expanded && (State.MenusOpen > 0 || State.HoldActive))
+        {
+            _deferredRebuild = true;
+            _refreshScope?.Update();
+            return;
+        }
+        _deferredRebuild = false;
+
+        var hosts = mode == IslandMode.Expanded ? _engine.CardHosts : null;
+        var contentHeight = mode == IslandMode.Expanded
+            ? State.ContentHeight(hosts!, _store.Settings.FoldIdleHosts, _store.Settings.AgentIslandEnabled)
+            : 0;
         var spec = IslandLayout.Spec(mode, State.Geometry, contentHeight, Floating);
         bool modeChanged = mode != _mode;
         bool toastChanged = mode == IslandMode.Toast && _engine.CurrentEvent?.Id != _toastId;
@@ -309,19 +366,11 @@ public sealed class IslandWindow : Window
 
         if (Floating)
         {
-            if (mode == IslandMode.Hidden) { if (IsVisible) Hide(); State.Hovering = false; UpdateTimers(); return; }
             PositionNearPet();
             if (!IsVisible) { Show(); _shownOnce = false; }
         }
         else if (StatusBarMode)
         {
-            if (mode == IslandMode.Hidden || !_statusBarPopupActive)
-            {
-                if (IsVisible) Hide();
-                if (!State.Hovering) _statusBarPopupActive = false;
-                UpdateTimers();
-                return;
-            }
             Reposition();
             if (!IsVisible) { Show(); _shownOnce = false; }
         }
@@ -331,6 +380,7 @@ public sealed class IslandWindow : Window
         _shownOnce = true;
 
         var scope = LiveScope.Begin();
+        var rScope = RefreshScope.Begin();
         Control? content = null;
         try
         {
@@ -338,13 +388,14 @@ public sealed class IslandWindow : Window
             {
                 IslandMode.Collapsed => _views.Collapsed(),
                 IslandMode.Toast when _engine.CurrentEvent is { } ev => _views.Toast(ev),
-                IslandMode.Expanded => _views.Expanded(Math.Min(contentHeight, IslandLayout.MaxContentHeight), spec.Scrolls, spec.Width),
+                IslandMode.Expanded => _views.Expanded(Math.Min(contentHeight, IslandLayout.MaxContentHeight), spec.Scrolls, spec.Width, hosts),
                 _ => null,
             };
         }
         catch (Exception e) { DebugLog.Log("构建刘海界面出错：" + e); }
-        finally { LiveScope.End(); }
+        finally { RefreshScope.End(); LiveScope.End(); }
         _live = scope;
+        _refreshScope = rScope;
         _surface.SetContent(content, fancy: (modeChanged || toastChanged) && mode is IslandMode.Expanded or IslandMode.Toast);
         UpdateInputRegion();
         UpdateTimers();

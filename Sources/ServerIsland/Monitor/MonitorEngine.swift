@@ -16,6 +16,7 @@ final class MonitorEngine: ObservableObject {
     let demo: Bool
 
     private var loops: [UUID: Task<Void, Never>] = [:]
+    private var pollGeneration: [UUID: Int] = [:]
     private var runningConfig: [UUID: HostConfig] = [:]
     private var cpuSamples: [UUID: Parsers.CPUSample] = [:]
     private var failures: [UUID: Int] = [:]
@@ -68,7 +69,22 @@ final class MonitorEngine: ObservableObject {
     @Published var cachedTodayAgentTokens: Int64?
     private var agentSummaryLoop: Task<Void, Never>?
     private var cachedLocalAgentSnap: [String: Any]?
+    private var cachedLocalHasDashboard = false
+    private var cachedLocalUpdatedAt: Date = .distantPast
     private var cachedModelPrices: [String: AIUsage.ModelPrice] = [:]
+    private var cachedPricesVersion = 0
+    private var localUsageInFlight: (task: Task<(snapshot: [String: Any]?, prices: [String: AIUsage.ModelPrice]), Never>, dashboard: Bool, forced: Bool)?
+    private var remoteBucketsVersion: [UUID: Int] = [:]
+    private struct RemoteSnapCacheEntry {
+        var bucketsVersion: Int
+        var pricesVersion: Int
+        var hourBucket: Int
+        var tzID: String
+        var snapshot: [String: Any]
+    }
+    private var remoteSnapCache: [UUID: RemoteSnapCacheEntry] = [:]
+    private var remoteSessionsVersion = 0
+    private var cachedAllSessions: (remoteVer: Int, localSig: Int, nextDecay: Date, list: [AgentSession])?
     /// 上次后台自动重新登录的时间（限频）。
     var lastAutoLogin: [UUID: Date] = [:]
     /// 运行中各机器的跳板机链（跳板机的连接设置变了，经它跳转的机器也要重连）。
@@ -106,12 +122,22 @@ final class MonitorEngine: ObservableObject {
         syncAgentSummaryLoop()
     }
 
+    // 页面和后台摘要都在本地日期切换时重新采样。
+    static var nextUsageDelay: TimeInterval {
+        let now = Date()
+        let remaining = Calendar.current.dateInterval(of: .day, for: now)?.end.timeIntervalSince(now) ?? 180
+        return min(180, max(1, remaining))
+    }
+
     func syncAgentSummaryLoop() {
         guard store.settings.agentIslandEnabled else {
             agentSummaryLoop?.cancel()
             agentSummaryLoop = nil
             cachedLocalAgentSnap = nil
+            cachedLocalHasDashboard = false
+            cachedLocalUpdatedAt = .distantPast
             cachedTodayAgentTokens = nil
+            remoteSnapCache.removeAll()
             sessionSamples.removeAll()
             return
         }
@@ -120,29 +146,87 @@ final class MonitorEngine: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 if !self.isAsleep {
-                    let (local, prices) = await Task.detached(priority: .utility) {
-                        (AIUsage.sharedSnapshot(dashboard: false), AIUsage.modelPrices())
-                    }.value
-                    if !Task.isCancelled && self.store.settings.agentIslandEnabled {
-                        self.updateCachedTodayAgentTokens(local: local, prices: prices, updatedAt: Date())
-                    }
+                    _ = await self.refreshLocalAgentUsage(dashboard: false)
                 }
-                try? await Task.sleep(for: .seconds(180))
+                try? await Task.sleep(for: .seconds(Self.nextUsageDelay))
             }
         }
+    }
+
+    var currentLocalAgentUsage: (snapshot: [String: Any]?, prices: [String: AIUsage.ModelPrice], hasDashboard: Bool) {
+        guard Calendar.current.isDateInToday(cachedLocalUpdatedAt) else { return (nil, cachedModelPrices, false) }
+        return (cachedLocalAgentSnap, cachedModelPrices, cachedLocalHasDashboard)
+    }
+
+    /// 统一协调本机 AI 用量读取（摘要循环、AgentIsland 页面、副屏共用同一份缓存与进行中任务，避免重复扫盘与查库）。
+    func refreshLocalAgentUsage(dashboard: Bool, force: Bool = false) async -> (snapshot: [String: Any]?, prices: [String: AIUsage.ModelPrice]) {
+        if demo || IslandPreview.active { return (DemoData.agentUsage, [: ]) }
+        let now = Date()
+        if !force, let snap = currentLocalAgentUsage.snapshot, (0..<175).contains(now.timeIntervalSince(cachedLocalUpdatedAt)),
+           (!dashboard || cachedLocalHasDashboard) {
+            return (snap, cachedModelPrices)
+        }
+        if let inflight = localUsageInFlight, (!dashboard || inflight.dashboard), (!force || inflight.forced) {
+            return await inflight.task.value
+        }
+        let wantDash = dashboard || (displayLink?.isConnected == true)
+        let task = Task.detached(priority: .utility) {
+            AIUsage.sharedSnapshotWithPrices(dashboard: wantDash, force: force)
+        }
+        localUsageInFlight = (task, wantDash, force)
+        let result = await task.value
+        guard localUsageInFlight?.task == task else { return result }
+        localUsageInFlight = nil
+        let finishedAt = Date()
+        cachedLocalAgentSnap = result.snapshot
+        cachedLocalHasDashboard = wantDash
+        cachedLocalUpdatedAt = now
+        if result.prices != cachedModelPrices {
+            cachedModelPrices = result.prices
+            cachedPricesVersion &+= 1
+        }
+        if store.settings.agentIslandEnabled {
+            updateCachedTodayAgentTokens(local: result.snapshot, prices: result.prices, updatedAt: finishedAt)
+        }
+        return result
+    }
+
+    /// 按主机缓存远端 AI 用量聚合结果（仅在该主机 buckets、价格、小时或时区变化时重算）。
+    func cachedRemoteSnapshot(for hostID: UUID, buckets: [RemoteAgentBucket], prices: [String: AIUsage.ModelPrice]? = nil) -> [String: Any] {
+        let usePrices = prices ?? cachedModelPrices
+        let canUsePriceVer = prices == nil || prices == cachedModelPrices
+        let bVer = remoteBucketsVersion[hostID] ?? 0
+        let now = Date()
+        let hour = Int(now.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: now))) / 3600
+        let tz = TimeZone.current.identifier
+        if canUsePriceVer, let c = remoteSnapCache[hostID],
+           c.bucketsVersion == bVer, c.pricesVersion == cachedPricesVersion,
+           c.hourBucket == hour, c.tzID == tz {
+            return c.snapshot
+        }
+        let snap = AIUsage.remoteSnapshot(from: buckets, now: now, prices: usePrices)
+        if canUsePriceVer {
+            remoteSnapCache[hostID] = RemoteSnapCacheEntry(
+                bucketsVersion: bVer, pricesVersion: cachedPricesVersion,
+                hourBucket: hour, tzID: tz, snapshot: snap)
+        }
+        return snap
     }
 
     func updateCachedTodayAgentTokens(local: [String: Any]? = nil,
                                       prices: [String: AIUsage.ModelPrice]? = nil,
                                       updatedAt: Date? = nil,
                                       useStoredLocal: Bool = false) {
-        let resolvedLocal = useStoredLocal ? cachedLocalAgentSnap : local
+        let resolvedLocal = useStoredLocal ? currentLocalAgentUsage.snapshot : local
         if !useStoredLocal { cachedLocalAgentSnap = local }
-        if let prices { cachedModelPrices = prices }
+        if let prices, prices != cachedModelPrices {
+            cachedModelPrices = prices
+            cachedPricesVersion &+= 1
+        }
         if let updatedAt, (agentUsageLastUpdated == nil || updatedAt > agentUsageLastUpdated!) {
             agentUsageLastUpdated = updatedAt
         }
-        let remSnaps = remoteAgentHosts.map { AIUsage.remoteSnapshot(from: $0.data.buckets, prices: cachedModelPrices) }
+        let remSnaps = remoteAgentHosts.map { cachedRemoteSnapshot(for: $0.id, buckets: $0.data.buckets) }
         let merged = AIUsage.mergedSnapshot(local: resolvedLocal, remotes: remSnaps)
         let today = merged?["today"] as? [String: Any]
         cachedTodayAgentTokens = today?["tokens"] as? Int64 ?? 0
@@ -225,14 +309,19 @@ final class MonitorEngine: ObservableObject {
     private func syncNow() {
         let hosts = store.settings.hosts.filter(\.enabled)
         let ids = Set(hosts.map(\.id))
+        let allHostsByID = Dictionary(store.settings.hosts.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x })
         for id in runningConfig.keys where !ids.contains(id) {
             loops[id]?.cancel()
+            pollGeneration[id] = nil
             runningChain[id] = nil
             appCache[id] = nil
             loops[id] = nil
             runningConfig[id] = nil
             snapshots[id] = nil
             agentFileCache[id] = nil
+            remoteBucketsVersion[id] = nil
+            remoteSnapCache[id] = nil
+            remoteSessionsVersion &+= 1
             diskAlerted[id] = nil
         }
         // 全局开关 / 默认间隔变化：重新安排所有机器（打开自动刷新时立刻刷一次）。
@@ -251,7 +340,7 @@ final class MonitorEngine: ObservableObject {
             a.muted = false; b.muted = false; a.allowCancel = false; b.allowCancel = false
             a.paused = false; b.paused = false
             a.rememberPassword = false; b.rememberPassword = false
-            let chain = SSHHosts.chain(host, in: Dictionary(store.settings.hosts.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x }))
+            let chain = SSHHosts.chain(host, in: allHostsByID)
             let chainChanged = runningChain[host.id].map { connectionKey($0) != connectionKey(chain) } ?? false
             runningChain[host.id] = chain
             if a != b || chainChanged {
@@ -321,12 +410,15 @@ final class MonitorEngine: ObservableObject {
     private func restart(_ host: HostConfig, pollNow: Bool) {
         loops[host.id]?.cancel()
         loops[host.id] = nil
+        pollGeneration[host.id, default: 0] &+= 1
         runningConfig[host.id] = host
         failures[host.id] = 0
         diskCheckedAt[host.id] = nil
         if snapshots[host.id] == nil { snapshots[host.id] = HostSnapshot() }
         let id = host.id
         let auto = autoPolls(host)
+        // 暂停或延后下一轮时，旧轮询已失去清除刷新状态的权限。
+        if !pollNow, snapshots[id]?.isRefreshing == true { snapshots[id]?.isRefreshing = false }
         guard pollNow || auto else {
             DebugLog.log("[\(host.displayName)] " + (host.paused ? "已暂停自动刷新" : "全局为仅手动刷新"))
             return
@@ -377,6 +469,8 @@ final class MonitorEngine: ObservableObject {
         }
         // 渲染预览图时不连接任何真实服务器（虚构的主机用 setPreviewSnapshot 给定状态）。
         if IslandPreview.active { return }
+        let gen = (pollGeneration[id] ?? 0) &+ 1
+        pollGeneration[id] = gen
         snapshots[id]?.isRefreshing = true
         if appCacheRules != ProgressRule.active {
             appCache = [:]
@@ -391,7 +485,10 @@ final class MonitorEngine: ObservableObject {
                                          script: RemoteScript.build(for: scriptHost, appSignatures: (appCache[id] ?? [:]).compactMapValues(\.signature),
                                                                     agentSignatures: agentSigs,
                                                                     includeDisk: withDisk, alloc: allocQuery(host)))
-        guard !Task.isCancelled else { snapshots[id]?.isRefreshing = false; return }
+        guard !Task.isCancelled else {
+            if pollGeneration[id] == gen { snapshots[id]?.isRefreshing = false }
+            return
+        }
 
         var snap = snapshots[id] ?? HostSnapshot()
         snap.isRefreshing = false
@@ -440,16 +537,21 @@ final class MonitorEngine: ObservableObject {
         snap.latency = latency
         snap.lastUpdate = Date()
         snap.health = .ok
+        // 发布快照前同步更新版本，避免等待作业结算期间命中上一轮缓存。
+        let bucketsChanged = snap.remoteAgents?.buckets != previous.remoteAgents?.buckets
+        let sessionsChanged = snap.remoteAgents?.sessions != previous.remoteAgents?.sessions
+        if bucketsChanged { remoteBucketsVersion[id, default: 0] &+= 1 }
+        if sessionsChanged { remoteSessionsVersion &+= 1 }
         snapshots[id] = snap
         DebugLog.log("[\(host.displayName)] 轮询成功 \(String(format: "%.2fs", latency))：运行 \(snap.runningCount) 排队 \(snap.pendingCount)"
                      + (snap.jobs.isEmpty ? "" : " · " + snap.jobs.prefix(8).map { "\($0.id)(\($0.name.prefix(24)),\(Int($0.elapsed ?? -1))s)" }.joined(separator: " ")))
         await detectEvents(host: host, old: previous, new: snap)
         if host.readRemoteAgents && store.settings.wantsRemoteAgents {
             checkRemoteAgents(host: host, old: previous, new: snap)
-            if store.settings.agentIslandEnabled {
+            if store.settings.agentIslandEnabled && (bucketsChanged || cachedTodayAgentTokens == nil) {
                 updateCachedTodayAgentTokens(useStoredLocal: true)
             }
-            if snap.remoteAgents?.sessions != previous.remoteAgents?.sessions {
+            if sessionsChanged {
                 displayLink?.sendAgents()
             }
         }
@@ -517,11 +619,41 @@ final class MonitorEngine: ObservableObject {
 
     /// 本地 + 远端全部 AI Agent 会话，按需要确认 > 运行中 > 出错 > 已完成排序。
     var allAgentSessions: [AgentSession] {
-        let order: [AgentSession.State: Int] = [.attention: 0, .working: 1, .error: 2, .done: 3]
+        let now = Date()
         let local = demo ? DemoData.agentSessions : (displayLink?.agents.list ?? [])
-        return (local + remoteAgentSessions).sorted {
+        var hasher = Hasher()
+        hasher.combine(displayLink?.agents.listVersion)
+        for h in store.settings.hosts where h.enabled && h.readRemoteAgents {
+            hasher.combine(h.id)
+            hasher.combine(h.displayName)
+        }
+        hasher.combine(store.settings.wantsRemoteAgents)
+        let localSig = hasher.finalize()
+        if let c = cachedAllSessions, c.remoteVer == remoteSessionsVersion, c.localSig == localSig, now < c.nextDecay {
+            return c.list
+        }
+        let order: [AgentSession.State: Int] = [.attention: 0, .working: 1, .error: 2, .done: 3]
+        var nextDecay = now.addingTimeInterval(60)
+        let remotes: [AgentSession] = remoteAgentHosts.flatMap { id, name, data in
+            data.sessions.compactMap { raw -> AgentSession? in
+                let age = now.timeIntervalSince(raw.changedAt)
+                if raw.state == "working", age < 300 { nextDecay = min(nextDecay, raw.changedAt.addingTimeInterval(300)) }
+                else if raw.state == "attention", age < 1800 { nextDecay = min(nextDecay, raw.changedAt.addingTimeInterval(1800)) }
+                if age < 7200 { nextDecay = min(nextDecay, raw.changedAt.addingTimeInterval(7200)) }
+                guard let s = Self.decayRemoteAgentSession(raw, now: now) else { return nil }
+                return AgentSession(
+                    tool: s.tool, id: s.id, cwd: s.cwd, title: s.title,
+                    state: AgentSession.State(rawValue: s.state) ?? .done,
+                    message: "", changedAt: s.changedAt, hostName: name, hostID: id,
+                    model: s.model, tokens: s.tokens
+                )
+            }
+        }
+        let sorted = (local + remotes).sorted {
             (order[$0.state] ?? 9, -$0.changedAt.timeIntervalSince1970) < (order[$1.state] ?? 9, -$1.changedAt.timeIntervalSince1970)
         }
+        cachedAllSessions = (remoteSessionsVersion, localSig, max(now.addingTimeInterval(0.25), nextDecay), sorted)
+        return sorted
     }
 
     /// 启动后第一次连上服务器：上次退出时还在运行 / 排队、现在不在了的任务，补记到历史里（不弹提醒）。
@@ -548,26 +680,30 @@ final class MonitorEngine: ObservableObject {
     func recordEndedWhileAway(host: HostConfig, gone: [HistoryStore.ActiveJob],
                               finals: [String: (state: JobState, raw: String, elapsed: TimeInterval?, exit: String)],
                               allocs: [String: JobAlloc] = [:]) {
-        for j in gone.reversed() {
-            let f = finals[j.id]
-            // 数组的主编号在 sacct 里没有单独一行，按元素统计
-            let elems = finals.filter { $0.key.hasPrefix(j.id + "_") && !$0.key.contains("[") }
-            var state = f.map { $0.state.isActive ? HistoryEntry.endedUnknown : $0.raw } ?? HistoryEntry.endedUnknown
-            var note = L("ServerIsland 未运行时结束", "ended while ServerIsland wasn't running")
-            if f == nil, j.arrayTotal != nil || !elems.isEmpty {
-                let c = Self.arrayCounts(elems.values.map(\.state), expectedTotal: j.arrayTotal ?? 0)
-                // 旧记录没有总数时无法确认 sacct 是否漏了元素，不能仅凭返回的几条记录判成功。
-                let accurate = (j.arrayTotal ?? 0) > 0 && c.unknown == 0
-                state = Self.arrayOutcome(failed: c.failed, accurate: accurate).state
-                note = L("数组 ", "array ") + "\(c.done)✓ \(c.failed)✗ · "
-                    + (accurate ? "" : L("结果未确认 · ", "results unconfirmed · ")) + note
-            }
-            history.record(host.id, HistoryEntry(id: j.id, name: j.name, state: state, elapsed: f?.elapsed ?? j.elapsed,
-                                                 endedAt: j.seenAt, exitCode: f?.exit, note: note, dir: j.dir))
-            // 数组只在运行时按元素记费用，这里不补
-            if j.slurm, j.arrayTotal == nil, elems.isEmpty {
-                recordCost(host: host, id: j.id, name: j.name, partition: j.partition, alloc: JobAlloc.best(final: allocs[j.id], seen: j.alloc),
-                           nodes: j.nodes, seconds: f?.elapsed ?? j.elapsed, endedAt: j.seenAt)
+        history.performBatch {
+            costs.performBatch {
+                for j in gone.reversed() {
+                    let f = finals[j.id]
+                    // 数组的主编号在 sacct 里没有单独一行，按元素统计
+                    let elems = finals.filter { $0.key.hasPrefix(j.id + "_") && !$0.key.contains("[") }
+                    var state = f.map { $0.state.isActive ? HistoryEntry.endedUnknown : $0.raw } ?? HistoryEntry.endedUnknown
+                    var note = L("ServerIsland 未运行时结束", "ended while ServerIsland wasn't running")
+                    if f == nil, j.arrayTotal != nil || !elems.isEmpty {
+                        let c = Self.arrayCounts(elems.values.map(\.state), expectedTotal: j.arrayTotal ?? 0)
+                        // 旧记录没有总数时无法确认 sacct 是否漏了元素，不能仅凭返回的几条记录判成功。
+                        let accurate = (j.arrayTotal ?? 0) > 0 && c.unknown == 0
+                        state = Self.arrayOutcome(failed: c.failed, accurate: accurate).state
+                        note = L("数组 ", "array ") + "\(c.done)✓ \(c.failed)✗ · "
+                            + (accurate ? "" : L("结果未确认 · ", "results unconfirmed · ")) + note
+                    }
+                    history.record(host.id, HistoryEntry(id: j.id, name: j.name, state: state, elapsed: f?.elapsed ?? j.elapsed,
+                                                         endedAt: j.seenAt, exitCode: f?.exit, note: note, dir: j.dir))
+                    // 数组只在运行时按元素记费用，这里不补
+                    if j.slurm, j.arrayTotal == nil, elems.isEmpty {
+                        recordCost(host: host, id: j.id, name: j.name, partition: j.partition, alloc: JobAlloc.best(final: allocs[j.id], seen: j.alloc),
+                                   nodes: j.nodes, seconds: f?.elapsed ?? j.elapsed, endedAt: j.seenAt)
+                    }
+                }
             }
         }
         DebugLog.log("[\(host.displayName)] 补记 ServerIsland 未运行时结束的任务：\(gone.map(\.id).joined(separator: " "))")
@@ -1000,13 +1136,24 @@ final class MonitorEngine: ObservableObject {
             }
         }
 
+        var pendingHistory: [HistoryEntry] = []
+        var pendingFailures: [(jobID: String, dir: String?)] = []
+        var slurmCosts: [String: Double?] = [:]
+        costs.performBatch {
+            for job in vanished where job.source == .slurm {
+                let f = finals[job.id]
+                let alloc = JobAlloc.best(final: finalAllocs[job.id], seen: job.alloc)
+                slurmCosts[job.id] = recordCost(host: host, id: job.id, name: job.name, partition: job.partition,
+                                                alloc: alloc, nodes: job.nodes, seconds: f?.elapsed ?? job.elapsed)
+            }
+        }
+
         for job in vanished {
             switch job.source {
             case .slurm:
                 let f = finals[job.id]
                 let alloc = JobAlloc.best(final: finalAllocs[job.id], seen: job.alloc)
-                let cost = recordCost(host: host, id: job.id, name: job.name, partition: job.partition,
-                                      alloc: alloc, nodes: job.nodes, seconds: f?.elapsed ?? job.elapsed)
+                let cost = slurmCosts[job.id] ?? nil
                 var p = PushInfo(job: job)
                 p.setAlloc(alloc)
                 p.cost = cost.map { Billing.money($0, currency: store.settings.currency) }
@@ -1031,11 +1178,11 @@ final class MonitorEngine: ObservableObject {
                     let pos = final.current.map(AppProgress.compact) ?? "?"
                     let tot = final.total.map(AppProgress.compact) ?? "?"
                     let posText = final.total == nil ? "\(pos) \(final.unit)" : "\(pos)/\(tot) \(final.unit)"
-                    history.record(host.id, HistoryEntry(id: job.id, name: job.name, state: done ? "COMPLETED" : (canJudge ? "FAILED" : HistoryEntry.endedUnknown),
-                                                         elapsed: job.elapsed, endedAt: Date(), exitCode: nil,
-                                                         note: L("按 \(final.title) 输出判断：\(posText)", "from \(final.title) output: \(posText)"),
-                                                         dir: job.workdir ?? app.dir, result: final.resultSummary, speed: job.app?.speedLabel, gpus: alloc?.gpus))
-                    if !done && canJudge { attachFailureTail(host: host, jobID: job.id, dir: job.workdir ?? app.dir) }
+                    pendingHistory.append(HistoryEntry(id: job.id, name: job.name, state: done ? "COMPLETED" : (canJudge ? "FAILED" : HistoryEntry.endedUnknown),
+                                                       elapsed: job.elapsed, endedAt: Date(), exitCode: nil,
+                                                       note: L("按 \(final.title) 输出判断：\(posText)", "from \(final.title) output: \(posText)"),
+                                                       dir: job.workdir ?? app.dir, result: final.resultSummary, speed: job.app?.speedLabel, gpus: alloc?.gpus))
+                    if !done && canJudge { pendingFailures.append((job.id, job.workdir ?? app.dir)) }
                     p.app = final.resultSummary
                     if !done { p.appNote = Self.appStopNote(final) }
                     p.note = L("集群没有作业记录，按 \(final.title) 的输出判断", "no job accounting; judged from \(final.title) output")
@@ -1052,14 +1199,14 @@ final class MonitorEngine: ObservableObject {
                 } else if f == nil {
                     note = L("sacct 不可用，按离开队列记录", "no sacct; recorded when it left the queue")
                 }
-                history.record(host.id, HistoryEntry(id: job.id, name: job.name, state: outcome.state,
-                                                     elapsed: f?.elapsed ?? job.elapsed, endedAt: Date(),
-                                                     exitCode: f?.exit, note: note, dir: job.workdir ?? job.app?.dir, result: last?.resultSummary, speed: job.app?.speedLabel, gpus: alloc?.gpus))
+                pendingHistory.append(HistoryEntry(id: job.id, name: job.name, state: outcome.state,
+                                                   elapsed: f?.elapsed ?? job.elapsed, endedAt: Date(),
+                                                   exitCode: f?.exit, note: note, dir: job.workdir ?? job.app?.dir, result: last?.resultSummary, speed: job.app?.speedLabel, gpus: alloc?.gpus))
                 if let app = last { p.app = app.resultSummary }
                 let elapsed = f?.elapsed ?? job.elapsed
                 let time = elapsed.map { L("用时 ", "took ") + Format.duration($0) } ?? ""
                 if outcome.kind == .failed, let app = job.app { p.appNote = Self.appStopNote(app) }
-                if outcome.kind == .failed { attachFailureTail(host: host, jobID: job.id, dir: job.workdir ?? job.app?.dir) }
+                if outcome.kind == .failed { pendingFailures.append((job.id, job.workdir ?? job.app?.dir)) }
                 if outcome.kind != .failed { p.state = nil; p.exitCode = nil }
                 switch outcome.kind {
                 case .failed:
@@ -1096,10 +1243,10 @@ final class MonitorEngine: ObservableObject {
                 var p = PushInfo(job: job)
                 let known = verified && finalApp?.canJudge == true && finalApp?.current != nil
                 let resultState = known ? (finalApp?.finished == true ? "COMPLETED" : "FAILED") : HistoryEntry.endedUnknown
-                history.record(host.id, HistoryEntry(id: job.id, name: job.name, state: resultState,
-                                                     elapsed: job.elapsed, endedAt: Date(), exitCode: nil,
-                                                     note: job.watched ? L("监听的进程", "watched process") : nil,
-                                                     dir: job.workdir ?? job.app?.dir, result: finalApp?.resultSummary, speed: job.app?.speedLabel))
+                pendingHistory.append(HistoryEntry(id: job.id, name: job.name, state: resultState,
+                                                   elapsed: job.elapsed, endedAt: Date(), exitCode: nil,
+                                                   note: job.watched ? L("监听的进程", "watched process") : nil,
+                                                   dir: job.workdir ?? job.app?.dir, result: finalApp?.resultSummary, speed: job.app?.speedLabel))
                 if let app = finalApp { p.app = app.resultSummary }
                 if known, let app = finalApp, let c = app.current {
                     // 计算软件：没到目标 / 没有正常结束标记就退出，基本是出错或被杀。
@@ -1108,7 +1255,7 @@ final class MonitorEngine: ObservableObject {
                     let pos = AppProgress.compact(c) + (app.total.map { "/" + AppProgress.compact($0) } ?? "") + " " + app.unit
                     if !done {
                         p.appNote = Self.appStopNote(app)
-                        attachFailureTail(host: host, jobID: job.id, dir: job.workdir ?? app.dir)
+                        pendingFailures.append((job.id, job.workdir ?? app.dir))
                     }
                     batch.append(.init(kind: done ? .finished : .failed,
                                        title: app.title + (done ? L("完成", " finished") : L("提前结束", " ended early")),
@@ -1122,6 +1269,14 @@ final class MonitorEngine: ObservableObject {
             case .progressFile:
                 break
             }
+        }
+        if !pendingHistory.isEmpty {
+            history.performBatch {
+                for entry in pendingHistory { history.record(host.id, entry) }
+            }
+        }
+        for fail in pendingFailures {
+            attachFailureTail(host: host, jobID: fail.jobID, dir: fail.dir)
         }
     }
 
@@ -1140,9 +1295,11 @@ final class MonitorEngine: ObservableObject {
                 finalAllocs = Parsers.sacctAllocs(sec.lines)
             }
         }
-        for (base, e) in elements {
-            recordCost(host: host, id: e.id, arrayBase: base, name: e.name, partition: e.partition,
-                       alloc: JobAlloc.best(final: finalAllocs[e.id], seen: e.alloc), nodes: e.nodes, seconds: finals[e.id]?.elapsed ?? e.elapsed)
+        costs.performBatch {
+            for (base, e) in elements {
+                recordCost(host: host, id: e.id, arrayBase: base, name: e.name, partition: e.partition,
+                           alloc: JobAlloc.best(final: finalAllocs[e.id], seen: e.alloc), nodes: e.nodes, seconds: finals[e.id]?.elapsed ?? e.elapsed)
+            }
         }
         let finishedBases = Set(finished.compactMap(\.array?.baseID))
         for (base, e) in elements where !finishedBases.contains(base) {
@@ -1172,44 +1329,46 @@ final class MonitorEngine: ObservableObject {
         }
         refreshTracks(host.id)
 
-        for job in finished {
-            guard let a = job.array else { continue }
-            let key = arrayKey(host.id, a.baseID)
-            var t = arrayTracks[key] ?? ArrayTrack()
-            t.total = max(t.total, a.total)
-            let mine = finals.filter { $0.key.hasPrefix(a.baseID + "_") && !$0.key.contains("[") }
-            if !mine.isEmpty {
-                let c = Self.arrayCounts(mine.values.map(\.state), expectedTotal: t.total)
-                t.done = c.done
-                t.failed = c.failed
-                t.accurate = c.unknown == 0
-            } else {
-                // 这次没查到 sacct：之前的计数可能来自 sacct，但最后这批元素的结果没确认
-                t.done += a.running.count
-                t.accurate = false
+        history.performBatch {
+            for job in finished {
+                guard let a = job.array else { continue }
+                let key = arrayKey(host.id, a.baseID)
+                var t = arrayTracks[key] ?? ArrayTrack()
+                t.total = max(t.total, a.total)
+                let mine = finals.filter { $0.key.hasPrefix(a.baseID + "_") && !$0.key.contains("[") }
+                if !mine.isEmpty {
+                    let c = Self.arrayCounts(mine.values.map(\.state), expectedTotal: t.total)
+                    t.done = c.done
+                    t.failed = c.failed
+                    t.accurate = c.unknown == 0
+                } else {
+                    // 这次没查到 sacct：之前的计数可能来自 sacct，但最后这批元素的结果没确认
+                    t.done += a.running.count
+                    t.accurate = false
+                }
+                let total = max(t.total, t.done + t.failed)
+                let outcome = Self.arrayOutcome(failed: t.failed, accurate: t.accurate)
+                history.record(host.id, HistoryEntry(id: a.baseID, name: job.name,
+                                                     state: outcome.state, elapsed: job.elapsed,
+                                                     endedAt: Date(), exitCode: nil,
+                                                     note: L("数组 ", "array ") + "\(t.done)✓ \(t.failed)✗", dir: job.workdir))
+                let unconfirmed = mine.isEmpty ? L("（sacct 不可用，结果未确认）", " (no sacct; unconfirmed)")
+                                               : L("（部分元素的结果还未确认）", " (some results unconfirmed)")
+                let result = L("\(t.done) 个成功", "\(t.done) done") + (t.failed > 0 ? L(" · \(t.failed) 个失败", " · \(t.failed) failed") : "") + L(" / 共 \(total) 个", " / \(total) total")
+                var p = PushInfo(job: job)
+                p.elapsed = nil
+                p.cpus = nil; p.gpus = nil; p.nodes = nil
+                p.array = result + (t.accurate ? "" : unconfirmed)
+                p.failedElements = mine.filter { [.failed, .timeout, .cancelled].contains($0.value.state) }
+                    .map { Self.elementLabel($0.key, base: a.baseID) }
+                    .sorted { (Int($0.dropFirst()) ?? 0) < (Int($1.dropFirst()) ?? 0) }
+                p.cost = costs.cost(host: host.id, id: a.baseID).map { Billing.money($0, currency: store.settings.currency) }
+                batch.append(.init(kind: outcome.kind,
+                                   title: L("\(job.name) 数组已全部结束", "\(job.name): array finished"),
+                                   subtitle: result + (t.accurate ? "" : unconfirmed),
+                                   hostName: host.displayName, hostID: host.id, jobID: a.baseID, push: p))
+                arrayTracks[key] = nil
             }
-            let total = max(t.total, t.done + t.failed)
-            let outcome = Self.arrayOutcome(failed: t.failed, accurate: t.accurate)
-            history.record(host.id, HistoryEntry(id: a.baseID, name: job.name,
-                                                 state: outcome.state, elapsed: job.elapsed,
-                                                 endedAt: Date(), exitCode: nil,
-                                                 note: L("数组 ", "array ") + "\(t.done)✓ \(t.failed)✗", dir: job.workdir))
-            let unconfirmed = mine.isEmpty ? L("（sacct 不可用，结果未确认）", " (no sacct; unconfirmed)")
-                                           : L("（部分元素的结果还未确认）", " (some results unconfirmed)")
-            let result = L("\(t.done) 个成功", "\(t.done) done") + (t.failed > 0 ? L(" · \(t.failed) 个失败", " · \(t.failed) failed") : "") + L(" / 共 \(total) 个", " / \(total) total")
-            var p = PushInfo(job: job)
-            p.elapsed = nil
-            p.cpus = nil; p.gpus = nil; p.nodes = nil
-            p.array = result + (t.accurate ? "" : unconfirmed)
-            p.failedElements = mine.filter { [.failed, .timeout, .cancelled].contains($0.value.state) }
-                .map { Self.elementLabel($0.key, base: a.baseID) }
-                .sorted { (Int($0.dropFirst()) ?? 0) < (Int($1.dropFirst()) ?? 0) }
-            p.cost = costs.cost(host: host.id, id: a.baseID).map { Billing.money($0, currency: store.settings.currency) }
-            batch.append(.init(kind: outcome.kind,
-                               title: L("\(job.name) 数组已全部结束", "\(job.name): array finished"),
-                               subtitle: result + (t.accurate ? "" : unconfirmed),
-                               hostName: host.displayName, hostID: host.id, jobID: a.baseID, push: p))
-            arrayTracks[key] = nil
         }
     }
 
@@ -1536,13 +1695,17 @@ final class MonitorEngine: ObservableObject {
     var cardHosts: [(HostConfig, HostSnapshot)] {
         guard !completions.isEmpty else { return orderedHosts }
         return orderedHosts.map { host, snap in
+            guard let done = completions[host.id], !done.isEmpty else { return (host, snap) }
             var card = snap
-            for var j in completions[host.id] ?? [] where !card.jobs.contains(where: { $0.id == j.id }) {
+            var existing = Set(card.jobs.map(\.id))
+            var prepended: [RemoteJob] = []
+            for var j in done where existing.insert(j.id).inserted {
                 j.state = .completed
                 j.eta = nil
                 j.message = L("已完成", "Completed")
-                card.jobs.insert(j, at: 0)
+                prepended.insert(j, at: 0)
             }
+            if !prepended.isEmpty { card.jobs.insert(contentsOf: prepended, at: 0) }
             return (host, card)
         }
     }
@@ -1588,9 +1751,6 @@ final class MonitorEngine: ObservableObject {
         let ids = store.settings.hosts.filter(\.enabled).map(\.id)
         return history.completedCount(for: ids, since: cutoff)
     }
-    func todayCompletedCount(now: Date = Date(), calendar: Calendar = .current) -> Int {
-        completedCount(in: .today, now: now, calendar: calendar)
-    }
     func triggerCompletionPulse(count: Int = 1) {
         let next = (completionPulse?.nonce ?? 0) + 1
         completionPulse = CompletionPulse(nonce: next, count: max(1, count))
@@ -1605,11 +1765,20 @@ final class MonitorEngine: ObservableObject {
 
     /// 收起状态右侧显示的"主任务"：有真实进度的优先，否则取最接近完成的运行中作业。
     var leadJob: RemoteJob? {
-        let running = snapshots.values.flatMap(\.jobs).filter { $0.state == .running && $0.fraction != nil }
-        return running.max { a, b in
-            if a.hasRealProgress != b.hasRealProgress { return !a.hasRealProgress }
-            return (a.fraction ?? 0) < (b.fraction ?? 0)
+        var best: RemoteJob?
+        for snap in snapshots.values {
+            for job in snap.jobs where job.state == .running && job.fraction != nil {
+                if let cur = best {
+                    let better = cur.hasRealProgress != job.hasRealProgress
+                        ? !cur.hasRealProgress
+                        : (cur.fraction ?? 0) < (job.fraction ?? 0)
+                    if better { best = job }
+                } else {
+                    best = job
+                }
+            }
         }
+        return best
     }
 
     // MARK: - 诊断

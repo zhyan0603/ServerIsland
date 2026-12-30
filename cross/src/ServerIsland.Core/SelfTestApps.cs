@@ -394,6 +394,26 @@ public static class SelfTestApps
               "HyFF：无验证集时只显示 Train Loss 和单张曲线");
         check(Detect(Make("hyff-other", new() { ["train_config.json"] = """{"epochs": 10}""" })) == null, "HyFF：非 HyFF 的 train_config.json 不误识别");
 
+        // GPUMD：neighbor.out 未到总步数时不硬判失败（CanJudge=false）；日志含 Finished running gpumd. 时判定完成
+        var gpumdDir = Make("gpumd-run", new()
+        {
+            ["run.in"] = "run 100000\ndump_thermo 1000\n",
+            ["neighbor.out"] = "Neighbor info at step 99000: radial(max=50,actual=32), angular(max=20,actual=12)\n",
+        });
+        File.WriteAllText(gpumdDir + "/slurm-100.out", "Finished running gpumd.\n");
+        var gpumdRun = Detect(gpumdDir);
+        check(gpumdRun?.Kind == AppKind.Gpumd && gpumdRun.Current == 99_000 && gpumdRun.Total == 100_000 && gpumdRun.HasTarget
+              && gpumdRun.EndMarker == null && !gpumdRun.Finished && !gpumdRun.CanJudge,
+              "GPUMD：neighbor.out 未到总步数时不硬判失败");
+        File.WriteAllText(gpumdDir + "/log", "Time used for this run = 12.3 second.\nFinished running gpumd.\n");
+        File.WriteAllText(gpumdDir + "/slurm-101.out", "Run interrupted\n");
+        var gpumdCurrent = Bash(AppDetectors.FinalStateScript("101", gpumdDir));
+        check(AppDetectors.Parse(gpumdCurrent.Split('\n')).GetValueOrDefault("101")?.Finished == false,
+              "GPUMD：当前作业未完成，忽略旧作业和通用日志的成功标记");
+        var gpumdDone = Detect(gpumdDir);
+        check(gpumdDone?.Kind == AppKind.Gpumd && gpumdDone.EndMarker == true && gpumdDone.Finished && gpumdDone.CanJudge,
+              "GPUMD：日志含 Finished running gpumd. 时判定完成");
+
         // 完整的轮询脚本（含两条规则）语法正确
         var saved = ProgressRule.Active;
         ProgressRule.Active = [kw, tf];

@@ -17,6 +17,8 @@ final class DisplayLink: ObservableObject {
     private var port: SerialPort?
     /// 收到 hello 之后才发数据。
     private var linked = false { didSet { if linked != connected { connected = linked } } }
+    /// 给上层（如 MonitorEngine）查询当前副屏是否已握手连接。
+    var isConnected: Bool { linked }
     /// 给设置页看的：连着没有、固件版本、板子上的设置（板子发来的 settings 消息，见 PROTOCOL.md）。
     @Published private(set) var connected = false
     /// 现在用哪条通道：USB 优先，没有 USB 时用蓝牙。
@@ -41,6 +43,7 @@ final class DisplayLink: ObservableObject {
     private var heartbeat: Timer?
     private var aiTimer: Timer?
     private var aiReading = false
+    private var started = false
     private var lastRemoteUsageSig = ""
     private var lastRemoteAgentSig = ""
     private var slowTimer: Timer?
@@ -66,36 +69,23 @@ final class DisplayLink: ObservableObject {
     }
 
     func start() {
-        // 插拔检测用定时扫描（每 3 秒一次，只查 IOKit 注册表，很轻）。
-        scanTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scan() }
-        }
-        // 状态一变就推（合并 0.3 秒内的连续变化）；另外每 10 秒推一次当心跳，副屏 35 秒收不到就显示断开。
+        started = true
+        // 状态一变就推（合并 0.3 秒内的连续变化）；心跳 / 用量 / 历史定时器仅在副屏连上后运行。
         engine.$snapshots.map { _ in () }
             .merge(with: engine.$currentEvent.map { _ in () })
             .sink { [weak self] in self?.scheduleSnapshot() }
             .store(in: &cancellables)
-        heartbeat = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sendSnapshot() }
-        }
-        // 用量只供参考，三分钟读一次；避免重连时重复统计。
-        aiTimer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sendAIUsage() }
-        }
-        // Agents 列表（里面有"多久之前"）和任务历史：半分钟发一次。
-        slowTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.sendAgents()
-                self.sendHistory()
-                // 日程和天气：5 分钟一次（天气自己有 30 分钟的缓存）。
-                self.extrasTick += 1
-                if self.extrasTick % 10 == 0 { self.sendExtras() }
-            }
-        }
         NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.sendExtras() }
         }
+        // 设置页改了副屏 / 蓝牙开关：按需启停 3 秒扫描器，避免关着开关时持续空唤醒。
+        store.$settings.map { ($0.usbDisplay, $0.displayBluetooth) }
+            .removeDuplicates { $0 == $1 }
+            .dropFirst()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.syncScanTimer() } }
+            }
+            .store(in: &cancellables)
         // 设置页改了日程开关、截止日期、城市：马上发一次。
         store.$settings
             .map { "\($0.displayCalendar)|\($0.deadlines.map { "\($0.title)@\($0.date.timeIntervalSince1970)" })|\($0.weatherCity)" }
@@ -144,8 +134,62 @@ final class DisplayLink: ObservableObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.updateAgentMonitor() } }
             }
             .store(in: &cancellables)
-        scan()
+        syncScanTimer()
         updateAgentMonitor()
+    }
+
+    /// 仅在开启副屏开关时启动 3 秒插拔扫描定时器；关闭时立刻停用并断开现有连接。
+    private func syncScanTimer() {
+        guard started else { return }
+        if store.settings.usbDisplay {
+            if scanTimer == nil {
+                scanTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.scan() }
+                }
+            }
+            scan()
+        } else {
+            scanTimer?.invalidate()
+            scanTimer = nil
+            updateBluetooth()
+            if port != nil { disconnect(reason: "设置里关闭了副屏") }
+        }
+    }
+
+    /// 仅在副屏已握手连接期间运行心跳、AI 用量与慢速推送定时器。
+    private func startConnectedTimers() {
+        guard started, heartbeat == nil else { return }
+        // 每 10 秒推一次当心跳，副屏 35 秒收不到就显示断开。
+        heartbeat = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sendSnapshot() }
+        }
+        // 用量只供参考，三分钟读一次；避免重连时重复统计。
+        aiTimer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sendAIUsage() }
+        }
+        // Agents 列表（里面有"多久之前"）和任务历史：半分钟发一次。
+        extrasTick = 0
+        slowTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.sendAgents()
+                self.sendHistory()
+                // 日程和天气：5 分钟一次（天气自己有 30 分钟的缓存）。
+                self.extrasTick += 1
+                if self.extrasTick % 10 == 0 { self.sendExtras() }
+            }
+        }
+    }
+
+    private func stopConnectedTimers() {
+        heartbeat?.invalidate()
+        heartbeat = nil
+        aiTimer?.invalidate()
+        aiTimer = nil
+        slowTimer?.invalidate()
+        slowTimer = nil
+        pendingSnap?.cancel()
+        pendingSnap = nil
     }
 
     private var agentIslandActive = false
@@ -294,6 +338,7 @@ final class DisplayLink: ObservableObject {
         linked = now != nil
         updateAgentMonitor()
         guard now != nil else {
+            stopConnectedTimers()
             DebugLog.log("副屏：断开")
             firmware = nil
             board = [:]
@@ -301,6 +346,7 @@ final class DisplayLink: ObservableObject {
             battery = nil
             return
         }
+        startConnectedTimers()
         DebugLog.log("副屏：通过\(now == .usb ? "USB" : "蓝牙")连接（固件 \(firmware ?? "?")）")
         lastRemoteUsageSig = ""
         lastRemoteAgentSig = ""
@@ -444,16 +490,17 @@ final class DisplayLink: ObservableObject {
         guard linked, !aiReading, (AIUsage.available || !remotes.isEmpty) else { return }
         aiReading = true
         lastRemoteUsageSig = remoteUsageSignature()
-        Task.detached(priority: .utility) { [remotes] in
-            let local = AIUsage.sharedSnapshot(dashboard: true)
-            let prices = AIUsage.modelPrices()
-            let msg = Self.aiUsageMessage(local: local, remotes: remotes, prices: prices)
-            await MainActor.run {
-                self.aiReading = false
-                if self.linked, let msg { self.write(msg) }
-                let nowSig = self.remoteUsageSignature()
-                if self.linked, nowSig != self.lastRemoteUsageSig { self.sendAIUsage() }
-            }
+        Task { @MainActor in
+            let (local, prices) = await self.engine.refreshLocalAgentUsage(dashboard: true)
+            let currentRemotes = self.engine.remoteAgentHosts
+            let precomputed = currentRemotes.map { self.engine.cachedRemoteSnapshot(for: $0.id, buckets: $0.data.buckets, prices: prices) }
+            let msg = await Task.detached(priority: .utility) {
+                Self.aiUsageMessage(local: local, remotes: currentRemotes, prices: prices, precomputedRemotes: precomputed)
+            }.value
+            self.aiReading = false
+            if self.linked, let msg { self.write(msg) }
+            let nowSig = self.remoteUsageSignature()
+            if self.linked, nowSig != self.lastRemoteUsageSig { self.sendAIUsage() }
         }
     }
 
@@ -480,8 +527,14 @@ final class DisplayLink: ObservableObject {
                                            remotes: [(id: UUID, name: String, data: RemoteAgentData)],
                                            prices: [String: AIUsage.ModelPrice] = [:],
                                            now: Date = Date(),
-                                           calendar: Calendar = .current) -> [String: Any]? {
-        let remoteSnaps = remotes.map { AIUsage.remoteSnapshot(from: $0.data.buckets, now: now, calendar: calendar, prices: prices) }
+                                           calendar: Calendar = .current,
+                                           precomputedRemotes: [[String: Any]]? = nil) -> [String: Any]? {
+        let remoteSnaps: [[String: Any]]
+        if let pre = precomputedRemotes, pre.count == remotes.count {
+            remoteSnaps = pre
+        } else {
+            remoteSnaps = remotes.map { AIUsage.remoteSnapshot(from: $0.data.buckets, now: now, calendar: calendar, prices: prices) }
+        }
         guard var msg = AIUsage.mergedSnapshot(local: local, remotes: remoteSnaps) else { return nil }
 
         msg["daily"] = nil
@@ -882,6 +935,7 @@ final class SerialPort: @unchecked Sendable {
     private var buffer = Data()
     private let stateLock = NSLock()
     private var closed = false
+    private var pendingWrites = 0
     @MainActor var onLine: ((String) -> Void)?
     @MainActor var onClose: (() -> Void)?
 
@@ -914,16 +968,28 @@ final class SerialPort: @unchecked Sendable {
         var rts = TIOCM_RTS
         _ = ioctl(fd, TIOCMBIC, &rts)
 
+        let rawFD = fd
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         src.setEventHandler { [weak self] in self?.readAvailable() }
+        // 由 DispatchSource 注销 kqueue 后再关闭底层 fd，避免关闭与读事件竞态。
+        src.setCancelHandler { Darwin.close(rawFD) }
         source = src
         src.resume()
     }
 
     @discardableResult
     func write(_ data: Data) -> Bool {
-        guard !isClosed else { return false }
+        // 队满时拒绝新消息，让提醒走本机兜底，不挤掉已接收的事件。
+        stateLock.lock()
+        guard !closed, pendingWrites < 64 else { stateLock.unlock(); return false }
+        pendingWrites += 1
+        stateLock.unlock()
         queue.async { [self] in
+            defer {
+                stateLock.lock()
+                pendingWrites -= 1
+                stateLock.unlock()
+            }
             guard !self.isClosed else { return }
             var offset = 0
             var failed = false
@@ -947,7 +1013,6 @@ final class SerialPort: @unchecked Sendable {
         queue.async { [self] in
             source?.cancel()
             source = nil
-            Darwin.close(fd)
         }
     }
 
@@ -955,11 +1020,11 @@ final class SerialPort: @unchecked Sendable {
         guard markClosed() else { return }
         source?.cancel()
         source = nil
-        Darwin.close(fd)
         DispatchQueue.main.async { MainActor.assumeIsolated { self.onClose?() } }
     }
 
     private func readAvailable() {
+        guard !isClosed else { return }
         var chunk = [UInt8](repeating: 0, count: 4096)
         let n = read(fd, &chunk, chunk.count)
         if n <= 0 {

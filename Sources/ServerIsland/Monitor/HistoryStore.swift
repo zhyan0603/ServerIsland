@@ -32,6 +32,8 @@ final class HistoryStore {
     private let activeURL: URL
     /// false：演示模式、自检、--diagnose 等临时引擎，只在内存里记，不碰真实的文件。
     private let persist: Bool
+    private var batchDepth = 0
+    private var batchDirty = false
     var onChange: (() -> Void)?
 
     init(directory: URL? = nil, persist: Bool = true) {
@@ -51,6 +53,21 @@ final class HistoryStore {
         prune()
     }
 
+    /// 批处理：同一轮采样连续写入多条历史时，推迟到最外层退出时再做一次裁剪、落盘和通知。
+    func performBatch<T>(_ body: () throws -> T) rethrows -> T {
+        batchDepth += 1
+        defer {
+            batchDepth -= 1
+            if batchDepth == 0 && batchDirty {
+                batchDirty = false
+                prune()
+                save()
+                onChange?()
+            }
+        }
+        return try body()
+    }
+
     func record(_ host: UUID, _ entry: HistoryEntry) {
         var list = entries[host] ?? []
         // 同一个编号再记一次时（比如数组先记元素、后记整体）保留已知的目录
@@ -59,6 +76,10 @@ final class HistoryStore {
         list.removeAll { $0.id == entry.id }
         list.insert(e, at: 0)
         entries[host] = Array(list.prefix(Self.maxPerHost))
+        if batchDepth > 0 {
+            batchDirty = true
+            return
+        }
         prune()
         save()
         onChange?()
@@ -81,6 +102,7 @@ final class HistoryStore {
     /// 设置里的"清除历史记录"：删掉全部已结束任务的记录（上次看到的运行中任务照常保留，用来补记退出期间结束的任务）。
     func clear() {
         entries = [:]
+        batchDirty = false
         save()
         onChange?()
     }
@@ -106,8 +128,16 @@ final class HistoryStore {
                       partition: $0.partition, nodes: $0.nodes, alloc: $0.alloc)
         }
         let old = active[host] ?? []
-        let changed = old.map { "\($0.id)|\($0.dir ?? "")|\($0.arrayTotal ?? 0)|\($0.alloc != nil)" }
-            != list.map { "\($0.id)|\($0.dir ?? "")|\($0.arrayTotal ?? 0)|\($0.alloc != nil)" }
+        var changed = old.count != list.count
+        if !changed {
+            for i in old.indices {
+                let a = old[i], b = list[i]
+                if a.id != b.id || (a.dir ?? "") != (b.dir ?? "") || (a.arrayTotal ?? 0) != (b.arrayTotal ?? 0) || (a.alloc != nil) != (b.alloc != nil) {
+                    changed = true
+                    break
+                }
+            }
+        }
         // 列表没变时也隔 10 分钟更新一次时间，"大约什么时候结束"不会差太多
         guard changed || (old.first.map { now.timeIntervalSince($0.seenAt) > 600 } ?? false) else { return }
         active[host] = list

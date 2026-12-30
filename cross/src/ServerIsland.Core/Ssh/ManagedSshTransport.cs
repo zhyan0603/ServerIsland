@@ -25,8 +25,9 @@ public sealed class ManagedSshTransport : ISshTransport
     sealed class Conn : IDisposable
     {
         public SshClient Client = null!;
+        public SshClient? Via;
         public readonly List<SshClient> Hops = [];
-        public readonly List<ForwardedPortLocal> Forwards = [];
+        public readonly List<(SshClient Via, ForwardedPortLocal Port)> Forwards = [];
         public DateTime? ExpiresAt;
         public string Target = "";
 
@@ -34,7 +35,15 @@ public sealed class ManagedSshTransport : ISshTransport
 
         public void Dispose()
         {
-            foreach (var f in Forwards) { try { f.Stop(); f.Dispose(); } catch { } }
+            for (int i = Forwards.Count - 1; i >= 0; i--)
+            {
+                var (via, f) = Forwards[i];
+                try { f.Stop(); } catch { }
+                try { via.RemoveForwardedPort(f); } catch { }
+                try { f.Dispose(); } catch { }
+            }
+            Forwards.Clear();
+            Via = null;
             try { Client?.Disconnect(); Client?.Dispose(); } catch { }
             for (int i = Hops.Count - 1; i >= 0; i--) { try { Hops[i].Disconnect(); Hops[i].Dispose(); } catch { } }
         }
@@ -64,11 +73,17 @@ public sealed class ManagedSshTransport : ISshTransport
         if (stdin != null) stdin = "LC_ALL=C; export LC_ALL\n" + stdin;
         try
         {
-            return await ExecuteAsync(conn.Client, remoteCommand, stdin, timeout, sw);
+            var res = await ExecuteAsync(conn.Client, remoteCommand, stdin, timeout, sw);
+            if (res.TimedOut)
+            {
+                // 超时后连接可能处于半开假死状态，仅按实例丢弃，不误删并发新建的连接。
+                Drop(host.Id, conn);
+            }
+            return res;
         }
-        catch (Exception e) when (e is SshConnectionException or ObjectDisposedException or SocketException or InvalidOperationException)
+        catch (Exception e) when (e is SshException or IOException or SocketException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
         {
-            Drop(host.Id);
+            Drop(host.Id, conn);
             DebugLog.Log($"[{host.DisplayName}] 内置 SSH 连接断开：{e.Message}");
             return SshResult.Failure(host.Auth.NeedsLogin()
                 ? "Permission denied (keyboard-interactive): the connection was closed, please log in again"
@@ -80,17 +95,17 @@ public sealed class ManagedSshTransport : ISshTransport
     {
         using var cmd = client.CreateCommand(command);
         using var cts = new CancellationTokenSource(timeout);
-        var exec = cmd.ExecuteAsync(cts.Token);
-        using (var input = cmd.CreateInputStream())
-        {
-            if (stdin != null)
-            {
-                var bytes = new UTF8Encoding(false).GetBytes(stdin.Replace("\r\n", "\n"));
-                await input.WriteAsync(bytes, cts.Token);
-            }
-        }
         try
         {
+            var exec = cmd.ExecuteAsync(cts.Token);
+            using (var input = cmd.CreateInputStream())
+            {
+                if (stdin != null)
+                {
+                    var bytes = new UTF8Encoding(false).GetBytes(stdin.Replace("\r\n", "\n"));
+                    await input.WriteAsync(bytes, cts.Token);
+                }
+            }
             await exec;
         }
         catch (OperationCanceledException)
@@ -184,6 +199,19 @@ public sealed class ManagedSshTransport : ISshTransport
         if (_conns.TryRemove(id, out var c)) c.Dispose();
     }
 
+    /// 仅当当前缓存的仍是指定实例时才移除并释放，避免并发重连时误杀新连接。
+    void Drop(Guid id, Conn expected)
+    {
+        if (_conns.TryRemove(new KeyValuePair<Guid, Conn>(id, expected)))
+            expected.Dispose();
+    }
+
+    public void DropAll()
+    {
+        foreach (var id in _conns.Keys.ToList())
+            Drop(id);
+    }
+
     Conn ConnectChain(HostConfig host, ILoginPrompter? prompter)
     {
         var target = ResolveHost(host);
@@ -246,8 +274,18 @@ public sealed class ManagedSshTransport : ISshTransport
     {
         var fwd = new ForwardedPortLocal("127.0.0.1", 0, host, (uint)port);
         via.AddForwardedPort(fwd);
-        fwd.Start();
-        conn.Forwards.Add(fwd);
+        try
+        {
+            fwd.Start();
+        }
+        catch
+        {
+            try { via.RemoveForwardedPort(fwd); } catch { }
+            try { fwd.Dispose(); } catch { }
+            throw;
+        }
+        conn.Via = via;
+        conn.Forwards.Add((via, fwd));
         return ("127.0.0.1", (int)fwd.BoundPort);
     }
 

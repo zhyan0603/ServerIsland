@@ -137,25 +137,35 @@ public sealed class OpenSshTransport : ISshTransport
             // 分别读取 stdout / stderr，避免管道缓冲区写满导致死锁。
             var outTask = p.StandardOutput.ReadToEndAsync();
             var errTask = p.StandardError.ReadToEndAsync();
+            // 先开启超时取消令牌再写 stdin，避免脚本较大且握手卡住时阻塞在 WriteAsync 导致超时失效。
+            bool timedOut = false;
+            using var cts = new CancellationTokenSource(timeout);
             try
             {
                 if (stdin != null)
                 {
                     var bytes = new UTF8Encoding(false).GetBytes(stdin.Replace("\r\n", "\n"));
-                    await p.StandardInput.BaseStream.WriteAsync(bytes);
-                    await p.StandardInput.BaseStream.FlushAsync();
+                    await p.StandardInput.BaseStream.WriteAsync(bytes, cts.Token);
+                    await p.StandardInput.BaseStream.FlushAsync(cts.Token);
                 }
-                p.StandardInput.Close();
+                try { p.StandardInput.Close(); } catch { }
+                await p.WaitForExitAsync(cts.Token);
             }
-            catch { }
-
-            bool timedOut = false;
-            using var cts = new CancellationTokenSource(timeout);
-            try { await p.WaitForExitAsync(cts.Token); }
             catch (OperationCanceledException)
             {
                 timedOut = true;
                 try { p.Kill(entireProcessTree: true); } catch { }
+            }
+            catch (IOException)
+            {
+                // 远端认证失败等原因提前退出导致管道断开：仍按剩余超时等待进程收尾以拿到 stderr。
+                try { p.StandardInput.Close(); } catch { }
+                try { await p.WaitForExitAsync(cts.Token); }
+                catch (OperationCanceledException)
+                {
+                    timedOut = true;
+                    try { p.Kill(entireProcessTree: true); } catch { }
+                }
             }
             string stdout = "", stderr = "";
             try { stdout = await outTask.WaitAsync(TimeSpan.FromSeconds(3)); } catch { }

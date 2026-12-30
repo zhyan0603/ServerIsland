@@ -187,6 +187,16 @@ enum SelfTest {
         ])
         check(arr.count == 5 && arr[0].name == "sweep|lr" && arr[0].arrayJobID == "123" && arr[2].arrayTask == "[7-99%10]"
               && arr[3].arrayJobID == nil && arr[4].arrayJobID == "300", "squeue 数组解析（含名称里的 |、老格式）")
+        let queued = Parsers.squeue([
+            "810|first|PENDING|0:00|12:00:00|1|(Priority)|cpu|810|N/A",
+            "811|sweep|beta|PENDING|0:00|12:00:00|1|(Priority|ReqResource Same as 810)|cpu|811|N/A",
+            "812_[2-4]|old|PENDING|0:00|12:00:00|1|(Priority|Resources)|cpu",
+        ])
+        check(queued.count == 3 && queued[1].name == "sweep|beta" && queued[1].rawState == "PENDING"
+              && queued[1].elapsed == 0 && queued[1].limit == 43200 && queued[1].nodes == 1
+              && queued[1].reason == "Priority|ReqResource Same as 810" && queued[1].partition == "cpu"
+              && Parsers.groupArrays(queued).reduce(0, { $0 + $1.pendingUnits }) == 5,
+              "squeue 排队原因含 | 时保留作业名、时间和排队数")
         check(Parsers.arrayTaskCount("[7-99%10]") == 93 && Parsers.arrayTaskCount("[1,3,5-7]") == 5
               && Parsers.arrayTaskCount("[1-99:2]") == 50, "数组范围计数")
         let grouped = Parsers.groupArrays(arr)

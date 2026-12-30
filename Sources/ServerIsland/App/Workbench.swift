@@ -40,6 +40,7 @@ final class WorkbenchWindow: NSWindow {
     private let engine: MonitorEngine
     private let store: ConfigStore
     private var themeCancellable: AnyCancellable?
+    private var windowObservers: [NSObjectProtocol] = []
 
     init(engine: MonitorEngine, store: ConfigStore) {
         self.engine = engine
@@ -64,6 +65,18 @@ final class WorkbenchWindow: NSWindow {
             .sink { [weak self] theme in
                 self?.appearance = theme.nsAppearance
             }
+        let nc = NotificationCenter.default
+        windowObservers.append(nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: self, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let paused = !self.occlusionState.contains(.visible)
+                if self.vm.timelinePaused != paused { self.vm.timelinePaused = paused }
+            }
+        })
+    }
+
+    deinit {
+        for obs in windowObservers { NotificationCenter.default.removeObserver(obs) }
     }
 
     func disableAgentMode() {
@@ -204,6 +217,7 @@ struct WorkbenchView: View {
         .background(Theme.canvas)
         .foregroundStyle(Theme.text)
         .environment(\.inWorkbench, true)
+        .environment(\.timelinePaused, vm.timelinePaused)
         .ignoresSafeArea()
         .onChange(of: engine.orderedHosts.map(\.0.id)) { _, ids in
             if let id = vm.workbenchHost, !ids.contains(id) { select() }
@@ -624,12 +638,10 @@ struct WorkbenchView: View {
                                  : L("没有匹配的任务", "No matching jobs"))
                                 .foregroundStyle(Theme.secondary).padding(.vertical, 28)
                         } else {
-                            TimelineView(.periodic(from: .now, by: 1)) { time in
-                                LazyVStack(spacing: 0) {
-                                    ForEach(rows) { row in
-                                        Rectangle().fill(Theme.hairline).frame(height: 1)
-                                        taskRow(row, now: time.date, wide: wide)
-                                    }
+                            LazyVStack(spacing: 0) {
+                                ForEach(rows) { row in
+                                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                                    taskRow(row, wide: wide)
                                 }
                             }
                         }
@@ -644,7 +656,7 @@ struct WorkbenchView: View {
         }
     }
 
-    private func taskRow(_ row: WorkbenchTask, now: Date, wide: Bool) -> some View {
+    private func taskRow(_ row: WorkbenchTask, wide: Bool) -> some View {
         let host = row.host, job = row.job
         let stale = host.paused || row.snapshot.health.isProblem
         let layout = wide ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
@@ -653,7 +665,7 @@ struct WorkbenchView: View {
                 .buttonStyle(.plain).font(Theme.rounded(12, .medium)).foregroundStyle(Theme.secondary)
                 .lineLimit(1).truncationMode(.middle).help(host.displayName)
                 .frame(width: wide ? 104 : nil, alignment: .leading).padding(.top, wide ? 0 : 8)
-            JobRowButton(job: job, kind: host.kind, now: now, sampledAt: stale ? nil : row.snapshot.lastUpdate,
+            JobRowButton(job: job, kind: host.kind, sampledAt: stale ? nil : row.snapshot.lastUpdate,
                          starred: row.starred, onStar: { engine.toggleStar(hostID: host.id, job: job) }, workbench: true) {
                 vm.pinnedJob = job
                 vm.returnPage = nil
@@ -930,8 +942,8 @@ private struct ServerTile: View {
                                 .help(L("本次查询耗时（含 SSH 往返）", "Query time including the SSH round trip"))
                         }
                         if let updated = snapshot.lastUpdate {
-                            TimelineView(.periodic(from: .now, by: 10)) { time in
-                                Text(Format.relative(updated, now: time.date)).foregroundStyle(Theme.tertiary)
+                            LiveClock(interval: 10) { now in
+                                Text(Format.relative(updated, now: now)).foregroundStyle(Theme.tertiary)
                                     .help(L("上次刷新 ", "Last refresh ") + updated.formatted(date: .abbreviated, time: .standard))
                             }
                         }

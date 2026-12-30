@@ -42,7 +42,11 @@ public static class Menus
         if (state != null)
         {
             state.MenusOpen++;
-            f.Closed += (_, _) => { state.MenusOpen = Math.Max(0, state.MenusOpen - 1); };
+            f.Closed += (_, _) =>
+            {
+                state.MenusOpen = Math.Max(0, state.MenusOpen - 1);
+                if (state.MenusOpen == 0) state.OnInteractionIdle();
+            };
         }
         f.ShowAt(anchor);
     }
@@ -55,7 +59,11 @@ public static class Menus
         if (state != null)
         {
             m.Opened += (_, _) => state.MenusOpen++;
-            m.Closed += (_, _) => state.MenusOpen = Math.Max(0, state.MenusOpen - 1);
+            m.Closed += (_, _) =>
+            {
+                state.MenusOpen = Math.Max(0, state.MenusOpen - 1);
+                if (state.MenusOpen == 0) state.OnInteractionIdle();
+            };
         }
         return m;
     }
@@ -253,7 +261,11 @@ public static class HostCardView
                 a.ToggleMute, host.Muted ? Hue.Amber : Hue.Tertiary));
 
         var right = H(7, buttons);
-        if (snap.IsRefreshing) right.Children.Add(new MiniSpinner(10));
+        var hostId = host.Id;
+        var spinner = new MiniSpinner(10) { IsVisible = snap.IsRefreshing };
+        if (state.IsHostRefreshing is { } queryRefresh)
+            RefreshScope.Register(() => spinner.IsVisible = queryRefresh(hostId));
+        right.Children.Add(spinner);
         if (snap.LastUpdate is { } t) right.Children.Add(LiveT(() => Format.Relative(t), 10, color: Hue.Tertiary)
             .Tip(L("上次刷新 ", "Last refresh ") + t.ToString("G")));
         if (snap.Latency is { } lat) right.Children.Add(T($"{(int)(lat * 1000)}ms", 10, color: Hue.Tertiary).Tip(L("本次查询耗时（含 SSH 往返）", "Query time incl. SSH round trip")));

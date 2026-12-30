@@ -47,20 +47,39 @@ public sealed partial class IslandPages
 
     public IReadOnlyList<AgentSession> AgentSessions => engine.AllAgentSessions;
     public bool IsAgentUsageReading => _agentUsageReading;
-    public DateTime? AgentUsageLastUpdated => _agentUsageReadAt == DateTime.MinValue ? null : _agentUsageReadAt;
+    public DateTime? AgentUsageLastUpdated => _agentUsageReadAt == DateTime.MinValue ? engine.CurrentLocalAgentUsage.UpdatedAt : _agentUsageReadAt;
 
     public async void RefreshAgentUsage(bool force = false)
     {
-        if (engine.Demo || Preview.PreviewRenderer.Active || _agentUsageReading ||
-            (!force && DateTime.UtcNow - _agentUsageReadAt < TimeSpan.FromMinutes(3))) return;
+        if (engine.Demo || Preview.PreviewRenderer.Active || _agentUsageReading) return;
+        if (_agentUsageReadAt != DateTime.MinValue && _agentUsageReadAt.ToLocalTime().Date != DateTime.Today)
+        {
+            _agentUsage = null;
+            _agentUsageReadAt = DateTime.MinValue;
+        }
+        var cached = engine.CurrentLocalAgentUsage;
+        if (!force && cached.HasDashboard && cached.Snapshot != null && cached.UpdatedAt is { } uAt && DateTime.UtcNow - uAt < TimeSpan.FromSeconds(175))
+        {
+            if (!ReferenceEquals(_agentUsage, cached.Snapshot))
+            {
+                _agentUsage = cached.Snapshot;
+                _agentModelPrices = cached.Prices;
+                _agentUsageReadAt = uAt;
+            }
+            return;
+        }
+        if (!force && DateTime.UtcNow - _agentUsageReadAt < TimeSpan.FromMinutes(3)) return;
         _agentUsageReading = true;
         try
         {
-            var snap = await Task.Run(() => (Usage: AIUsage.SharedSnapshot(dashboard: true, force: force), Prices: AIUsage.ModelPrices()));
-            _agentUsage = snap.Usage;
+            var snap = await engine.RefreshLocalAgentUsageAsync(dashboard: true, force: force);
+            _agentUsage = snap.Snapshot;
             _agentModelPrices = snap.Prices;
             _agentUsageReadAt = DateTime.UtcNow;
-            engine.UpdateCachedTodayAgentTokens(snap.Usage, snap.Prices);
+        }
+        catch (Exception e)
+        {
+            DebugLog.Log("AI 用量：" + e.Message);
         }
         finally
         {
@@ -71,6 +90,13 @@ public sealed partial class IslandPages
 
     public Control AgentsPage()
     {
+        var cached = engine.CurrentLocalAgentUsage;
+        if (_agentUsage == null && cached.HasDashboard && cached.Snapshot != null)
+        {
+            _agentUsage = cached.Snapshot;
+            _agentModelPrices = cached.Prices;
+            if (cached.UpdatedAt is { } uAt) _agentUsageReadAt = uAt;
+        }
         RefreshAgentUsage();
         var sessions = AgentSessions.ToList();
         var remotes = engine.RemoteAgentHosts;
@@ -128,14 +154,14 @@ public sealed partial class IslandPages
         return grid;
     }
 
-    static JsonObject? ActiveUsageData(UsageSource source, JsonObject? local, List<(Guid Id, string Name, RemoteAgentData Data)> remotes,
+    JsonObject? ActiveUsageData(UsageSource source, JsonObject? local, List<(Guid Id, string Name, RemoteAgentData Data)> remotes,
         IReadOnlyDictionary<string, AIUsage.ModelPrice>? prices) =>
         source.Kind switch
         {
             UsageSourceKind.Local => local,
             UsageSourceKind.Host => remotes.FirstOrDefault(r => r.Id == source.HostId) is { Data: not null } h
-                ? AIUsage.RemoteSnapshot(h.Data.Buckets, prices: prices) : null,
-            _ => AIUsage.MergedSnapshot(local, remotes.Select(r => AIUsage.RemoteSnapshot(r.Data.Buckets, prices: prices)).ToList()),
+                ? engine.CachedRemoteSnapshot(h.Id, h.Data.Buckets, prices) : null,
+            _ => AIUsage.MergedSnapshot(local, remotes.Select(r => engine.CachedRemoteSnapshot(r.Id, r.Data.Buckets, prices)).ToList()),
         };
 
     Control UsageOrEmpty(JsonObject? data, JsonObject? local, List<(Guid Id, string Name, RemoteAgentData Data)> remotes,
@@ -670,7 +696,7 @@ public sealed partial class IslandPages
         for (int i = 0; i < remotes.Count; i++)
         {
             var r = remotes[i];
-            var tok = AIUsage.RemoteSnapshot(r.Data.Buckets, prices: _agentModelPrices)[remKey]?["tokens"]?.GetValue<long>() ?? 0;
+            var tok = engine.CachedRemoteSnapshot(r.Id, r.Data.Buckets, _agentModelPrices)[remKey]?["tokens"]?.GetValue<long>() ?? 0;
             out_.Add((UsageSource.Host(r.Id), r.Name, tok, palette[i % palette.Length]));
         }
         return out_.OrderByDescending(x => x.Tokens).ThenBy(x => x.Label, StringComparer.Ordinal).ToList();

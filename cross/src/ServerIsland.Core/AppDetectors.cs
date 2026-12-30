@@ -134,7 +134,9 @@ public sealed class AppProgress
         }
     }
 
-    public bool CanJudge => EndMarker != null || HasTarget;
+    /// 任务结束时能否判断成功 / 失败：有结束标记或有目标值。
+    /// GPUMD 的 neighbor.out 只在重建近邻表时记录（多段 run 还会重置步数），未到目标时不能硬判失败，仅在确认完成时判成功。
+    public bool CanJudge => EndMarker != null || (Kind == AppKind.Gpumd ? Finished : HasTarget);
 
     public double? Eta => Current is { } c && Total is { } t && Rate is { } r && r > 0 && c < t ? (t - c) / r : null;
 
@@ -437,7 +439,13 @@ public static class AppDetectors
             echo "mtime=$(stat -c %Y "$d/metrics.jsonl" ${lf:+"$d/$lf"} "$d/checkpoint.json" 2>/dev/null | sort -n | tail -n 1)"; fi
           elif [ -f "$d/run.in" ] && { [ -f "$d/neighbor.out" ] || [ -f "$d/thermo.out" ]; }; then
             printf '{{Marker}}DIR %s|%s\n' "$id" "$d"; echo kind=gpumd
-            sg=$(stat -c '%Y.%s' "$d/run.in" "$d/neighbor.out" "$d/thermo.out" 2>/dev/null | tr '\n' ' ')
+            lg="slurm-$id.out"
+            if [ ! -f "$d/$lg" ]; then
+              lg=$(cd "$d" 2>/dev/null && ls -td -- log *.log nohup.out gpumd*.out 2>/dev/null | grep -v '^slurm-' | head -n 1)
+            fi
+            if [ ! -f "$d/$lg" ] || [ "$d/run.in" -nt "$d/$lg" ] || [ "$d/neighbor.out" -nt "$d/$lg" ] || [ "$d/thermo.out" -nt "$d/$lg" ]; then lg=; fi
+            sg=$(stat -c '%Y.%s' -- "$d/run.in" "$d/neighbor.out" "$d/thermo.out" ${lg:+"$d/$lg"} 2>/dev/null | tr '\n' ' ')
+            [ -z "$sg" ] || sg="$id:$lg:$sg"
             if si_same "$d" "$sg"; then echo same=1; else echo "sig=$sg"
             awk '$1=="run" && $2~/^[0-9]+$/ {s+=$2} END {if (s>0) print "total="s}' "$d/run.in"
             awk '$1=="dump_thermo" && $2~/^[0-9]+$/ && $2>0 {print "interval="$2; exit}' "$d/run.in"
@@ -445,6 +453,9 @@ public static class AppDetectors
               echo "neighbor=$(tail -n 1 "$d/neighbor.out")"; echo "mtime=$(stat -c %Y "$d/neighbor.out" 2>/dev/null)"
             else
               echo "thermo_rows=$(grep -cv '^[[:space:]]*#' "$d/thermo.out")"; echo "mtime=$(stat -c %Y "$d/thermo.out" 2>/dev/null)"
+            fi
+            if [ -n "$lg" ]; then
+              tail -n 30 "$d/$lg" 2>/dev/null | awk 'NF {done=($0 ~ /^[[:space:]]*Finished running gpumd[.][[:space:]]*$/)} END {if(done) print "done=1"}'
             fi; fi
           elif [ -f "$d/INCAR" ] && [ -f "$d/01/OSZICAR" ] && grep -qiE '^[[:space:]]*IMAGES[[:space:]]*=[[:space:]]*[1-9]' "$d/INCAR"; then
             printf '{{Marker}}DIR %s|%s\n' "$id" "$d"; echo kind=vasp; echo neb=1
@@ -507,7 +518,7 @@ public static class AppDetectors
                 var p = new AppProgress(kind, dir);
                 if (kv.GetValueOrDefault("same") == "1") { p.Unchanged = true; outMap[id] = p; return; }
                 p.Signature = kv.GetValueOrDefault("sig") is { Length: > 0 } sig ? sig : null;
-                if (Text.Dbl(kv.GetValueOrDefault("mtime")) is { } mt) p.UpdatedAt = DateTimeOffset.FromUnixTimeMilliseconds((long)(mt * 1000)).LocalDateTime;
+                if (Text.Dbl(kv.GetValueOrDefault("mtime")) is { } mt) p.UpdatedAt = Parsers.SafeUnixLocalDateTime(mt);
                 switch (kv.GetValueOrDefault("done"))
                 {
                     case "1": p.EndMarker = true; break;
@@ -845,11 +856,12 @@ public static class AppDetectors
         int? logTot = logEpPair.Length == 2 ? logEpPair[1] : null;
         double? epLoss = epParts.Length >= 2 ? Text.Dbl(epParts[1]) : null;
 
-        double? total = Text.Dbl(kv.GetValueOrDefault("total")) is > 0 and var tt ? tt
+        double? total = Text.Dbl(kv.GetValueOrDefault("total")) is > 0 and var tt && double.IsFinite(tt) ? tt
             : (stepTot ?? logTot) is > 0 and var lt ? lt : null;
-        var mep = Text.Dbl(kv.GetValueOrDefault("mep"));
+        var mep = Text.Dbl(kv.GetValueOrDefault("mep")) is { } mv && double.IsFinite(mv) ? mv : (double?)null;
+        int? mepInt = mep is { } mv2 && mv2 >= int.MinValue && mv2 <= int.MaxValue ? (int)mv2 : null;
         int? maxLogEp = new[] { stepEp, logEp }.Where(v => v != null).Max();
-        bool staleMetrics = kv.GetValueOrDefault("log_newer") == "1" && mep != null && maxLogEp != null && (int)mep.Value > maxLogEp.Value;
+        bool staleMetrics = kv.GetValueOrDefault("log_newer") == "1" && mepInt != null && maxLogEp != null && mepInt.Value > maxLogEp.Value;
 
         double? logProgress = null;
         bool atEp = kv.GetValueOrDefault("at_ep") == "1";
@@ -861,10 +873,10 @@ public static class AppDetectors
             logProgress = le2;
 
         double? current = staleMetrics ? logProgress : new[] { mep, logProgress }.Where(v => v != null).Max();
-        if (current is not { } cur) return null;
+        if (current is not { } cur || !double.IsFinite(cur)) return null;
         if (total is { } t && cur > t * 1.000001) return null;
 
-        bool inNewEpoch = !atEp && stepLoss != null && (staleMetrics || (stepEp ?? 0) > (int)(mep ?? 0));
+        bool inNewEpoch = !atEp && stepLoss != null && (staleMetrics || (stepEp ?? 0) > (mepInt ?? 0));
         double? trainLoss = inNewEpoch ? stepLoss : (staleMetrics ? (epLoss ?? stepLoss) : (Text.Dbl(kv.GetValueOrDefault("tloss")) ?? epLoss ?? stepLoss));
         double? valLoss = staleMetrics ? null : Text.Dbl(kv.GetValueOrDefault("vloss"));
         var values = new List<AppProgress.Value>();

@@ -12,6 +12,8 @@ enum SSHHosts {
     private static let lock = NSLock()
     private static var hosts: [UUID: HostConfig] = [:]
     private static var written = ""
+    private static var writtenPath = ""
+    private static var writtenMeta: (mtime: Date, size: UInt64)?
     /// 自检 / 预览渲染时为 false：不能覆盖正在运行的 App 的配置文件。
     private static var writes = false
 
@@ -72,8 +74,9 @@ enum SSHHosts {
     /// 连接到 `host` 时显示用的"user@地址:端口"。
     static func summary(_ host: HostConfig) -> String {
         guard host.isManual else { return host.alias }
-        var s = host.user.isEmpty ? "" : host.user + "@"
-        s += host.hostName.trimmingCharacters(in: .whitespaces)
+        let user = host.user.trimmingCharacters(in: .whitespacesAndNewlines)
+        var s = user.isEmpty ? "" : user + "@"
+        s += host.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
         if let p = host.port, p != 22 { s += ":\(p)" }
         return s
     }
@@ -87,13 +90,13 @@ enum SSHHosts {
         var done = Set<String>()
         for h in list where needsPrivateConfig(h) {
             // 命令行上的 user@host 只按 host 部分匹配 Host 块
-            var name = target(h)
+            var name = sanitize(target(h))
             if !h.isManual, let at = name.lastIndex(of: "@") { name = String(name[name.index(after: at)...]) }
-            guard done.insert(name).inserted else { continue }
+            guard !name.isEmpty, done.insert(name).inserted else { continue }
             out += "Host \(name)\n"
             if h.isManual {
-                var addr = h.hostName.trimmingCharacters(in: .whitespaces)
-                var user = h.user.trimmingCharacters(in: .whitespaces)
+                var addr = sanitize(h.hostName)
+                var user = sanitize(h.user)
                 // 允许在地址里直接写 user@host
                 if user.isEmpty, let at = addr.lastIndex(of: "@") {
                     user = String(addr[..<at]); addr = String(addr[addr.index(after: at)...])
@@ -101,7 +104,7 @@ enum SSHHosts {
                 out += "  HostName \(quote(addr))\n"
                 if !user.isEmpty { out += "  User \(quote(user))\n" }
                 if let p = h.port, p > 0 { out += "  Port \(p)\n" }
-                let key = h.identityFile.trimmingCharacters(in: .whitespaces)
+                let key = sanitize(h.identityFile)
                 if !key.isEmpty {
                     out += "  IdentityFile \(quote(key))\n"
                     out += "  IdentitiesOnly yes\n"
@@ -126,30 +129,59 @@ enum SSHHosts {
         return out
     }
 
+    /// 去除首尾空白与换行，避免换行注入破坏 ssh_config 结构。
+    private static func sanitize(_ v: String) -> String {
+        v.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+    }
+
     private static func quote(_ v: String) -> String {
-        v.contains(where: { $0 == " " || $0 == "\t" }) ? "\"" + v.replacingOccurrences(of: "\"", with: "") + "\"" : v
+        let clean = sanitize(v)
+        return clean.contains(where: { $0 == " " || $0 == "\t" }) ? "\"" + clean.replacingOccurrences(of: "\"", with: "") + "\"" : clean
+    }
+
+    private static func fileMeta(_ path: String) -> (mtime: Date, size: UInt64)? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let mtime = attrs[.modificationDate] as? Date,
+              let size = (attrs[.size] as? NSNumber)?.uint64Value else { return nil }
+        return (mtime, size)
     }
 
     private static func writeIfNeeded() {
         guard writes else { return }
+        let path = configPath
         let text = render(Array(hosts.values).sorted { $0.id.uuidString < $1.id.uuidString },
-                          path: configPath, controlPath: SSHRunner.controlPath(for:))
-        guard text != written else { return }
+                          path: path, controlPath: SSHRunner.controlPath(for:))
+        guard text != written || path != writtenPath else { return }
         SSHRunner.ensureControlDirectory()
-        let url = URL(fileURLWithPath: configPath)
+        let url = URL(fileURLWithPath: path)
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             written = text
+            writtenPath = path
+            writtenMeta = fileMeta(path)
         } catch {
             NSLog("ServerIsland: cannot write ssh config: \(error)")
         }
     }
 
-    /// /tmp 下的文件可能被系统清掉：每次用之前确认一下。
+    /// /tmp 下的文件可能被系统清掉：每次用之前先用轻量 stat 核对，未变化则免整文件重读。
     static func ensureWritten() {
         lock.lock(); defer { lock.unlock() }
-        if (try? String(contentsOfFile: configPath, encoding: .utf8)) != written { written = "" }
+        let path = configPath
+        if !written.isEmpty, writtenPath == path, let expected = writtenMeta,
+           let actual = fileMeta(path), actual.mtime == expected.mtime && actual.size == expected.size {
+            return
+        }
+        if writtenPath != path || (try? String(contentsOfFile: path, encoding: .utf8)) != written {
+            written = ""
+            writtenPath = ""
+            writtenMeta = nil
+        } else {
+            writtenMeta = fileMeta(path)
+        }
         writeIfNeeded()
     }
 }

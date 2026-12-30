@@ -156,7 +156,7 @@ public static class Parsers
     static readonly Regex ArrayIdRe = new(@"^(\d+)_(\d+|\[.+\])$");
 
     /// `%i|%j|%T|%M|%l|%D|%R|%P|%F|%K`（后两列是数组主编号和元素序号；老格式没有也能解析）。
-    /// 作业名里可能含 `|`，所以除名称外的列从两端按位置取。
+    /// 作业名和排队原因里都可能含 `|`。
     public static List<RemoteJob> Squeue(IEnumerable<string> lines)
     {
         var jobs = new List<RemoteJob>();
@@ -166,6 +166,19 @@ public static class Parsers
             if (f.Count < 3 || f[0].Length == 0) continue;
             // 新格式在名称后面还有 8 列，老格式 6 列；用倒数第二列是否为纯数字（%F）来判断。
             int tail = f.Count >= 10 && Text.IsAllDigits(f[^2]) ? 8 : f.Count >= 8 ? 6 : Math.Max(0, f.Count - 2);
+            // 从右数若状态列错位，用状态、已用时间和节点数定位 %R，保留名称里的分隔符。
+            int expectedState = f.Count - tail;
+            if (expectedState > 2 && JobStates.FromSlurm(f[expectedState]) == JobState.Other)
+            {
+                for (int i = expectedState - 1; i >= 2; i--)
+                {
+                    if (JobStates.FromSlurm(f[i]) == JobState.Other || SlurmDuration(f[i + 1]) == null || Text.Int(f[i + 3]) == null) continue;
+                    int extra = expectedState - i;
+                    f[i + 4] = string.Join("|", f.GetRange(i + 4, extra + 1));
+                    f.RemoveRange(i + 5, extra);
+                    break;
+                }
+            }
             int nameEnd = f.Count - tail;
             int restStart = Math.Max(nameEnd, 2);
             var name = string.Join("|", f.GetRange(1, restStart - 1));
@@ -517,8 +530,9 @@ public static class Parsers
             if (Num(obj, "progress") is { } v) p = v > 1 ? v / 100 : v;
             else if (Num(obj, "current") is { } cur && Num(obj, "total") is { } tot && tot > 0) p = cur / tot;
             var status = Str(obj, "status")?.ToLowerInvariant() ?? "";
-            DateTime? updated = Num(obj, "updated") is { } u ? DateTimeOffset.FromUnixTimeMilliseconds((long)(u * 1000)).LocalDateTime : null;
-            var jobID = Str(obj, "jobid") ?? (Num(obj, "jobid") is { } jn ? ((long)jn).ToString(CultureInfo.InvariantCulture) : null);
+            DateTime? updated = Num(obj, "updated") is { } u ? SafeUnixLocalDateTime(u) : null;
+            var jobID = Str(obj, "jobid") ?? (Num(obj, "jobid") is { } jn && double.IsFinite(jn) && jn >= -9e18 && jn <= 9e18
+                ? ((long)jn).ToString(CultureInfo.InvariantCulture) : null);
             entries.Add(new ProgressEntry(fileName, Str(obj, "name") ?? fileName, p, Str(obj, "message"), jobID, updated,
                 status is "done" or "completed" or "finished", status is "failed" or "error"));
         }
@@ -536,14 +550,34 @@ public static class Parsers
         return entries;
     }
 
+    /// 安全把 Unix 秒（或 > 1e11 的毫秒）时间戳转为本地时间；非有限值或越界返回 null，防止溢出或抛 ArgumentOutOfRangeException。
+    public static DateTime? SafeUnixLocalDateTime(double seconds)
+    {
+        if (!double.IsFinite(seconds)) return null;
+        if (seconds > 1e11) seconds /= 1000.0;
+        if (seconds < 0 || seconds > 253_402_300_799.0) return null;
+        try
+        {
+            return DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Round(seconds * 1000.0)).LocalDateTime;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     static string? Str(JsonElement o, string key) =>
         o.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     static double? Num(JsonElement o, string key)
     {
         if (!o.TryGetProperty(key, out var v)) return null;
-        if (v.ValueKind == JsonValueKind.Number) return v.GetDouble();
-        if (v.ValueKind == JsonValueKind.String) return Text.Dbl(v.GetString());
+        if (v.ValueKind == JsonValueKind.Number)
+        {
+            var d = v.GetDouble();
+            return double.IsFinite(d) ? d : null;
+        }
+        if (v.ValueKind == JsonValueKind.String) return Text.Dbl(v.GetString()) is { } d && double.IsFinite(d) ? d : null;
         return null;
     }
 
@@ -576,18 +610,18 @@ public static class Parsers
                 data.Buckets.Add(b);
                 if (data.Files.Count > 0) data.Files[^1].Buckets.Add(b);
             }
-            else if (kind == "S" && f.Length >= 9 && double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var epoch))
+            else if (kind == "S" && f.Length >= 9 && double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var epoch)
+                     && SafeUnixLocalDateTime(epoch) is { } at)
             {
                 long.TryParse(f[7], out var tok);
-                var at = DateTimeOffset.FromUnixTimeSeconds((long)epoch).LocalDateTime;
                 var s = new RemoteAgentSession(f[2], f[1], f[3], at, f[5], f[6], tok, f[8]);
                 data.Sessions.Add(s);
                 if (data.Files.Count > 0) data.Files[^1].Sessions.Add(s);
             }
-            else if (kind == "S" && f.Length >= 5 && double.TryParse(f[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var epochLegacy))
+            else if (kind == "S" && f.Length >= 5 && double.TryParse(f[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var epochLegacy)
+                     && SafeUnixLocalDateTime(epochLegacy) is { } atLegacy)
             {
-                var at = DateTimeOffset.FromUnixTimeSeconds((long)epochLegacy).LocalDateTime;
-                var s = new RemoteAgentSession(f[1], "antigravity", f[2], at, f[4]);
+                var s = new RemoteAgentSession(f[1], "antigravity", f[2], atLegacy, f[4]);
                 data.Sessions.Add(s);
                 if (data.Files.Count > 0) data.Files[^1].Sessions.Add(s);
             }

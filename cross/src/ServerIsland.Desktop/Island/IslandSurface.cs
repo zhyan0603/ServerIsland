@@ -101,6 +101,9 @@ public sealed class IslandSurface : Panel
     /// 设置目标形状。animate = false 时直接跳到目标（第一次显示、预览渲染）。
     public void SetTarget(IslandLayout.ShapeSpec spec, double shadowStrength, bool animate)
     {
+        if (animate && !Preview.PreviewRenderer.Active && !_animating
+            && spec == _target && Math.Abs(shadowStrength - _shadow.Target) < 1e-4)
+            return;
         _target = spec;
         _w.Target = spec.Width; _h.Target = spec.Height; _tr.Target = spec.TopRadius; _br.Target = spec.BottomRadius;
         _shadow.Target = shadowStrength;

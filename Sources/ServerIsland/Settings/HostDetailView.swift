@@ -20,7 +20,7 @@ struct HostDetailView: View {
     @State private var envResult: [(String, String?)] = []
 
     private var sshEntry: SSHConfigEntry? {
-        SSHConfigParser.load().first { $0.alias == host.alias }
+        SSHConfigCache.load().first { $0.alias == host.alias }
     }
 
     private var snap: HostSnapshot? { engine.snapshots[host.id] }
@@ -544,6 +544,30 @@ struct HostDetailView: View {
             }
             detecting = false
         }
+    }
+}
+
+/// 缓存 ~/.ssh/config 的解析结果（按主配置 mtime + 短 TTL 刷新），避免 HostDetailView 每次重绘都扫磁盘。
+@MainActor
+private enum SSHConfigCache {
+    private static var entries: [SSHConfigEntry] = []
+    private static var lastPath = ""
+    private static var lastMtime: Date?
+    private static var loadedAt: Date = .distantPast
+
+    static func load() -> [SSHConfigEntry] {
+        let path = SSHConfigParser.defaultPath
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        let now = Date()
+        if path == lastPath, mtime == lastMtime, now.timeIntervalSince(loadedAt) < 5 {
+            return entries
+        }
+        let loaded = SSHConfigParser.load(path: path)
+        entries = loaded
+        lastPath = path
+        lastMtime = mtime
+        loadedAt = now
+        return loaded
     }
 }
 

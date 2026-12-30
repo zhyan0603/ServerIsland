@@ -40,6 +40,7 @@ final class PhonePush: ObservableObject {
     private var cachedKey: String?
     private var pending: [Item] = []
     private var flushTask: Task<Void, Never>?
+    private var isFlushing = false
     private var sentAt: [Date] = []
 
     init(store: ConfigStore, demo: Bool) {
@@ -168,39 +169,62 @@ final class PhonePush: ObservableObject {
     private func enqueue(_ item: Item) {
         pending.append(item)
         DebugLog.log("手机推送：待发送 \(item.line)")
-        if flushTask == nil {
-            flushTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(Self.window))
-                guard !Task.isCancelled else { return }
-                await self?.flush()
-            }
+        if flushTask == nil && !isFlushing {
+            scheduleFlush(after: Self.window)
+        }
+    }
+
+    private func scheduleFlush(after delay: TimeInterval) {
+        flushTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            await self?.flush()
         }
     }
 
     private func flush() async {
         flushTask = nil
-        guard !pending.isEmpty else { return }
+        // 防止重试 sleep 期间第二个 flush 并发重入撞限流。
+        guard !isFlushing, !pending.isEmpty else { return }
         // 限速：这一分钟发满了，就等下一分钟合并发送。
         let now = Date()
         sentAt.removeAll { now.timeIntervalSince($0) > 60 }
         let room = Self.perMinute - sentAt.count
         if room <= 0 {
             DebugLog.log("手机推送：一分钟内已发 \(sentAt.count) 条，稍后合并发送")
-            flushTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(30))
-                guard !Task.isCancelled else { return }
-                await self?.flush()
-            }
+            scheduleFlush(after: 30)
             return
+        }
+        isFlushing = true
+        defer {
+            isFlushing = false
+            if !pending.isEmpty && flushTask == nil {
+                scheduleFlush(after: Self.window)
+            }
         }
         let items = pending
         pending.removeAll()
         let messages = items.count <= 2 && room >= items.count ? items.map(\.text) : [Self.merged(items, hosts: store.settings.hosts)]
-        for m in messages {
-            if weComActive { await send(m, retry: true) }
-            if weChatActive {
-                if !weComActive { sentAt.append(Date()) }
-                await weChatBot.send(m, retry: true)
+        let sendWeCom = weComActive
+        let sendWeChat = weChatActive
+        // 两条通道并发发送，避免企业微信限流/网络重试等待阻塞微信龙虾 Bot。
+        await withTaskGroup(of: Void.self) { group in
+            if sendWeCom {
+                group.addTask { @MainActor in
+                    for m in messages {
+                        guard self.weComActive else { break }
+                        await self.send(m, retry: true)
+                    }
+                }
+            }
+            if sendWeChat {
+                group.addTask { @MainActor in
+                    for m in messages {
+                        guard self.weChatActive else { break }
+                        if !sendWeCom { self.sentAt.append(Date()) }
+                        await self.weChatBot.send(m, retry: true) { self.weChatActive }
+                    }
+                }
             }
         }
     }
@@ -239,7 +263,8 @@ final class PhonePush: ObservableObject {
                 keyRejected = true
             } else if code == 45009, retry {
                 try? await Task.sleep(for: .seconds(60))
-                await send(text, retry: false)
+                guard test || weComActive else { return }
+                await send(text, retry: false, test: test)
             }
         } catch {
             let m = Self.scrub(error.localizedDescription, key: key)
@@ -247,7 +272,8 @@ final class PhonePush: ObservableObject {
             DebugLog.log("手机推送失败（网络）：\(m) · \(title)" + (retry ? "，30 秒后重试" : ""))
             if retry {
                 try? await Task.sleep(for: .seconds(30))
-                await send(text, retry: false)
+                guard test || weComActive else { return }
+                await send(text, retry: false, test: test)
             }
         }
     }

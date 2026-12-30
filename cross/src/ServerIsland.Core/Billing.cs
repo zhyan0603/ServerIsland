@@ -209,6 +209,8 @@ public sealed class CostLedger
     readonly string _path;
     readonly bool _persist;
     readonly object _lock = new();
+    int _batchDepth;
+    bool _batchDirty;
 
     public CostLedger(bool persist = true, string? directory = null)
     {
@@ -226,6 +228,37 @@ public sealed class CostLedger
 
     public List<CostEntry> Entries { get { lock (_lock) return [.. _entries]; } }
 
+    sealed class BatchScope(CostLedger owner) : IDisposable
+    {
+        int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            owner.EndBatch();
+        }
+    }
+
+    /// 批处理：同一轮记账连续写入多条记录时，推迟到最外层退出时再裁剪落盘一次。
+    public IDisposable BeginBatch()
+    {
+        lock (_lock) _batchDepth++;
+        return new BatchScope(this);
+    }
+
+    void EndBatch()
+    {
+        lock (_lock)
+        {
+            if (_batchDepth > 0) _batchDepth--;
+            if (_batchDepth == 0 && _batchDirty)
+            {
+                _batchDirty = false;
+                Prune();
+                Save();
+            }
+        }
+    }
+
     /// 同一台机器的同一个编号只记一次（再记时覆盖）。
     public void Record(CostEntry e)
     {
@@ -233,15 +266,22 @@ public sealed class CostLedger
         {
             _entries.RemoveAll(x => x.Host == e.Host && x.Id == e.Id);
             _entries.Add(e);
-            Prune();
-            Save();
+            if (_batchDepth > 0)
+            {
+                _batchDirty = true;
+            }
+            else
+            {
+                Prune();
+                Save();
+            }
         }
     }
 
     /// 演示 / 预览用：直接放入一批记录，不写文件。
     public void ReplaceAll(IEnumerable<CostEntry> list) { lock (_lock) _entries = [.. list]; }
 
-    public void Clear() { lock (_lock) { _entries.Clear(); Save(); } }
+    public void Clear() { lock (_lock) { _entries.Clear(); _batchDirty = false; Save(); } }
 
     /// 一个作业的费用；数组按主编号把各元素加起来。
     public double? CostOf(Guid host, string id)

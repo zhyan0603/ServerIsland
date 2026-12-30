@@ -57,10 +57,20 @@ public sealed class WeChatBotPush
     readonly bool _demo;
     Credentials? _cached;
     bool _loaded;
+    bool _hasCredentials;
     CancellationTokenSource? _bindCts;
 
     public event Action? Changed;
-    public bool HasCredentials { get; private set; }
+    /// 懒加载凭据：未开启微信推送时不触发系统凭据库子进程，避免阻塞启动。
+    public bool HasCredentials
+    {
+        get
+        {
+            if (!_loaded) EnsureLoaded();
+            return _hasCredentials;
+        }
+        private set => _hasCredentials = value;
+    }
     public bool IsActivated { get; private set; }
     public string? MaskedId { get; private set; }
     public BindState State { get; private set; } = BindState.Idle;
@@ -74,8 +84,6 @@ public sealed class WeChatBotPush
     {
         _store = store;
         _demo = demo;
-        if ((!demo || PhonePush.DemoPush) && store.Persist)
-            HasCredentials = CredentialStore.GetSecret(CredentialAccount) != null;
     }
 
     /// 供 PhonePush 判断是否具备推送条件。
@@ -147,9 +155,9 @@ public sealed class WeChatBotPush
 
     public void CancelBind()
     {
-        _bindCts?.Cancel();
-        _bindCts?.Dispose();
-        _bindCts = null;
+        // 只取消并置空引用，CTS 由持有它的绑定协程在 finally 中安全 Dispose，避免 ObjectDisposedException 竞态。
+        var cts = Interlocked.Exchange(ref _bindCts, null);
+        try { cts?.Cancel(); } catch (ObjectDisposedException) { }
         if (State.IsBusy)
         {
             State = BindState.Idle;
@@ -174,14 +182,14 @@ public sealed class WeChatBotPush
 
     public void StartBind(Action? onActivated = null)
     {
-        _bindCts?.Cancel();
-        _bindCts?.Dispose();
-        _bindCts = new CancellationTokenSource();
-        var ct = _bindCts.Token;
+        var old = Interlocked.Exchange(ref _bindCts, null);
+        try { old?.Cancel(); } catch (ObjectDisposedException) { }
+        var cts = new CancellationTokenSource();
+        _bindCts = cts;
         State = BindState.LoadingQr;
         Status = null;
         Changed?.Invoke();
-        _ = RunBindFlow(onActivated, ct);
+        _ = RunBindFlow(onActivated, cts);
     }
 
     public void RefreshSession(Action? onActivated = null)
@@ -193,17 +201,18 @@ public sealed class WeChatBotPush
             Changed?.Invoke();
             return;
         }
-        _bindCts?.Cancel();
-        _bindCts?.Dispose();
-        _bindCts = new CancellationTokenSource();
-        var ct = _bindCts.Token;
+        var old = Interlocked.Exchange(ref _bindCts, null);
+        try { old?.Cancel(); } catch (ObjectDisposedException) { }
+        var cts = new CancellationTokenSource();
+        _bindCts = cts;
         State = BindState.WaitingActivation;
         Changed?.Invoke();
-        _ = RunActivationLoop(creds, onActivated, ct);
+        _ = RunActivationLoop(creds, onActivated, cts);
     }
 
-    async Task RunBindFlow(Action? onActivated, CancellationToken ct)
+    async Task RunBindFlow(Action? onActivated, CancellationTokenSource cts)
     {
+        var ct = cts.Token;
         try
         {
             var (qrcode, qrContent) = await FetchQrCode(ct);
@@ -257,21 +266,41 @@ public sealed class WeChatBotPush
                         DebugLog.Log($"微信推送：扫码确认成功 {MaskedId ?? ""}，等待激活");
                         State = BindState.WaitingActivation;
                         Changed?.Invoke();
-                        await RunActivationLoop(creds, onActivated, ct);
+                        await RunActivationLoopCore(creds, onActivated, ct);
                         return;
                 }
             }
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         catch (Exception e)
         {
             State = BindState.Failed(L("获取二维码失败：", "QR code error: ") + e.Message);
             DebugLog.Log("微信推送：扫码流程出错 " + e.Message);
             Changed?.Invoke();
         }
+        finally
+        {
+            Interlocked.CompareExchange(ref _bindCts, null, cts);
+            cts.Dispose();
+        }
     }
 
-    async Task RunActivationLoop(Credentials initial, Action? onActivated, CancellationToken ct)
+    async Task RunActivationLoop(Credentials initial, Action? onActivated, CancellationTokenSource cts)
+    {
+        try
+        {
+            await RunActivationLoopCore(initial, onActivated, cts.Token);
+        }
+        catch (ObjectDisposedException) { }
+        finally
+        {
+            Interlocked.CompareExchange(ref _bindCts, null, cts);
+            cts.Dispose();
+        }
+    }
+
+    async Task RunActivationLoopCore(Credentials initial, Action? onActivated, CancellationToken ct)
     {
         var creds = initial;
         var deadline = DateTime.UtcNow + ActivationBudget;
@@ -330,6 +359,7 @@ public sealed class WeChatBotPush
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (ObjectDisposedException) { return; }
             catch (OperationCanceledException)
             {
                 // 单次长轮询超时属正常现象，继续下一轮
@@ -425,7 +455,8 @@ public sealed class WeChatBotPush
             if (retry)
             {
                 await Task.Delay(TimeSpan.FromSeconds(30));
-                await Send(text, retry: false);
+                if (CanPush && _store.Settings.PhonePush.WechatEnabled)
+                    await Send(text, retry: false);
             }
         }
     }

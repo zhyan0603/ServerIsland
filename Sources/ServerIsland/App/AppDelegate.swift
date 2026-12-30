@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var pulseDelta = 0
     private var pulsePhase1Work: DispatchWorkItem?
     private var pulseEndWork: DispatchWorkItem?
+    private var statusBarCleared = false
 
     init(demo: Bool) {
         self.demo = demo
@@ -115,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func applicationWillTerminate(_ notification: Notification) {
         store.saveNow()
+        DebugLog.flush()
     }
 
     // MARK: - 主菜单（设置窗口打开时显示在屏幕顶部）
@@ -320,13 +322,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func updateStatusItem() {
         guard let button = statusItem?.button else { return }
         guard store.settings.displayMode == .statusBar else {
-            clearStatusBarPulse()
-            button.attributedTitle = NSAttributedString()
-            button.title = ""
-            button.imagePosition = .imageOnly
-            button.toolTip = nil
+            if !statusBarCleared || pulsePhase != 0 {
+                clearStatusBarPulse()
+                button.attributedTitle = NSAttributedString()
+                button.title = ""
+                button.imagePosition = .imageOnly
+                button.toolTip = nil
+                statusBarCleared = true
+            }
             return
         }
+        statusBarCleared = false
         let window = store.settings.statusBarWindow
         let completed = engine.completedCount(in: window)
         let running = engine.totalRunning

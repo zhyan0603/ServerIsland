@@ -421,7 +421,7 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
             case CancelStageKind.Idle:
                 var title = job.Array != null ? L("按住以取消整个数组", "Hold to cancel array")
                     : job.Source == JobSource.Slurm ? L("按住以取消作业", "Hold to cancel job") : L("按住以终止进程", "Hold to stop process");
-                return Row(0, Spacer, new HoldToConfirm(title, Hue.Coral, 1.5, () => { s.Stage = CancelStageKind.Confirm; s.Force = false; st.RequestRebuild(); }));
+                return Row(0, Spacer, new HoldToConfirm(title, Hue.Coral, 1.5, () => { s.Stage = CancelStageKind.Confirm; s.Force = false; st.RequestRebuild(); }, st));
             case CancelStageKind.Confirm:
                 return ConfirmRow(host, job, sampledAt, s);
             case CancelStageKind.Running:
@@ -432,7 +432,7 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
                     ? H(5, new Icon("check", 11, Hue.Mint.B(), 3), T(o.Message, 11, color: Hue.Mint))
                     : H(5, new Icon("warningFill", 11, Hue.Amber.B()), T(L($"没有执行：{o.Message}", $"Not executed: {o.Message}"), 11, color: Hue.Amber));
                 Control? force = s.WasTerm && o.Done && job.Source == JobSource.Process
-                    ? new HoldToConfirm(L("仍未退出？按住强制结束", "Still running? Hold to force kill"), Hue.Coral, 2, () => { s.Stage = CancelStageKind.Confirm; s.Force = true; st.RequestRebuild(); })
+                    ? new HoldToConfirm(L("仍未退出？按住强制结束", "Still running? Hold to force kill"), Hue.Coral, 2, () => { s.Stage = CancelStageKind.Confirm; s.Force = true; st.RequestRebuild(); }, st)
                     : null;
                 return Row(8, Fill(msg), force);
         }
@@ -791,17 +791,23 @@ public sealed partial class IslandPages(MonitorEngine engine, IslandState st)
                 MinHeight = 0, VerticalAlignment = VerticalAlignment.Center, Foreground = Hue.Text.B(),
             };
             s.SearchBox.TextChanged += (_, _) => { if (s.SearchBox.Text != st.Jobs.Query) Set(st.Jobs with { Query = s.SearchBox.Text ?? "" }); };
+            s.SearchClearButton = new Clickable(() => { s.SearchBox.Text = ""; }) { Child = new Icon("xmark", 9, Hue.Tertiary.B(), 2.8) }
+                .Tip(L("清除搜索", "Clear search"));
+            s.SearchCapsule = Capsule(H(6, new Icon("search", 10.5, Hue.Tertiary.B()), s.SearchBox, s.SearchClearButton), Hue.W(0.09), 10, 4);
         }
         if (st.Workbench)
         {
             s.SearchBox.Width = !st.WideWorkbench && workbenchHistory ? 100 : 170;
             s.SearchBox.Watermark = workbenchFocus ? L("搜索提醒", "Search alerts") : L("搜索任务", "Search jobs");
         }
-        if (s.SearchBox.Parent is Panel old) old.Children.Remove(s.SearchBox);
-        Control? clear = f.Query.Length == 0 ? null
-            : new Clickable(() => { s.SearchBox.Text = ""; }) { Child = new Icon("xmark", 9, Hue.Tertiary.B(), 2.8) }
-                .Tip(L("清除搜索", "Clear search"));
-        var search = Capsule(H(6, new Icon("search", 10.5, Hue.Tertiary.B()), s.SearchBox, clear), Hue.W(0.09), 10, 4);
+        s.SearchBox.Foreground = Hue.Text.B();
+        if (s.SearchClearButton != null) s.SearchClearButton.IsVisible = f.Query.Length > 0;
+        if (s.SearchCapsule != null)
+        {
+            s.SearchCapsule.Background = Hue.W(0.09).B();
+            if (s.SearchCapsule.Parent is Panel oldCap) oldCap.Children.Remove(s.SearchCapsule);
+        }
+        var search = s.SearchCapsule!;
         var subtitle = s.ShowHistory
             ? L($"{hosts.Count} 台服务器 · 近 7 天本机记录 {historyItems.Count} 条", $"{hosts.Count} servers · {historyItems.Count} local records (7d)")
             : L($"{hosts.Count} 台服务器 · 运行 {engine.TotalRunning} · 排队 {engine.TotalPending}", $"{hosts.Count} servers · {engine.TotalRunning} running · {engine.TotalPending} pending");
@@ -1391,14 +1397,15 @@ public sealed class HoldToConfirm : Border
     readonly Color _tint;
     readonly double _duration;
     readonly Action _action;
+    readonly IslandState? _state;
     readonly Border _fill;
     readonly TextBlock _text;
     DispatcherTimer? _timer;
     DateTime _start;
 
-    public HoldToConfirm(string title, Color tint, double duration, Action action)
+    public HoldToConfirm(string title, Color tint, double duration, Action action, IslandState? state = null)
     {
-        _title = title; _tint = tint; _duration = duration; _action = action;
+        _title = title; _tint = tint; _duration = duration; _action = action; _state = state;
         Width = 190; Height = 28;
         CornerRadius = new CornerRadius(14);
         Background = tint.WithAlpha(0.12).B();
@@ -1416,6 +1423,8 @@ public sealed class HoldToConfirm : Border
         {
             if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
             e.Handled = true;
+            Stop();
+            if (_state != null) _state.HoldActive = true;
             e.Pointer.Capture(this);
             _start = DateTime.Now;
             _text.Text = L("继续按住…", "Keep holding…");
@@ -1424,6 +1433,12 @@ public sealed class HoldToConfirm : Border
         };
         PointerReleased += (_, _) => Stop();
         PointerCaptureLost += (_, _) => Stop();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        Stop();
     }
 
     void Tick()
@@ -1439,9 +1454,15 @@ public sealed class HoldToConfirm : Border
 
     void Stop()
     {
+        bool wasHolding = _timer != null || (_state?.HoldActive == true);
         _timer?.Stop();
         _timer = null;
         _fill.Width = 0;
         _text.Text = _title;
+        if (_state != null && _state.HoldActive)
+        {
+            _state.HoldActive = false;
+            if (wasHolding) _state.OnInteractionIdle();
+        }
     }
 }

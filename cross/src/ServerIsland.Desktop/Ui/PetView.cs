@@ -376,24 +376,30 @@ public sealed class PetView : Control
     static void TickAll()
     {
         if (ActiveViews.Count == 0) { SharedClock?.Stop(); return; }
-        var now = DateTime.Now;
-        var sec = now.TimeOfDay.TotalSeconds;
-        foreach (var v in ActiveViews.ToArray()) v.OnClockTick(now, sec);
+        var sec = DateTime.Now.TimeOfDay.TotalSeconds;
+        foreach (var v in ActiveViews) v.OnClockTick(sec);
     }
 
-    bool _lastWaving;
+    // 姿态切换仍使用原节拍，只在画面实际变化时要求重绘。
+    (PetMood Pose, int Frame) _drawn;
 
-    void OnClockTick(DateTime now, double seconds)
+    int FrameIndex(PetMood pose) => pose switch
     {
-        if (!IsVisible) return;
-        if (TopLevel.GetTopLevel(this) is Window { IsVisible: false } or Window { WindowState: WindowState.Minimized }) return;
-        double interval = PetSprite.Interval(Mood);
-        int nextTick = (int)(seconds / interval);
-        bool waving = now < WaveUntil;
-        if (nextTick == _tick && waving == _lastWaving) return;
-        _tick = nextTick;
-        _lastWaving = waving;
-        InvalidateVisual();
+        PetMood.Idle => _tick % 14 == 0 ? 0 : 1,
+        PetMood.Worried when Role == PetRole.Server => _tick % 6 == 0 ? 0 : 1,
+        PetMood.Sad or PetMood.Flower => 0,
+        PetMood.Sparkle => _tick % 8 < 4 ? 0 : 4,
+        PetMood.Bubble => _tick % 8 / 2 * 2,
+        PetMood.Music => _tick % 8,
+        _ => _tick % 2,
+    };
+
+    void OnClockTick(double seconds)
+    {
+        if (!IsEffectivelyVisible) return;
+        _tick = (int)(seconds / PetSprite.Interval(Mood));
+        var pose = Pose();
+        if (_drawn != (pose, FrameIndex(pose))) InvalidateVisual();
     }
 
     readonly bool _showGlow;
@@ -410,22 +416,14 @@ public sealed class PetView : Control
         Height = size + px * 2;
         IsHitTestVisible = false;
         ClipToBounds = false;
-    }
-
-    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
-    {
-        base.OnAttachedToVisualTree(e);
-        if (!_animated) return;
-        var interval = PetSprite.Interval(Mood);
-        _tick = (int)(DateTime.Now.TimeOfDay.TotalSeconds / interval);
-        _lastWaving = DateTime.Now < WaveUntil;
-        Register(this);
-    }
-
-    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
-    {
-        base.OnDetachedFromVisualTree(e);
-        if (_animated) Unregister(this);
+        if (_animated)
+            AnimationVisibility.Watch(this, visible =>
+            {
+                if (!visible) { Unregister(this); return; }
+                _tick = (int)(DateTime.Now.TimeOfDay.TotalSeconds / PetSprite.Interval(Mood));
+                Register(this);
+                InvalidateVisual();
+            });
     }
 
     public override void Render(DrawingContext ctx)
@@ -434,6 +432,7 @@ public sealed class PetView : Control
         double px = _size / (Role == PetRole.Agent ? PetSprite.AgentHeight : PetSprite.Height);
         double overlap = Role == PetRole.Agent ? 0.12 : 0.5;
         var pose = Pose();
+        _drawn = (pose, FrameIndex(pose));
         var grid = PetSprite.Frame(pose, _tick, Role);
         int pad = grid[0].Length == 21 && Role == PetRole.Server ? 2 : 0;
         double bob = Role == PetRole.Agent ? 0 : pose switch

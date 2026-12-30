@@ -35,6 +35,8 @@ public sealed class WorkbenchWindow : Window
         FontSize = 12, FontFamily = Hue.Sans, MinHeight = 0, BorderThickness = new Thickness(0),
         Background = Brushes.Transparent, Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center,
     };
+    readonly Icon _searchIcon = new("search", 11.5, Hue.Tertiary.B(), 2.2);
+    readonly Control _clearSearchBtn;
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     bool Cards
     {
@@ -46,7 +48,8 @@ public sealed class WorkbenchWindow : Window
     JobsStatus _status;
     bool _starredOnly;
     LiveScope? _live;
-    bool _pending, _closed;
+    RefreshScope? _refreshScope;
+    bool _pending, _closed, _dirtyWhileHidden;
     DateTime _today = DateTime.Today;
     WorkbenchTheme _appliedTheme = (WorkbenchTheme)(-1);
 
@@ -74,6 +77,9 @@ public sealed class WorkbenchWindow : Window
         _searchBox.CornerRadius = new CornerRadius(8);
         _searchBox.Padding = new Thickness(10, 0);
         _searchBox.BorderThickness = new Thickness(0.75);
+        _clearSearchBtn = SmallIconButton("xmark", L("清除搜索", "Clear search"), () => _search.Text = "", Hue.Tertiary, 9);
+        _clearSearchBtn.IsVisible = false;
+        _searchBox.Child = Row(7, _searchIcon, Fill(_search), _clearSearchBtn);
         main.Children.Add(Row(10, Fill(_title), _searchBox, _actions));
         Grid.SetRow(_body, 2);
         main.Children.Add(_body);
@@ -97,6 +103,7 @@ public sealed class WorkbenchWindow : Window
             RequestRebuild();
         };
         State.SelectAgentMode(IslandLayout.PrefersAgentMode(engine, store.Settings));
+        State.IsHostRefreshing = id => _engine.Snapshots.GetValueOrDefault(id)?.IsRefreshing == true;
         State.RequestRebuild = RequestRebuild;
         State.PageChanged += RequestRebuild;
         _store.Changed += OnStoreChanged;
@@ -117,15 +124,21 @@ public sealed class WorkbenchWindow : Window
         };
         _timer.Tick += (_, _) =>
         {
+            if (_closed || !IsVisible || WindowState == WindowState.Minimized) { SyncTimer(); return; }
             _live?.Tick();
             if (State.IsAgentMode) _views.RefreshAgentUsage();
             if (_today != DateTime.Today) { _today = DateTime.Today; RequestRebuild(); }
+        };
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == WindowStateProperty || e.Property == IsVisibleProperty)
+                SyncTimer();
         };
         Opened += (_, _) =>
         {
             RestoreWindowPosition();
             Rebuild();
-            _timer.Start();
+            SyncTimer();
         };
         Closed += (_, _) =>
         {
@@ -136,6 +149,30 @@ public sealed class WorkbenchWindow : Window
             State.Hovering = false;
             State.PageState?.Dispose();
         };
+    }
+
+    bool IsActivelyVisible => !_closed && IsVisible && WindowState != WindowState.Minimized;
+
+    void SyncTimer()
+    {
+        if (IsActivelyVisible)
+        {
+            if (_dirtyWhileHidden)
+            {
+                _dirtyWhileHidden = false;
+                Rebuild();
+            }
+            else
+            {
+                _live?.Tick();
+                _refreshScope?.Update();
+            }
+            if (!_timer.IsEnabled) _timer.Start();
+        }
+        else
+        {
+            if (_timer.IsEnabled) _timer.Stop();
+        }
     }
 
     void RestoreWindowPosition()
@@ -271,14 +308,32 @@ public sealed class WorkbenchWindow : Window
         State.Page = new IslandPage(PageKind.Jobs);
     }
 
+    public void UpdateRefreshSpinners()
+    {
+        if (IsActivelyVisible)
+            _refreshScope?.Update();
+    }
+
     public void RequestRebuild()
     {
-        if (_pending || _closed) return;
+        if (_closed) return;
+        if (!IsVisible || WindowState == WindowState.Minimized)
+        {
+            _dirtyWhileHidden = true;
+            return;
+        }
+        if (_pending) return;
         _pending = true;
         Dispatcher.UIThread.Post(() =>
         {
             _pending = false;
-            if (!_closed && IsVisible) Rebuild();
+            if (_closed) return;
+            if (!IsVisible || WindowState == WindowState.Minimized)
+            {
+                _dirtyWhileHidden = true;
+                return;
+            }
+            Rebuild();
         }, DispatcherPriority.Background);
     }
 
@@ -300,6 +355,7 @@ public sealed class WorkbenchWindow : Window
         _divider.Background = Hue.Hairline.B();
 
         _live = LiveScope.Begin();
+        _refreshScope = RefreshScope.Begin();
         try
         {
             _sidebar.Child = Sidebar(all);
@@ -307,12 +363,11 @@ public sealed class WorkbenchWindow : Window
             _searchBox.IsVisible = State.Page.Kind == PageKind.List || schedule;
             _search.Watermark = agent ? L("搜索会话", "Search sessions") : L("搜索任务", "Search jobs");
             _search.Foreground = Hue.Text.B();
+            _searchIcon.Brush = Hue.Tertiary.B();
+            _searchIcon.InvalidateVisual();
+            _clearSearchBtn.IsVisible = State.WorkbenchQuery.Length > 0;
             _searchBox.Background = Hue.Card.B();
             _searchBox.BorderBrush = Hue.CardBorder.B();
-            if (_search.Parent is Panel oldSearchParent) oldSearchParent.Children.Remove(_search);
-            Control? clearSearch = State.WorkbenchQuery.Length > 0
-                ? SmallIconButton("xmark", L("清除搜索", "Clear search"), () => _search.Text = "", Hue.Tertiary, 9) : null;
-            _searchBox.Child = Row(7, new Icon("search", 11.5, Hue.Tertiary.B(), 2.2), Fill(_search), clearSearch);
             _actions.Child = H(10, !agent && State.WorkbenchHost == null && State.Page.Kind == PageKind.List
                 ? H(4, IconButton("layout", L("卡片", "Cards"), () => ToggleCards(true), Cards),
                     IconButton("list", L("列表", "List"), () => ToggleCards(false), !Cards)) : null,
@@ -320,7 +375,8 @@ public sealed class WorkbenchWindow : Window
                 ? IconButton("gear", L("Agent 设置", "Agent Settings"), () => State.OpenSettingsPage("agents"))
                 : State.WorkbenchHost == null ? _views.GlobalPollMenu() : null,
                 IconButton("refresh", L("立即刷新", "Refresh Now"), Refresh,
-                    spinning: agent ? _views.IsAgentRefreshing : _engine.IsRefreshing));
+                    spinning: agent ? _views.IsAgentRefreshing : _engine.IsRefreshing,
+                    spinningLive: () => agent ? _views.IsAgentRefreshing : _engine.IsRefreshing));
 
             if (agent)
             {
@@ -365,7 +421,7 @@ public sealed class WorkbenchWindow : Window
                 _body.Child = page;
             }
         }
-        finally { LiveScope.End(); }
+        finally { RefreshScope.End(); LiveScope.End(); }
     }
 
     Control BreadcrumbTitle(List<(HostConfig Host, HostSnapshot Snap)> all, bool agent)
@@ -742,12 +798,12 @@ public sealed class WorkbenchWindow : Window
             Margin = new Thickness(0, 0, -2, -2),
         });
 
+        var spinner = new MiniSpinner(11) { IsVisible = snap.IsRefreshing };
+        RefreshScope.Register(() => spinner.IsVisible = _engine.Snapshots.GetValueOrDefault(host.Id)?.IsRefreshing == true);
         var header = Row(9,
             iconBadge,
             Fill(Row(6, T(host.DisplayName, 15.5, FontWeight.SemiBold).Middle(), KindBadge(host.Kind))),
-            snap.IsRefreshing ? new MiniSpinner(11) : null,
-            hoverActions,
-            chevron).Hgt(28);
+            H(9, spinner, hoverActions, chevron)).Hgt(28);
 
         var telemetry = new Border
         {

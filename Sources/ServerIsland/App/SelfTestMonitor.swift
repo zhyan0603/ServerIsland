@@ -74,7 +74,7 @@ enum SelfTestMonitor {
               "sacct 仍显示运行中：不当成完成")
         check(outcome("COMPLETED") == ("COMPLETED", .finished) && outcome("OUT_OF_MEMORY") == ("OUT_OF_MEMORY", .failed)
               && outcome("CANCELLED by 123") == ("CANCELLED by 123", .failed) && outcome("SPECIAL_EXIT") == ("SPECIAL_EXIT", .info),
-              "sacct 结束状态：完成 / 失败 / 不认识的状态")
+              "sacct 结束状态：完成 / 失败 / 已取消 / 不认识的状态")
 
         // —— 数组整体结束：sacct 里还有运行中的元素时不算成功 ——
         let arr = MonitorEngine.arrayCounts(Parsers.sacct(["500_1|scan|COMPLETED|00:10:00|0:0", "500_2|scan|RUNNING|00:09:00|0:0"]).values.map(\.state))
@@ -409,6 +409,26 @@ enum SelfTestMonitor {
             check(needsInput == 5 && tools.sessions["opencode|o"]?.state == .working, "OpenCode：问题及权限答复均解除等待")
             tools.apply(["tool": "opencode", "session": "o", "event": "session.status", "status": "idle"], alert: false)
             check(tools.sessions["opencode|o"]?.state == .done, "OpenCode：idle 状态不会误判为工作中")
+
+            let oc2 = AgentReader()
+            var oc2Alerts: [AgentSession.State] = []
+            oc2.onAlert = { oc2Alerts.append($0.state) }
+            oc2.apply(["tool": "opencode", "session": "v2", "event": "session.execution.started"], alert: true)
+            oc2.apply(["tool": "opencode", "session": "v2", "event": "form.created", "message": "Pick a target"], alert: true)
+            oc2.apply(["tool": "opencode", "session": "v2", "event": "form.replied"], alert: true)
+            oc2.apply(["tool": "opencode", "session": "v2", "event": "session.execution.interrupted"], alert: true)
+            oc2.apply(["tool": "opencode", "session": "v2", "event": "session.execution.started"], alert: true)
+            oc2.apply(["tool": "opencode", "session": "v2", "event": "session.execution.succeeded"], alert: true)
+            oc2.apply(["tool": "opencode", "session": "v2", "event": "session.execution.started"], alert: true)
+            oc2.apply(["tool": "opencode", "session": "v2", "event": "session.execution.failed"], alert: true)
+            check(oc2Alerts == [.attention, .done, .error] && oc2.sessions["opencode|v2"]?.state == .error,
+                  "OpenCode v2：execution 生命周期、form 提问与中断静默处理")
+            let ocPlugin = dir.appendingPathComponent("serverisland.js")
+            let ocErr = AgentHooks.setOpenCode(installed: true, at: ocPlugin, exe: "/tmp/si-test")
+            let ocJS = (try? String(contentsOf: ocPlugin, encoding: .utf8)) ?? ""
+            check(ocErr == nil && AgentHooks.isOpenCodeCurrent(at: ocPlugin, exe: "/tmp/si-test")
+                  && ocJS.contains("export default plugin") && ocJS.contains("function setup(ctx)"),
+                  "OpenCode v3 插件：默认导出兼容 v1 / v2")
 
             tools.apply(["tool": "claude", "session": "late", "event": "Stop", "at": t0 + 5], alert: false)
             tools.apply(["tool": "claude", "session": "late", "event": "PostToolUse", "at": t0 + 4,
@@ -905,6 +925,8 @@ enum SelfTestMonitor {
                 try FileManager.default.createDirectory(at: dshSessDir, withIntermediateDirectories: true)
                 try FileManager.default.createDirectory(at: dshProjDir, withIntermediateDirectories: true)
                 let dshLines = [
+                    "null", // 非对象 JSON 不能中断后续有效事件或其他工具的采集。
+                    #"{"type":"request/context","time":1e309,"data":[]}"#,
                     #"{"type":"session","id":"session-a1","cwd":"/home/demo/dsh","createdAt":\#(newTsMs)}"#,
                     #"{"type":"session/title","time":\#(newTsMs),"data":{"title":"DSH Test Task"}}"#,
                     #"{"type":"turn/start","time":\#(newTsMs),"data":{"turn":1}}"#,
@@ -913,33 +935,37 @@ enum SelfTestMonitor {
                 try dshLines.write(to: dshSessDir.appendingPathComponent("session.v4.jsonl"), atomically: true, encoding: .utf8)
                 // 与 session-a1 同名的 projcache 应被跳过（不重复计）；session-b2 仅在 projcache 中，应走兜底计入。
                 let dshDupProj = #"{"version":7,"record":{"identity":{"createdAt":\#(newTsMs),"cwd":"/home/demo/dsh"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":200,"outputTokens":50,"cacheReadTokens":1000,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-flash"}}},"sessionStats":{"val":{"steps":1,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":\#(newTsMs)}}}}}"#
-                let dshFallbackProj = #"{"version":7,"record":{"identity":{"createdAt":\#(newTsMs),"cwd":"/home/demo/dsh2"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":300,"outputTokens":100,"cacheReadTokens":600,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-reasoner"}}},"sessionStats":{"val":{"steps":2,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":\#(newTsMs)}},"title":{"val":"ProjCache Fallback"}}}}"#
+                let dshFallbackProj = #"{"version":7,"record":{"identity":{"createdAt":\#(newTsMs),"cwd":"/home/demo/dsh2"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":300,"outputTokens":100,"cacheReadTokens":600,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-reasoner"}}},"sessionStats":{"val":{"steps":"invalid","turns":2}},"sessionListMetadata":{"val":["invalid"]},"title":{"val":"ProjCache Fallback"}}}}"#
+                // 坏缓存不能阻断后面有效缓存；B2 的坏字段回退读取 turns 和 identity.createdAt。
+                try "[]".write(to: dshProjDir.appendingPathComponent("0-invalid.json"), atomically: true, encoding: .utf8)
                 try dshDupProj.write(to: dshProjDir.appendingPathComponent("session-a1.json"), atomically: true, encoding: .utf8)
                 try dshFallbackProj.write(to: dshProjDir.appendingPathComponent("session-b2.json"), atomically: true, encoding: .utf8)
 
-                let dshBody = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.remoteAgentsScript() + "\nprintf '@@SI:RC 0\\n@@SI:END\\n'"
+                let dshBody = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.remoteAgentsScript() + "\nprintf '@@SI:RC %s\\n@@SI:END\\n' \"$?\""
                 let pDsh = Process()
                 pDsh.executableURL = URL(fileURLWithPath: "/bin/bash")
                 pDsh.arguments = ["-s"]
                 var envDsh = ProcessInfo.processInfo.environment
                 envDsh["HOME"] = dshHome.path
                 envDsh.removeValue(forKey: "DSH_HOME")
+                envDsh.removeValue(forKey: "XDG_DATA_HOME")
                 pDsh.environment = envDsh
                 let inDsh = Pipe(), outDsh = Pipe()
                 pDsh.standardInput = inDsh; pDsh.standardOutput = outDsh; pDsh.standardError = outDsh
                 try? pDsh.run()
                 try? inDsh.fileHandleForWriting.write(contentsOf: Data(dshBody.utf8))
                 try? inDsh.fileHandleForWriting.close()
-                let dshParsed = Parsers.remoteAgents(RemoteScript.parse(String(decoding: outDsh.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)).sections["agents"]?.lines ?? [])
+                let dshSection = RemoteScript.parse(String(decoding: outDsh.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)).sections["agents"]
+                let dshParsed = Parsers.remoteAgents(dshSection?.lines ?? [])
                 pDsh.waitUntilExit()
                 let dshRemTok = dshParsed.buckets.reduce(0) { $0 + $1.inputTokens + $1.outputTokens + $1.cacheReadTokens + $1.cacheWriteTokens }
                 let dshLocal = AIUsage.snapshot(databasePath: dshHome.appendingPathComponent("none.db").path, localHome: dshHome.path, now: now, dashboard: true)
-                check(dshParsed.buckets.allSatisfy { $0.tool == "dsh" }
-                      && dshRemTok == 2250
+                check(dshSection?.exitCode == 0 && dshParsed.buckets.allSatisfy { $0.tool == "dsh" }
+                      && dshRemTok == 2250 && dshParsed.buckets.reduce(0) { $0 + $1.calls } == 3
                       && dshParsed.sessions.first { $0.id == "session-a1" }?.state == "working"
                       && dshParsed.sessions.first { $0.id == "session-b2" }?.state == "done"
                       && (dshLocal?["week"] as? [String: Any])?["tokens"] as? Int64 == 2250,
-                      "DeepSeek Harness (dsh)：jsonl 事件解析、projcache 兜底去重与远端采集")
+                      "DeepSeek Harness (dsh)：jsonl 事件解析、projcache 兜底去重与异常字段容错")
             }
         } catch {
             check(false, "远端 Agent 脚本实测失败：\(error)")
@@ -1019,7 +1045,7 @@ enum SelfTestMonitor {
                 let eng = MonitorEngine(store: s, demo: false)
                 var cal = Calendar(identifier: .gregorian)
                 cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
-                let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 12, minute: 0))!
+                let now = cal.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
                 eng.history.record(h1.id, HistoryEntry(id: "1", name: "ok_30m", state: "COMPLETED", endedAt: now.addingTimeInterval(-1800)))
                 eng.history.record(h1.id, HistoryEntry(id: "2", name: "ok_2h", state: "COMPLETED", endedAt: now.addingTimeInterval(-2 * 3600)))
                 eng.history.record(h1.id, HistoryEntry(id: "3", name: "ok_5h", state: "COMPLETED", endedAt: now.addingTimeInterval(-5 * 3600)))

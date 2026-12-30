@@ -167,9 +167,9 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
 
     // MARK: - 展开面板
 
-    public Control Expanded(double contentHeight, bool scrolls, double shapeWidth)
+    public Control Expanded(double contentHeight, bool scrolls, double shapeWidth, List<(HostConfig Host, HostSnapshot Snap)>? precomputedHosts = null)
     {
-        var hosts = engine.CardHosts;
+        var hosts = precomputedHosts ?? engine.CardHosts;
         bool isAgent = store.Settings.AgentIslandEnabled && st.IsAgentMode;
         Control body;
         if (isAgent) body = _pages.AgentsPage();
@@ -428,12 +428,12 @@ public sealed class IslandViews(MonitorEngine engine, ConfigStore store, IslandS
                     engine.RefreshAgents();
                     engine.DisplayLink?.PollAgentsNow();
                     st.RequestRebuild();
-                }, spinning: IsAgentRefreshing)
+                }, spinning: IsAgentRefreshing, spinningLive: () => IsAgentRefreshing)
                 : IconButton(_refreshed ? "check" : "refresh", L("立即刷新", "Refresh now"), () => {
                     _refreshed = false;
                     _refreshRequested = DateTime.Now;
                     engine.RefreshAll();
-                }, active: _refreshed, spinning: engine.IsRefreshing),
+                }, active: _refreshed, spinning: engine.IsRefreshing, spinningLive: () => !_refreshed && engine.IsRefreshing),
             isAgent ? IconButton("gear", L("Agent 设置", "Agent Settings"), () => st.OpenSettingsPage("agents"))
                     : IconButton("gear", L("设置", "Settings"), st.OpenSettings));
         right.HorizontalAlignment = HorizontalAlignment.Right;

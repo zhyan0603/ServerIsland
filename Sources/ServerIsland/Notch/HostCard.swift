@@ -1,10 +1,42 @@
 import SwiftUI
 
+private struct TimelinePausedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var timelinePaused: Bool {
+        get { self[TimelinePausedKey.self] }
+        set { self[TimelinePausedKey.self] = newValue }
+    }
+}
+
+/// 仅在需要动态走字的叶子节点上按需触发定时刷新，避免每秒重建整张服务器卡片和静态指标。
+struct LiveClock<Content: View>: View {
+    @Environment(\.timelinePaused) private var timelinePaused
+    var fixedNow: Date? = nil
+    var interval: TimeInterval = 1
+    var active: Bool = true
+    @ViewBuilder var content: (Date) -> Content
+
+    var body: some View {
+        if let fixedNow {
+            content(fixedNow)
+        } else if !active || timelinePaused || IslandPreview.active {
+            content(Date())
+        } else {
+            TimelineView(.periodic(from: .now, by: interval)) { ctx in
+                content(ctx.date)
+            }
+        }
+    }
+}
+
 struct HostCard: View {
     @Environment(\.colorScheme) private var colorScheme
     var host: HostConfig
     var snap: HostSnapshot
-    var now: Date
+    var now: Date? = nil
     var onLogin: () -> Void
     var onRefresh: () -> Void
     var onOpenJob: (RemoteJob) -> Void = { _ in }
@@ -32,7 +64,14 @@ struct HostCard: View {
                 gap
                 HStack(spacing: 6) {
                     Image(systemName: "pause.circle.fill").font(.system(size: 10.5))
-                    Text(snap.lastUpdate.map { L("自动刷新已暂停 · 数据停在 \(Format.relative($0, now: now))", "Auto refresh paused · data from \(Format.relative($0, now: now))") } ?? L("自动刷新已暂停 · 不会连接这台服务器", "Auto refresh paused · not contacting this server"))
+                    if let last = snap.lastUpdate {
+                        LiveClock(fixedNow: now, interval: 5) { current in
+                            Text(L("自动刷新已暂停 · 数据停在 \(Format.relative(last, now: current))",
+                                   "Auto refresh paused · data from \(Format.relative(last, now: current))"))
+                        }
+                    } else {
+                        Text(L("自动刷新已暂停 · 不会连接这台服务器", "Auto refresh paused · not contacting this server"))
+                    }
                     Spacer(minLength: 6)
                     Button(action: onRefresh) {
                         Label(L("刷新一次", "Refresh Once"), systemImage: "arrow.clockwise").font(Theme.rounded(10, .semibold))
@@ -206,10 +245,12 @@ struct HostCard: View {
                 ProgressView().controlSize(.mini).scaleEffect(0.6).frame(width: 12, height: 12)
             }
             if let t = snap.lastUpdate {
-                Text(Format.relative(t, now: now))
-                    .font(Theme.rounded(10).monospacedDigit())
-                    .foregroundStyle(Theme.tertiary)
-                    .help(L("上次刷新 ", "Last refresh ") + t.formatted(date: .abbreviated, time: .standard))
+                LiveClock(fixedNow: now, interval: 1) { current in
+                    Text(Format.relative(t, now: current))
+                        .font(Theme.rounded(10).monospacedDigit())
+                        .foregroundStyle(Theme.tertiary)
+                }
+                .help(L("上次刷新 ", "Last refresh ") + t.formatted(date: .abbreviated, time: .standard))
             }
             if let l = snap.latency {
                 Text("\(Int(l * 1000))ms")
@@ -267,8 +308,10 @@ struct HostCard: View {
                 .help(msg)
             Spacer(minLength: 6)
             if let sample = snap.lastUpdate {
-                Text(L("上次成功 ", "Last OK ") + Format.relative(sample, now: now))
-                    .font(Theme.rounded(10)).foregroundStyle(Theme.amber).fixedSize()
+                LiveClock(fixedNow: now, interval: 5) { current in
+                    Text(L("上次成功 ", "Last OK ") + Format.relative(sample, now: current))
+                        .font(Theme.rounded(10)).foregroundStyle(Theme.amber).fixedSize()
+                }
             }
             if isLogin {
                 if loggingIn {
@@ -309,7 +352,7 @@ struct PillButton: View {
 struct WorkbenchJobs: View {
     let host: HostConfig
     let snap: HostSnapshot
-    let now: Date
+    var now: Date? = nil
     let starred: Set<String>
     let onStar: (RemoteJob) -> Void
     let onOpen: (RemoteJob) -> Void
@@ -346,10 +389,32 @@ struct WorkbenchJobs: View {
 struct JobRow: View {
     var job: RemoteJob
     var kind: HostKind
-    var now: Date
+    var now: Date? = nil
     var sampledAt: Date?
     var starred = false
     /// 鼠标在行上：显示空心星，点一下关注。
+    var hovering = false
+    var onStar: (() -> Void)?
+    var workbench = false
+
+    private var ticksLive: Bool {
+        job.state == .running && sampledAt != nil && job.elapsed != nil
+    }
+
+    var body: some View {
+        LiveClock(fixedNow: now, interval: 1, active: ticksLive) { current in
+            JobRowContent(job: job, kind: kind, now: current, sampledAt: sampledAt,
+                          starred: starred, hovering: hovering, onStar: onStar, workbench: workbench)
+        }
+    }
+}
+
+private struct JobRowContent: View {
+    var job: RemoteJob
+    var kind: HostKind
+    var now: Date
+    var sampledAt: Date?
+    var starred = false
     var hovering = false
     var onStar: (() -> Void)?
     var workbench = false
@@ -628,7 +693,7 @@ struct JobRow: View {
 struct JobRowButton: View {
     var job: RemoteJob
     var kind: HostKind
-    var now: Date
+    var now: Date? = nil
     var sampledAt: Date?
     var starred = false
     /// nil：不能关注（数组里的单个元素）。

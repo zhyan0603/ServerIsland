@@ -35,6 +35,8 @@ public sealed class HistoryStore
     /// false：演示模式、自检、--diagnose 等临时引擎，只在内存里记，不碰真实的文件。
     readonly bool _persist;
     readonly object _lock = new();
+    int _batchDepth;
+    bool _batchDirty;
     public event Action? Changed;
 
     public HistoryStore(bool persist = true, string? directory = null)
@@ -61,8 +63,43 @@ public sealed class HistoryStore
         Prune();
     }
 
+    sealed class BatchScope(HistoryStore owner) : IDisposable
+    {
+        int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            owner.EndBatch();
+        }
+    }
+
+    /// 批处理：同一轮采样连续写入多条记录时，推迟到最外层退出时再裁剪、原子落盘并通知一次。
+    public IDisposable BeginBatch()
+    {
+        lock (_lock) _batchDepth++;
+        return new BatchScope(this);
+    }
+
+    void EndBatch()
+    {
+        bool notify = false;
+        lock (_lock)
+        {
+            if (_batchDepth > 0) _batchDepth--;
+            if (_batchDepth == 0 && _batchDirty)
+            {
+                _batchDirty = false;
+                Prune();
+                Save();
+                notify = true;
+            }
+        }
+        if (notify) Changed?.Invoke();
+    }
+
     public void Record(Guid host, HistoryEntry entry)
     {
+        bool notify = false;
         lock (_lock)
         {
             var list = _entries.GetValueOrDefault(host) ?? [];
@@ -71,10 +108,18 @@ public sealed class HistoryStore
             list.RemoveAll(e => e.Id == entry.Id);
             list.Insert(0, entry);
             _entries[host] = list.Take(MaxPerHost).ToList();
-            Prune();
-            Save();
+            if (_batchDepth > 0)
+            {
+                _batchDirty = true;
+            }
+            else
+            {
+                Prune();
+                Save();
+                notify = true;
+            }
         }
-        Changed?.Invoke();
+        if (notify) Changed?.Invoke();
     }
 
     public void UpdateErrorTail(Guid host, string id, string tail)
@@ -103,6 +148,7 @@ public sealed class HistoryStore
         lock (_lock)
         {
             _entries.Clear();
+            _batchDirty = false;
             Save();
         }
         Changed?.Invoke();
@@ -141,8 +187,20 @@ public sealed class HistoryStore
         lock (_lock)
         {
             var old = _active.GetValueOrDefault(host) ?? [];
-            bool changed = !old.Select(a => $"{a.Id}|{a.Dir}|{a.ArrayTotal ?? 0}|{a.Alloc != null}")
-                .SequenceEqual(list.Select(a => $"{a.Id}|{a.Dir}|{a.ArrayTotal ?? 0}|{a.Alloc != null}"));
+            bool changed = old.Count != list.Count;
+            if (!changed)
+            {
+                for (int i = 0; i < old.Count; i++)
+                {
+                    var a = old[i];
+                    var b = list[i];
+                    if (a.Id != b.Id || (a.Dir ?? "") != (b.Dir ?? "") || (a.ArrayTotal ?? 0) != (b.ArrayTotal ?? 0) || (a.Alloc != null) != (b.Alloc != null))
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
             // 列表没变时也隔 10 分钟更新一次时间，"大约什么时候结束"不会差太多
             if (!changed && !(old.Count > 0 && (now - old[0].SeenAt).TotalSeconds > 600)) return;
             _active[host] = list;
@@ -181,7 +239,9 @@ public sealed class HistoryStore
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             var dict = _entries.ToDictionary(kv => kv.Key.ToString("D").ToUpperInvariant(), kv => kv.Value);
-            File.WriteAllText(_path, JsonSerializer.Serialize(dict, Json.Options));
+            var tmp = _path + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(dict, Json.Options));
+            File.Move(tmp, _path, true);
         }
         catch { }
     }
@@ -193,17 +253,27 @@ public sealed class HistoryStore
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_activePath)!);
             var dict = _active.ToDictionary(kv => kv.Key.ToString("D").ToUpperInvariant(), kv => kv.Value);
-            File.WriteAllText(_activePath, JsonSerializer.Serialize(dict, Json.Options));
+            var tmp = _activePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(dict, Json.Options));
+            File.Move(tmp, _activePath, true);
         }
         catch { }
     }
 }
 
-/// 轻量诊断日志（超过 512KB 自动轮转）。记录轮询结果、任务消失、提醒是否发出以及原因，方便排查"为什么没提醒"。
-/// 轻量诊断日志（超过 512KB 轮转成 serverisland.1.log）。超过保留天数（设置 → 通用，默认 7 天）的行自动删除；也可以一键清空。
+/// 轻量诊断日志（超过 512KB 自动轮转成 serverisland.1.log）。记录轮询结果、任务消失、提醒是否发出以及原因，方便排查"为什么没提醒"。
+/// 超过保留天数（设置 → 通用，默认 7 天）的行自动删除；也可以一键清空。
 public static class DebugLog
 {
+    // 锁顺序固定为 IoLock -> Lock，避免死锁；Log() 只抢轻量内存锁，不阻塞在磁盘 I/O 上。
     static readonly object Lock = new();
+    static readonly object IoLock = new();
+    static readonly List<string> Buffer = [];
+    static Timer? _timer;
+    static bool _scheduled;
+    const int FlushDelayMs = 200;
+    const int MaxBuffered = 64;
+
     public static bool Enabled = true;
     public static string Path => System.IO.Path.Combine(AppPaths.LogDirectory, "serverisland.log");
     public static string RotatedPath => System.IO.Path.ChangeExtension(Path, ".1.log");
@@ -213,24 +283,57 @@ public static class DebugLog
     {
         if (!Enabled) return;
         var line = $"{DateTime.Now.ToString(Format, System.Globalization.CultureInfo.InvariantCulture)}  {message}\n";
-        ThreadPool.QueueUserWorkItem(_ =>
+        lock (Lock)
         {
-            lock (Lock)
+            Buffer.Add(line);
+            if (Buffer.Count >= MaxBuffered)
             {
-                try
-                {
-                    Directory.CreateDirectory(AppPaths.LogDirectory);
-                    var info = new FileInfo(Path);
-                    if (info.Exists && info.Length > 512_000)
-                    {
-                        File.Delete(RotatedPath);
-                        File.Move(Path, RotatedPath);
-                    }
-                    File.AppendAllText(Path, line);
-                }
-                catch { }
+                _scheduled = true;
+                (_timer ??= new Timer(_ => Flush())).Change(0, Timeout.Infinite);
             }
-        });
+            else if (!_scheduled)
+            {
+                _scheduled = true;
+                (_timer ??= new Timer(_ => Flush())).Change(FlushDelayMs, Timeout.Infinite);
+            }
+        }
+    }
+
+    /// 立即把缓冲里的日志串行落盘。
+    public static void Flush()
+    {
+        lock (IoLock)
+        {
+            if (TakeBuffered() is { } chunk) WriteChunk(chunk);
+        }
+    }
+
+    static string? TakeBuffered()
+    {
+        lock (Lock)
+        {
+            _scheduled = false;
+            if (Buffer.Count == 0) return null;
+            var chunk = string.Concat(Buffer);
+            Buffer.Clear();
+            return chunk;
+        }
+    }
+
+    static void WriteChunk(string chunk)
+    {
+        try
+        {
+            Directory.CreateDirectory(AppPaths.LogDirectory);
+            var info = new FileInfo(Path);
+            if (info.Exists && info.Length > 512_000)
+            {
+                File.Delete(RotatedPath);
+                File.Move(Path, RotatedPath);
+            }
+            File.AppendAllText(Path, chunk);
+        }
+        catch { }
     }
 
     /// 删除早于 days 天的行（0 表示永久保留）。
@@ -241,8 +344,9 @@ public static class DebugLog
         var cutoff = now.AddDays(-days);
         ThreadPool.QueueUserWorkItem(_ =>
         {
-            lock (Lock)
+            lock (IoLock)
             {
+                if (TakeBuffered() is { } chunk) WriteChunk(chunk);
                 foreach (var file in new[] { RotatedPath, Path })
                 {
                     try
@@ -284,13 +388,34 @@ public static class DebugLog
     /// 清空全部诊断日志。
     public static void Clear()
     {
-        lock (Lock)
+        lock (IoLock)
         {
+            if (TakeBuffered() is { } chunk) WriteChunk(chunk);
             try { File.Delete(RotatedPath); } catch { }
             try { File.Delete(Path); } catch { }
         }
     }
 
     /// 两个日志文件加起来的大小（字节）。
-    public static long Size => new[] { Path, RotatedPath }.Select(f => File.Exists(f) ? new FileInfo(f).Length : 0).Sum();
+    public static long Size
+    {
+        get
+        {
+            lock (IoLock)
+            {
+                if (TakeBuffered() is { } chunk) WriteChunk(chunk);
+                long total = 0;
+                foreach (var f in new[] { Path, RotatedPath })
+                {
+                    try
+                    {
+                        var info = new FileInfo(f);
+                        if (info.Exists) total += info.Length;
+                    }
+                    catch { }
+                }
+                return total;
+            }
+        }
+    }
 }

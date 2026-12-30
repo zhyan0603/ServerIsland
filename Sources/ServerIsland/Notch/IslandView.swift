@@ -41,6 +41,7 @@ final class IslandViewModel: ObservableObject {
     @Published var workbenchHost: UUID?
     @Published var workbenchScheduleMode: WorkbenchSchedulePage.Mode = .timeline
     @Published var focusSearchTrigger = 0
+    @Published var timelinePaused = false
     var jobsInitialHistory = false
 
     func contentHeight(_ hosts: [(HostConfig, HostSnapshot)], fold: Bool, agentEnabled: Bool = true) -> CGFloat {
@@ -66,8 +67,10 @@ struct IslandRootView: View {
 
     var body: some View {
         let mode = self.mode
-        let hosts = engine.cardHosts
-        let contentHeight = vm.contentHeight(hosts, fold: store.settings.foldIdleHosts, agentEnabled: store.settings.agentIslandEnabled)
+        let hosts = mode == .expanded ? engine.cardHosts : []
+        let contentHeight: CGFloat = mode == .expanded
+            ? vm.contentHeight(hosts, fold: store.settings.foldIdleHosts, agentEnabled: store.settings.agentIslandEnabled)
+            : 0
         let spec = IslandLayout.spec(mode: mode, geometry: vm.geometry, contentHeight: contentHeight)
         let shape = IslandShape(floating: vm.floating, topRadius: spec.topRadius, bottomRadius: spec.bottomRadius)
 
@@ -409,24 +412,22 @@ struct ServerPanel: View {
 
     private var cards: some View {
         let g = IslandLayout.groups(hosts, fold: !workbench && store.settings.foldIdleHosts)
-        return TimelineView(.periodic(from: .now, by: 1)) { context in
-            VStack(spacing: workbench ? 16 : IslandLayout.cardGap) {
-                ForEach(g.cards, id: \.0.id) { host, snap in card(host, snap, context.date) }
-                if !g.idle.isEmpty {
-                    IdleHostsRow(hosts: g.idle, expanded: vm.showIdle) {
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { vm.showIdle.toggle() }
-                    }
-                    .frame(height: IslandLayout.idleRow)
-                    if vm.showIdle {
-                        ForEach(g.idle, id: \.0.id) { host, snap in card(host, snap, context.date) }
-                    }
+        return VStack(spacing: workbench ? 16 : IslandLayout.cardGap) {
+            ForEach(g.cards, id: \.0.id) { host, snap in card(host, snap) }
+            if !g.idle.isEmpty {
+                IdleHostsRow(hosts: g.idle, expanded: vm.showIdle) {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { vm.showIdle.toggle() }
+                }
+                .frame(height: IslandLayout.idleRow)
+                if vm.showIdle {
+                    ForEach(g.idle, id: \.0.id) { host, snap in card(host, snap) }
                 }
             }
         }
     }
 
-    private func card(_ host: HostConfig, _ snap: HostSnapshot, _ now: Date) -> some View {
-        HostCard(host: host, snap: snap, now: now,
+    private func card(_ host: HostConfig, _ snap: HostSnapshot) -> some View {
+        HostCard(host: host, snap: snap,
                  onLogin: {
                      Task { _ = await engine.login(host) }
                  },

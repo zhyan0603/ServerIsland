@@ -205,6 +205,16 @@ public static class SelfTest
         ]);
         Check(arr.Count == 5 && arr[0].Name == "sweep|lr" && arr[0].ArrayJobID == "123" && arr[2].ArrayTask == "[7-99%10]"
               && arr[3].ArrayJobID == null && arr[4].ArrayJobID == "300", "squeue 数组解析（含名称里的 |、老格式）");
+        var queued = Parsers.Squeue([
+            "810|first|PENDING|0:00|12:00:00|1|(Priority)|cpu|810|N/A",
+            "811|sweep|beta|PENDING|0:00|12:00:00|1|(Priority|ReqResource Same as 810)|cpu|811|N/A",
+            "812_[2-4]|old|PENDING|0:00|12:00:00|1|(Priority|Resources)|cpu",
+        ]);
+        Check(queued.Count == 3 && queued[1].Name == "sweep|beta" && queued[1].RawState == "PENDING"
+              && queued[1].Elapsed == 0 && queued[1].Limit == 43200 && queued[1].Nodes == 1
+              && queued[1].Reason == "Priority|ReqResource Same as 810" && queued[1].Partition == "cpu"
+              && Parsers.GroupArrays(queued).Sum(j => j.PendingUnits) == 5,
+              "squeue 排队原因含 | 时保留作业名、时间和排队数");
         Check(Parsers.ArrayTaskCount("[7-99%10]") == 93 && Parsers.ArrayTaskCount("[1,3,5-7]") == 5
               && Parsers.ArrayTaskCount("[1-99:2]") == 50, "数组范围计数");
         var grouped = Parsers.GroupArrays(arr);

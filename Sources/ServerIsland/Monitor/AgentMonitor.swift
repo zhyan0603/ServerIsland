@@ -117,7 +117,10 @@ final class AgentMonitor: ObservableObject {
     private var reading = false
     private var active = false
     private var initial = true
-    @Published private(set) var list: [AgentSession] = []
+    private(set) var listVersion = 0
+    @Published private(set) var list: [AgentSession] = [] {
+        didSet { listVersion &+= 1 }
+    }
     var onAlert: ((AgentSession) -> Void)?
     var onChange: (() -> Void)?
 
@@ -195,12 +198,37 @@ final class AgentReader {
     private var activity: [String: Date] = [:]
     private var codexFiles: Set<URL> = []
     private var lastDiscovery = Date.distantPast
+    private struct FileStat {
+        var size: UInt64
+        var mtime: Date
+        var dev: UInt64
+        var ino: UInt64
+        func sameIdentity(as other: FileStat) -> Bool { dev == other.dev && ino == other.ino }
+    }
+    private var eventsStat: FileStat?
+    private var codexStats: [String: FileStat] = [:]
     private var codexOffsets: [String: UInt64] = [:]
     private var codexUserSessions: [String: Bool] = [:]
     private var codexDirectories: [String: String] = [:]
     private var codexModels: [String: String] = [:]
     private var codexTokens: [String: Int64] = [:]
     private var codexTurns: [String: String] = [:]
+    private let codexDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.dateFormat = "yyyy/MM/dd"
+        return f
+    }()
+
+    private static func statFile(_ path: String) -> FileStat? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = (attrs[.size] as? NSNumber)?.uint64Value,
+              let mtime = attrs[.modificationDate] as? Date else { return nil }
+        let dev = (attrs[.systemNumber] as? NSNumber)?.uint64Value ?? 0
+        let ino = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        return FileStat(size: size, mtime: mtime, dev: dev, ino: ino)
+    }
     private struct Question {
         var unanswered: Set<Int>
         let asynchronous: Bool
@@ -247,12 +275,21 @@ final class AgentReader {
     }
 
     private func readEvents(alert: Bool) {
+        guard let st = Self.statFile(eventsURL.path) else { return }
+        if let prev = eventsStat {
+            if !prev.sameIdentity(as: st) || st.size < offset {
+                offset = 0
+            } else if st.size == offset && st.mtime == prev.mtime {
+                return
+            }
+        }
         guard let h = try? FileHandle(forReadingFrom: eventsURL) else { return }
         defer { try? h.close() }
         let end = (try? h.seekToEnd()) ?? 0
         if end < offset { offset = 0 }
         try? h.seek(toOffset: offset)
         guard let data = try? h.readToEnd() else { return }
+        eventsStat = Self.statFile(eventsURL.path) ?? st
         // 只处理完整的行，剩下半行下次再读。
         guard let last = data.lastIndex(of: 0x0A) else { return }
         offset += UInt64(last - data.startIndex + 1)
@@ -289,7 +326,9 @@ final class AgentReader {
             return
         case ("dsh", "UserPromptSubmit"), ("kimi", "UserPromptSubmit"), ("workbuddy", "UserPromptSubmit"),
              ("claude", "UserPromptSubmit"), ("claude", "PostToolUse"), ("claude", "PostToolUseFailure"), ("claude", "SessionStart"),
-             ("antigravity", "PreInvocation"), ("claude", "ElicitationResult"), ("opencode", "question.replied"), ("opencode", "question.rejected"), ("opencode", "permission.replied"):
+             ("antigravity", "PreInvocation"), ("claude", "ElicitationResult"),
+             ("opencode", "session.execution.started"), ("opencode", "question.replied"), ("opencode", "question.rejected"),
+             ("opencode", "permission.replied"), ("opencode", "form.replied"), ("opencode", "form.cancelled"):
             s.state = event == "SessionStart" ? .done : .working
             s.message = ""
         case ("opencode", "session.status"):
@@ -302,7 +341,7 @@ final class AgentReader {
             guard ["AskUserQuestion", "ExitPlanMode"].contains(o["toolName"] as? String ?? "") else { return }
             s.state = .attention
             s.message = o["message"] as? String ?? L("有问题等你回答", "Waiting for your answer")
-        case ("claude", "Elicitation"), ("opencode", "question.asked"):
+        case ("claude", "Elicitation"), ("opencode", "question.asked"), ("opencode", "form.created"):
             s.state = .attention
             s.message = o["message"] as? String ?? L("有问题等你回答", "Waiting for your answer")
         case ("claude", "PermissionRequest"), ("opencode", "permission.asked"):
@@ -320,11 +359,12 @@ final class AgentReader {
                 s.state = .done
                 s.message = ""
             }
-        case ("claude", "Stop"), ("opencode", "session.idle"), ("antigravity", "Stop"), ("antigravity", "Stopped"),
+        case ("claude", "Stop"), ("opencode", "session.idle"), ("opencode", "session.execution.succeeded"), ("opencode", "session.execution.interrupted"),
+             ("antigravity", "Stop"), ("antigravity", "Stopped"),
              ("dsh", "Stop"), ("kimi", "Stop"), ("workbuddy", "Stop"), ("kimi", "Stopped"), ("workbuddy", "Stopped"):
             s.state = .done
             s.message = ""
-        case ("claude", "StopFailure"), ("opencode", "session.error"), ("antigravity", "StopFailure"),
+        case ("claude", "StopFailure"), ("opencode", "session.error"), ("opencode", "session.execution.failed"), ("antigravity", "StopFailure"),
              ("kimi", "StopFailure"), ("workbuddy", "StopFailure"):
             s.state = .error
             s.message = L("出错了", "Error")
@@ -334,8 +374,9 @@ final class AgentReader {
         if s.state != old || sessions[key] == nil { s.changedAt = at }
         sessions[key] = s
         activity[key] = max(activity[key] ?? .distantPast, at)
-        // 提醒：变成"需要你确认"，或者从"工作中"变成"完成 / 出错"。
-        if alert, event != "Stopped", s.state != old, s.state == .attention || (old == .working && (s.state == .done || s.state == .error)) {
+        // 提醒：变成"需要你确认"，或者从"工作中"变成"完成 / 出错"（手动中断不报完成）。
+        if alert, event != "Stopped", event != "session.execution.interrupted", s.state != old,
+           s.state == .attention || (old == .working && (s.state == .done || s.state == .error)) {
             onAlert?(s)
         }
     }
@@ -350,9 +391,11 @@ final class AgentReader {
     /// Codex：读最近 6 小时有改动的用户会话，按 turn_id 匹配开始和结束。
     /// 每 10 分钟发现一次旧目录中的活跃会话；平时检查已知文件和最近三天的目录。
     private func scanCodex(alert: Bool) {
-        let cutoff = Date().addingTimeInterval(-6 * 3600)
-        if Date().timeIntervalSince(lastDiscovery) >= 600 {
-            lastDiscovery = Date()
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-6 * 3600)
+        let didDiscovery = now.timeIntervalSince(lastDiscovery) >= 600
+        if didDiscovery {
+            lastDiscovery = now
             if let walker = FileManager.default.enumerator(at: codexRoot, includingPropertiesForKeys: [.contentModificationDateKey]) {
                 for case let url as URL in walker where url.pathExtension == "jsonl" {
                     if let m = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, m > cutoff {
@@ -361,27 +404,87 @@ final class AgentReader {
                 }
             }
         }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.calendar = Calendar(identifier: .gregorian)
-        f.dateFormat = "yyyy/MM/dd"
         for back in 0...2 {
-            let dir = codexRoot.appendingPathComponent(f.string(from: Date().addingTimeInterval(Double(-back) * 86400)))
+            let dir = codexRoot.appendingPathComponent(codexDayFormatter.string(from: now.addingTimeInterval(Double(-back) * 86400)))
             guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { continue }
             codexFiles.formUnion(files.filter { $0.pathExtension == "jsonl" })
         }
-        codexFiles = codexFiles.filter {
-            ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) > cutoff
+        var activeStats: [String: FileStat] = [:]
+        codexFiles = codexFiles.filter { url in
+            guard let st = Self.statFile(url.path), st.mtime > cutoff else { return false }
+            activeStats[url.path] = st
+            return true
         }
         for url in codexFiles {
-            readCodex(url, alert: alert)
+            readCodex(url, alert: alert, stat: activeStats[url.path])
+        }
+        if didDiscovery {
+            cleanupStaleState(now: now)
+        }
+    }
+
+    /// 仅清理已从磁盘消失的 Codex 文件缓存与 24 小时无活动的非在跑会话辅助键，避免续跑丢模型或重复提醒。
+    private func cleanupStaleState(now: Date) {
+        let fm = FileManager.default
+        let trackedPaths = Set(codexOffsets.keys)
+            .union(codexUserSessions.keys)
+            .union(codexDirectories.keys)
+            .union(codexModels.keys)
+            .union(codexTokens.keys)
+            .union(codexStats.keys)
+        for path in trackedPaths where !fm.fileExists(atPath: path) {
+            codexOffsets[path] = nil
+            codexUserSessions[path] = nil
+            codexDirectories[path] = nil
+            codexModels[path] = nil
+            codexTokens[path] = nil
+            codexStats[path] = nil
+        }
+        let staleCutoff = now.addingTimeInterval(-24 * 3600)
+        for (key, at) in activity where sessions[key] == nil && at < staleCutoff {
+            activity[key] = nil
+            codexTurns[key] = nil
+            codexQuestions[key] = nil
+        }
+        for key in codexTurns.keys where sessions[key] == nil && (activity[key] ?? .distantPast) < staleCutoff {
+            codexTurns[key] = nil
+        }
+        for key in codexQuestions.keys where sessions[key] == nil && (activity[key] ?? .distantPast) < staleCutoff {
+            codexQuestions[key] = nil
         }
     }
 
     func readCodex(_ url: URL, alert: Bool) {
+        readCodex(url, alert: alert, stat: nil)
+    }
+
+    private func readCodex(_ url: URL, alert: Bool, stat preStat: FileStat?) {
+        let path = url.path
+        guard let st = preStat ?? Self.statFile(path) else { return }
+        if let prev = codexStats[path], codexUserSessions[path] != nil {
+            if !prev.sameIdentity(as: st) {
+                codexOffsets[path] = nil
+                codexUserSessions[path] = nil
+                codexDirectories[path] = nil
+                codexModels[path] = nil
+                codexTokens[path] = nil
+            } else if codexUserSessions[path] == false {
+                if st.size >= prev.size {
+                    if st.size != prev.size || st.mtime != prev.mtime { codexStats[path] = st }
+                    return
+                }
+                codexUserSessions[path] = nil
+                codexOffsets[path] = nil
+            } else if let cachedOff = codexOffsets[path] {
+                if st.size < cachedOff {
+                    codexOffsets[path] = 0
+                } else if st.size == cachedOff && st.mtime == prev.mtime {
+                    return
+                }
+            }
+        }
         guard let h = try? FileHandle(forReadingFrom: url) else { return }
         defer { try? h.close() }
-        let path = url.path
         // 元数据在文件头；增量读取从尾部开始时也必须先检查，不能漏掉子任务标记。
         if codexUserSessions[path] == nil {
             guard let header = try? h.read(upToCount: 256_000), let newline = header.firstIndex(of: 0x0A),
@@ -390,12 +493,17 @@ final class AgentReader {
             codexUserSessions[path] = Self.isCodexUserSession(metadata)
             codexDirectories[path] = metadata["cwd"] as? String
         }
-        guard codexUserSessions[path] == true else { return }
+        guard codexUserSessions[path] == true else {
+            codexStats[path] = st
+            return
+        }
         let end = (try? h.seekToEnd()) ?? 0
         var start = codexOffsets[path] ?? (end > 400_000 ? end - 400_000 : 0)
         if end < start { start = 0 }
         try? h.seek(toOffset: start)
-        guard let data = try? h.readToEnd(), let last = data.lastIndex(of: 0x0A) else { return }
+        guard let data = try? h.readToEnd() else { return }
+        codexStats[path] = Self.statFile(path) ?? st
+        guard let last = data.lastIndex(of: 0x0A) else { return }
         codexOffsets[path] = start + UInt64(last - data.startIndex + 1)
         let key = "codex|" + url.deletingPathExtension().lastPathComponent
         for line in data[data.startIndex...last].split(separator: 0x0A) {
@@ -543,8 +651,8 @@ final class AgentReader {
             case .working:
                 let age = now.timeIntervalSince(activity[key] ?? s.changedAt)
                 return age < Self.staleWorking || (codexTurns[key] != nil && age < 6 * 3600)
-            case .attention: return now.timeIntervalSince(s.changedAt) < Self.doneTTL
-            case .done, .error: return now.timeIntervalSince(s.changedAt) < Self.doneTTL
+            case .attention, .done, .error:
+                return now.timeIntervalSince(s.changedAt) < Self.doneTTL
             }
         }
     }
@@ -715,34 +823,101 @@ enum AgentHooks {
     }
 
     static var opencodeInstalled: Bool { FileManager.default.fileExists(atPath: opencodePlugin.path) }
-    static var opencodeCurrent: Bool {
-        (try? String(contentsOf: opencodePlugin, encoding: .utf8))?.contains("ServerIsland hooks v2") == true
+    static func isOpenCodeCurrent(at url: URL = opencodePlugin, exe: String = executable) -> Bool {
+        guard let js = try? String(contentsOf: url, encoding: .utf8),
+              let data = try? JSONSerialization.data(withJSONObject: [exe], options: [.withoutEscapingSlashes]),
+              let exeJson = String(data: data, encoding: .utf8) else { return false }
+        return js.contains("ServerIsland hooks v3") && js.contains(exeJson)
     }
+    static var opencodeCurrent: Bool { isOpenCodeCurrent() }
 
     @discardableResult
-    static func setOpenCode(installed: Bool, exe: String = executable) -> String? {
+    static func setOpenCode(installed: Bool, at url: URL = opencodePlugin, exe: String = executable) -> String? {
         if !installed {
-            try? FileManager.default.removeItem(at: opencodePlugin)
+            try? FileManager.default.removeItem(at: url)
             return nil
         }
         // 插件把关心的事件原样交给 ServerIsland（参数里的 JSON），出错也不影响 OpenCode。
+        // 兼容 OpenCode v1（默认导出函数）与 v2（默认导出 { id, setup }，通过 @opencode/plugin 识别）。
+        let exeJson = String(data: (try? JSONSerialization.data(withJSONObject: [exe], options: [.withoutEscapingSlashes])) ?? Data("[\"\"]".utf8), encoding: .utf8)!
         let js = """
-        // ServerIsland hooks v2：只通知状态，不回答问题、不批准权限。
-        const EXE = \(String(data: (try? JSONSerialization.data(withJSONObject: [exe], options: [])) ?? Data("[\"\"]".utf8), encoding: .utf8)!)[0]
-        const WATCH = new Set(["session.idle", "session.status", "session.error", "session.deleted", "permission.asked", "permission.replied", "question.asked", "question.replied", "question.rejected"])
-        export const ServerIsland = async ({ $, directory }) => ({
-          event: async ({ event }) => {
-            if (!WATCH.has(event.type)) return
-            const p = event.properties ?? {}
-            const payload = JSON.stringify({ type: event.type, sessionID: p.sessionID ?? p.info?.id ?? "", directory,
-              status: p.status?.type, message: p.questions?.[0]?.question ?? p.questions?.[0]?.header })
-            try { await $`${EXE} --agent-event opencode ${payload}`.quiet() } catch {}
-          },
-        })
-        """
+        // ServerIsland hooks v3：只通知状态，不回答问题、不批准权限（兼容 OpenCode v1 / v2）。
+        import { execFile } from "node:child_process"
+        const EXE = \(exeJson)[0]
+        const WATCH_V1 = new Set(["session.idle", "session.status", "session.error", "session.deleted", "permission.asked", "permission.replied", "question.asked", "question.replied", "question.rejected"])
+        const WATCH_V2 = ["session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.deleted", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled"]
+        const send = (payload) => {
+          try { execFile(EXE, ["--agent-event", "opencode", JSON.stringify(payload)], { windowsHide: true }, () => {}) } catch {}
+        }
+        async function server({ directory }) {
+          return {
+            event: async ({ event }) => {
+              if (!WATCH_V1.has(event?.type)) return
+              const p = event.properties ?? {}
+              send({ type: event.type, sessionID: p.sessionID ?? p.info?.id ?? "", directory,
+                status: p.status?.type, message: p.questions?.[0]?.question ?? p.questions?.[0]?.header })
+            },
+          }
+        }
+        function setup(ctx) {
+          if (!ctx?.event?.subscribe) return
+          const controller = new AbortController()
+          const map = {
+            "session.execution.started": { type: "session.status", status: "busy" },
+            "session.execution.succeeded": { type: "session.idle" },
+            "session.execution.failed": { type: "session.error" },
+            "session.execution.interrupted": { type: "session.execution.interrupted" },
+            "session.deleted": { type: "session.deleted" },
+            "permission.asked": { type: "permission.asked" },
+            "permission.replied": { type: "permission.replied" },
+            "form.created": { type: "question.asked" },
+            "form.replied": { type: "question.replied" },
+            "form.cancelled": { type: "question.rejected" },
+          }
+          ;(async () => {
+            try {
+              for await (const event of ctx.event.subscribe({ types: WATCH_V2, signal: controller.signal })) {
+                try {
+                  const base = map[event?.type]
+                  if (!base) continue
+                  const d = event.data ?? {}
+                  const sessionID = d.sessionID ?? d.form?.sessionID ?? d.info?.id ?? ""
+                  if (!sessionID) continue
+                  let directory = event.location?.directory || ctx.location?.directory || ""
+                  let prompt
+                  if (event.type !== "session.deleted" && ctx.session?.get) {
+                    try {
+                      const info = await ctx.session.get({ sessionID })
+                      if (info?.parentID) continue
+                      if (info?.location?.directory) directory = info.location.directory
+                      if (typeof info?.title === "string" && info.title) prompt = info.title
+                    } catch {}
+                  }
+                  if (ctx.location?.directory && directory && directory !== ctx.location.directory) continue
+                  send({
+                    ...base,
+                    sessionID,
+                    directory,
+                    prompt,
+                    tool_name: event.type === "permission.asked" ? d.action : undefined,
+                    message: event.type === "form.created" ? (d.form?.title ?? d.form?.fields?.[0]?.title) : d.message,
+                  })
+                } catch {}
+              }
+            } catch {}
+          })()
+          return () => controller.abort()
+        }
+        let plugin = server
+        try {
+          await import("@opencode/plugin")
+          plugin = { id: "serverisland", setup }
+        } catch {}
+        export default plugin
+        """ + "\n"
         do {
-            try FileManager.default.createDirectory(at: opencodePlugin.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try js.write(to: opencodePlugin, atomically: true, encoding: .utf8)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try js.write(to: url, atomically: true, encoding: .utf8)
         } catch { return error.localizedDescription }
         return nil
     }

@@ -212,6 +212,8 @@ final class CostLedger {
     private(set) var entries: [CostEntry] = []
     private let url: URL
     private let persist: Bool
+    private var batchDepth = 0
+    private var batchDirty = false
 
     init(directory: URL? = nil, persist: Bool = true) {
         self.persist = persist
@@ -222,10 +224,28 @@ final class CostLedger {
         prune()
     }
 
+    /// 批处理：同一轮记账连续写入多条记录时，推迟到最外层退出时再做一次裁剪和落盘。
+    func performBatch<T>(_ body: () throws -> T) rethrows -> T {
+        batchDepth += 1
+        defer {
+            batchDepth -= 1
+            if batchDepth == 0 && batchDirty {
+                batchDirty = false
+                prune()
+                save()
+            }
+        }
+        return try body()
+    }
+
     /// 同一台机器的同一个编号只记一次（再记时覆盖）。
     func record(_ e: CostEntry) {
         entries.removeAll { $0.host == e.host && $0.id == e.id }
         entries.append(e)
+        if batchDepth > 0 {
+            batchDirty = true
+            return
+        }
         prune()
         save()
     }
@@ -235,6 +255,7 @@ final class CostLedger {
 
     func clear() {
         entries = []
+        batchDirty = false
         save()
     }
 

@@ -11,6 +11,8 @@ public static class SshHosts
     static readonly object Gate = new();
     static Dictionary<Guid, HostConfig> _hosts = [];
     static string _written = "";
+    static string _writtenPath = "";
+    static (DateTime MtimeUtc, long Length)? _writtenMeta;
     /// 自检 / 预览渲染时为 false：不能覆盖正在运行的 App 的配置文件。
     static bool _writes;
 
@@ -71,8 +73,9 @@ public static class SshHosts
     public static string Summary(HostConfig h)
     {
         if (!h.IsManual) return h.Alias;
-        var s = h.User.Trim().Length == 0 ? "" : h.User.Trim() + "@";
-        s += h.HostName.Trim();
+        var user = Clean(h.User);
+        var s = user.Length == 0 ? "" : user + "@";
+        s += Clean(h.HostName);
         if (h.Port is { } p && p != 22) s += ":" + p;
         return s;
     }
@@ -80,8 +83,8 @@ public static class SshHosts
     /// 手动地址拆成 (user, host)：允许直接写 user@host。
     public static (string User, string Host) SplitAddress(HostConfig h)
     {
-        var addr = h.HostName.Trim();
-        var user = h.User.Trim();
+        var addr = Clean(h.HostName);
+        var user = Clean(h.User);
         int at = addr.LastIndexOf('@');
         if (at >= 0)
         {
@@ -90,6 +93,8 @@ public static class SshHosts
         }
         return (user, addr);
     }
+
+    static string Clean(string v) => v.Trim().Replace("\r", "").Replace("\n", "");
 
     static string Upper(Guid g) => g.ToString("D").ToUpperInvariant();
 
@@ -106,9 +111,9 @@ public static class SshHosts
         foreach (var h in hosts.Where(NeedsPrivateConfig))
         {
             // 命令行上的 user@host 只按 host 部分匹配 Host 块
-            var name = Target(h);
+            var name = Clean(Target(h));
             if (!h.IsManual && name.LastIndexOf('@') is var at and >= 0) name = name[(at + 1)..];
-            if (!done.Add(name)) continue;
+            if (name.Length == 0 || !done.Add(name)) continue;
             sb.Append($"Host {name}\n");
             if (h.IsManual)
             {
@@ -116,7 +121,7 @@ public static class SshHosts
                 sb.Append($"  HostName {Quote(addr)}\n");
                 if (user.Length > 0) sb.Append($"  User {Quote(user)}\n");
                 if (h.Port is { } p && p > 0) sb.Append($"  Port {p}\n");
-                var key = h.IdentityFile.Trim();
+                var key = Clean(h.IdentityFile);
                 if (key.Length > 0)
                 {
                     sb.Append($"  IdentityFile {Quote(key)}\n");
@@ -144,32 +149,65 @@ public static class SshHosts
 
     public static string ShellQuote(string s) => "'" + s.Replace("'", "'\\''") + "'";
 
-    static string Quote(string v) => v.Contains(' ') || v.Contains('\t') ? "\"" + v.Replace("\"", "") + "\"" : v;
+    static string Quote(string v)
+    {
+        var clean = Clean(v);
+        return clean.Contains(' ') || clean.Contains('\t') ? "\"" + clean.Replace("\"", "") + "\"" : clean;
+    }
+
+    static (DateTime MtimeUtc, long Length)? FileMeta(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? (info.LastWriteTimeUtc, info.Length) : null;
+        }
+        catch { return null; }
+    }
 
     static void WriteIfNeeded()
     {
         // Windows 自带的 OpenSSH 不支持 ControlMaster，系统 ssh 在那里只按别名连接（手动 / 跳板机走内置 SSH）。
         if (!_writes || !OpenSshTransport.SupportsControlMaster) return;
-        var text = Render(_hosts.Values.OrderBy(h => Upper(h.Id), StringComparer.Ordinal), ConfigPath, OpenSshTransport.ControlPathFor);
-        if (text == _written) return;
+        var path = ConfigPath;
+        var text = Render(_hosts.Values.OrderBy(h => Upper(h.Id), StringComparer.Ordinal), path, OpenSshTransport.ControlPathFor);
+        if (text == _written && path == _writtenPath) return;
         try
         {
             OpenSshTransport.EnsureControlDirectory();
-            File.WriteAllText(ConfigPath, text);
-            File.SetUnixFileMode(ConfigPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, text);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.Move(tmp, path, true);
             _written = text;
+            _writtenPath = path;
+            _writtenMeta = FileMeta(path);
         }
         catch (Exception e) { DebugLog.Log("写 ssh 配置失败：" + e.Message); }
     }
 
-    /// /tmp 下的文件可能被系统清掉：每次用之前确认一下。
+    /// /tmp 下的文件可能被系统清掉：每次用之前先用轻量 FileInfo 核对，未变化则免整文件重读。
     public static void EnsureWritten()
     {
         lock (Gate)
         {
+            var path = ConfigPath;
+            if (_written.Length > 0 && _writtenPath == path && _writtenMeta is { } expected
+                && FileMeta(path) is { } actual && actual == expected)
+                return;
             string? current = null;
-            try { current = File.ReadAllText(ConfigPath); } catch { }
-            if (current != _written) _written = "";
+            try { current = File.ReadAllText(path); } catch { }
+            if (current != _written || _writtenPath != path)
+            {
+                _written = "";
+                _writtenPath = "";
+                _writtenMeta = null;
+            }
+            else
+            {
+                _writtenMeta = FileMeta(path);
+            }
             WriteIfNeeded();
         }
     }

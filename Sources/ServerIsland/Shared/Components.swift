@@ -196,14 +196,16 @@ struct IslandIconButton: View {
     var activeTint = Theme.mint
     var action: () -> Void
     @State private var hovering = false
+    @Environment(\.timelinePaused) private var timelinePaused
 
     var body: some View {
+        let rotating = spinning && !timelinePaused
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(active ? activeTint : (hovering ? Theme.text : Theme.secondary))
-                .rotationEffect(.degrees(spinning ? 360 : 0))
-                .animation(spinning ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: spinning)
+                .rotationEffect(.degrees(rotating ? 360 : 0))
+                .animation(rotating ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: rotating)
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(active ? activeTint.opacity(0.18) : (hovering ? Theme.surfaceStrong : Theme.surface)))
                 .contentShape(Circle())

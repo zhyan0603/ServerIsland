@@ -127,7 +127,7 @@ public sealed class App : Application
         };
         _tray = new TrayController(this, _engine, _store);
 
-        _engine.Changed += OnEngineChanged;
+        _engine.ChangedKind += OnEngineChanged;
         _store.Changed += OnStoreChanged;
         ApplyDisplayMode();
         // 外接副屏：没打开"外接副屏"时只是空转（每 3 秒看一眼设置）。
@@ -141,7 +141,7 @@ public sealed class App : Application
         _engine.DisplayLink.SetAgentIslandActive(_store.Settings.AgentIslandEnabled);
         _engine.DisplayLink.Start();
         _engine.Start();
-        desktop.Exit += (_, _) => { _logoTimer?.Dispose(); _store.SaveNow(); };
+        desktop.Exit += (_, _) => { _logoTimer?.Dispose(); _store.SaveNow(); DebugLog.Flush(); };
 
         if (Preview.UiSmoke.Directory != null) Preview.UiSmoke.Run(this, _engine, _store, _island);
 
@@ -196,17 +196,29 @@ public sealed class App : Application
     }
 
     bool _refreshQueued;
+    EngineChange _pendingChanges;
 
-    void OnEngineChanged()
+    void OnEngineChanged() => OnEngineChanged(EngineChange.All);
+
+    void OnEngineChanged(EngineChange kind)
     {
+        _pendingChanges |= kind;
         if (_refreshQueued) return;
         _refreshQueued = true;
         Dispatcher.UIThread.Post(() =>
         {
+            var changes = _pendingChanges;
+            _pendingChanges = EngineChange.None;
             _refreshQueued = false;
+            if (changes == EngineChange.RefreshState)
+            {
+                _island.UpdateRefreshSpinners();
+                Workbench?.UpdateRefreshSpinners();
+                return;
+            }
             _island.CheckStatusBarPopups();
             _island.RequestRebuild();
-            _pet?.Refresh();
+            if (_pet?.IsVisible == true) _pet.Refresh();
             _tray?.Update();
             _settings?.EngineChanged();
             Workbench?.RequestRebuild();
@@ -329,6 +341,7 @@ public sealed class App : Application
     public void Quit()
     {
         _store.SaveNow();
+        DebugLog.Flush();
         (ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown();
     }
 }

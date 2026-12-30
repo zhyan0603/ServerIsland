@@ -37,6 +37,12 @@ struct AgentIslandPage: View {
         self.sessionQuery = sessionQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         _localTab = State(initialValue: initialTab)
         _modelView = State(initialValue: initialShowPerf ? .perf : .usage)
+        let cached = engine.currentLocalAgentUsage
+        if cached.hasDashboard, let snap = cached.snapshot {
+            _localSnapshot = State(initialValue: snap)
+            _modelPrices = State(initialValue: cached.prices)
+            _loading = State(initialValue: false)
+        }
     }
 
     private var tab: Tab { externalTab?.wrappedValue ?? localTab }
@@ -158,17 +164,16 @@ struct AgentIslandPage: View {
             while !Task.isCancelled {
                 let force = manual
                 manual = false
-                engine.localAgentUsageRefreshing = true
-                let (result, prices) = await Task.detached(priority: .utility) {
-                    (AIUsage.sharedSnapshot(dashboard: true, force: force), AIUsage.modelPrices())
-                }.value
+                let cached = engine.currentLocalAgentUsage
+                let needsNetworkOrDisk = force || !cached.hasDashboard || cached.snapshot == nil
+                if needsNetworkOrDisk { engine.localAgentUsageRefreshing = true }
+                let (result, prices) = await engine.refreshLocalAgentUsage(dashboard: true, force: force)
                 if engine.agentRefreshNonce == nonce { engine.localAgentUsageRefreshing = false }
                 guard !Task.isCancelled else { return }
                 localSnapshot = result
                 modelPrices = prices
                 loading = false
-                engine.updateCachedTodayAgentTokens(local: result, prices: prices, updatedAt: Date())
-                try? await Task.sleep(for: .seconds(180))
+                try? await Task.sleep(for: .seconds(MonitorEngine.nextUsageDelay))
             }
         }
     }
@@ -186,9 +191,9 @@ struct AgentIslandPage: View {
             return local
         case .host(let id):
             guard let host = remotes.first(where: { $0.id == id }) else { return nil }
-            return AIUsage.remoteSnapshot(from: host.data.buckets, prices: prices)
+            return engine.cachedRemoteSnapshot(for: host.id, buckets: host.data.buckets, prices: prices)
         case .all:
-            let remoteSnapshots = remotes.map { AIUsage.remoteSnapshot(from: $0.data.buckets, prices: prices) }
+            let remoteSnapshots = remotes.map { engine.cachedRemoteSnapshot(for: $0.id, buckets: $0.data.buckets, prices: prices) }
             return AIUsage.mergedSnapshot(local: local, remotes: remoteSnapshots)
         }
     }
@@ -762,9 +767,9 @@ struct AgentIslandPage: View {
                                      activeTool: view.activeTool, wide: workbench && width >= 800, compact: compact)
                     if !view.tools.isEmpty || (!remotes.isEmpty && activeSource == .all) {
                         Rectangle().fill(Theme.hairline).frame(height: 1)
-                        let sources = sourceTotals(local: local, remotes: remotes, range: effectiveRange)
                         let showSources = breakdown == .bySource && !remotes.isEmpty && activeSource == .all
                         if showSources {
+                            let sources = sourceTotals(local: local, remotes: remotes, range: effectiveRange)
                             sourcesSection(sources, total: view.overallTotal, rangeLabel: rangeShort, hasSwitch: true)
                         } else {
                             toolsSection(view.tools, total: view.overallTotal, rangeLabel: rangeShort,
@@ -874,7 +879,7 @@ struct AgentIslandPage: View {
         }
         let palette = [Theme.cyan, Theme.mint, Theme.violet, Theme.amber]
         for (idx, host) in remotes.enumerated() {
-            let snap = AIUsage.remoteSnapshot(from: host.data.buckets, prices: modelPrices)
+            let snap = engine.cachedRemoteSnapshot(for: host.id, buckets: host.data.buckets, prices: modelPrices)
             let tok = (snap[remKey] as? [String: Any])?["tokens"] as? Int64 ?? 0
             out.append((.host(host.id), host.name, tok, palette[idx % palette.count]))
         }

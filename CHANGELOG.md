@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.8.3 — 2026-12-30
+
+- **Slurm queue counts**. Jobs now stay in the pending count when the scheduler includes a pipe character in the reason. Job names, elapsed time and time limits stay in their correct columns.
+- **GPUMD job status**. When accounting data is unavailable, a sparse `neighbor.out` or a step counter reset between runs no longer causes a false failure report.
+- **DeepSeek Harness** ([#13](https://github.com/zhyan0603/ServerIsland/pull/13)). AgentIsland tracks token usage and remote sessions for `dsh` and avoids counting cached sessions twice.
+- **Background work**. ServerIsland skips unchanged session files, batches history and billing writes, and pauses unnecessary Workbench and display timers. Windows and Linux update refresh indicators without rebuilding the entire panel.
+- **Reliability**. Improved SSH timeout handling, reconnects after sleep, and recovery from locked or incomplete log files. The macOS refresh button retains its original icon and animation.
+
 ## v0.8.2 — 2026-12-28
 
 - **AgentIsland master toggle, default priority & auto-switch control (macOS, Windows & Linux)**:

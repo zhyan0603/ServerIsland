@@ -72,18 +72,23 @@ enum AIUsage {
 
     // 面板、副屏和后台摘要共享短时快照。独立锁只在后台使用，显式刷新绕过缓存。
     private static let readLock = NSLock()
-    private static var recent: (at: Date, detail: Bool, value: [String: Any]?)?
+    private static var recent: (at: Date, detail: Bool, value: [String: Any]?, prices: [String: ModelPrice])?
     static func sharedSnapshot(dashboard: Bool, force: Bool = false) -> [String: Any]? {
+        sharedSnapshotWithPrices(dashboard: dashboard, force: force).snapshot
+    }
+
+    /// 一次获取共享快照与模型单价，避免相邻调用重复开库读取。
+    static func sharedSnapshotWithPrices(dashboard: Bool = false, force: Bool = false) -> (snapshot: [String: Any]?, prices: [String: ModelPrice]) {
         readLock.lock()
         defer { readLock.unlock() }
         let now = Date()
         if !force, let hit = recent, hit.detail || !dashboard,
            Calendar.current.isDate(hit.at, inSameDayAs: now), (0..<30).contains(now.timeIntervalSince(hit.at)) {
-            return hit.value
+            return (hit.value, hit.prices)
         }
-        let value = snapshot(now: now, dashboard: dashboard)
-        recent = (now, dashboard, value)
-        return value
+        let result = snapshotWithPrices(databasePath: databasePath, localHome: NSHomeDirectory(), now: now, dashboard: dashboard)
+        recent = (now, dashboard, result.snapshot, result.prices)
+        return result
     }
 
     /// 读一次，返回 `ai` 快照（CC Switch SQLite 优先，未经过代理的工具自动回退读本机只读会话日志）。
@@ -93,7 +98,13 @@ enum AIUsage {
 
     static func snapshot(databasePath dbPath: String, localHome: String?, now: Date = Date(),
                          dashboard: Bool = false, calendar: Calendar = .current) -> [String: Any]? {
+        snapshotWithPrices(databasePath: dbPath, localHome: localHome, now: now, dashboard: dashboard, calendar: calendar).snapshot
+    }
+
+    private static func snapshotWithPrices(databasePath dbPath: String, localHome: String?, now: Date = Date(),
+                                           dashboard: Bool = false, calendar: Calendar = .current) -> (snapshot: [String: Any]?, prices: [String: ModelPrice]) {
         let localRes = ccSwitchSnapshot(databasePath: dbPath, now: now, dashboard: dashboard, calendar: calendar)
+        let prices = localRes?.prices ?? (FileManager.default.isReadableFile(atPath: dbPath) ? modelPrices(databasePath: dbPath) : [:])
         let excluded: Set<String>
         if let local = localRes {
             let hidden = Set(local.visibility.filter { !$0.value }.map { canonicalTool($0.key) })
@@ -101,26 +112,27 @@ enum AIUsage {
         } else {
             excluded = []
         }
-        guard let localHome else { return localRes?.msg }
+        guard let localHome else { return (localRes?.msg, prices) }
         let directBuckets = collectLocalAgentBuckets(home: localHome, excluding: excluded, now: now, useCache: localHome == NSHomeDirectory())
-        if directBuckets.isEmpty { return localRes?.msg }
-        let directSnap = remoteSnapshot(from: directBuckets, now: now, calendar: calendar, prices: localRes?.prices ?? [:])
+        if directBuckets.isEmpty { return (localRes?.msg, prices) }
+        let directSnap = remoteSnapshot(from: directBuckets, now: now, calendar: calendar, prices: prices)
         var base = mergedSnapshot(local: localRes?.msg, remotes: [directSnap])
         if localRes == nil, var msg = base {
             // 无 CC Switch 时补齐 hours 与 month，供副屏使用。
             fillLocalFallbackSummary(&msg, buckets: directBuckets, now: now, calendar: calendar)
             base = msg
         }
-        return base
+        return (base, prices)
     }
 
     /// 读取本机 CC Switch 数据库里的模型单价表（供远端与本机直读模型估算费用）。
     static func modelPrices(databasePath dbPath: String = databasePath) -> [String: ModelPrice] {
         guard FileManager.default.isReadableFile(atPath: dbPath) else { return [:] }
-        if dbPath == databasePath {
-            let fp = ccSwitchFingerprint(databasePath: dbPath)
+        let isDefault = dbPath == databasePath
+        let fp = isDefault ? ccSwitchFingerprint(databasePath: dbPath) : nil
+        if isDefault, let fp {
             cacheLock.lock()
-            if let c = priceCache, let fp, c.key == fp, Date().timeIntervalSince(c.at) < 600 {
+            if let c = priceCache, c.key == fp, Date().timeIntervalSince(c.at) < 600 {
                 let p = c.prices
                 cacheLock.unlock()
                 return p
@@ -135,7 +147,7 @@ enum AIUsage {
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 2000)
         let prices = loadModelPrices(db)
-        if dbPath == databasePath, let fp = ccSwitchFingerprint(databasePath: dbPath) {
+        if isDefault, let fp {
             cacheLock.lock()
             priceCache = (fp, Date(), prices)
             cacheLock.unlock()
@@ -347,11 +359,13 @@ enum AIUsage {
         // CC Switch 写入新请求时，模型表和总数仍需来自同一批记录。
         guard !dashboard || sqlite3_exec(db, "BEGIN DEFERRED", nil, nil, nil) == SQLITE_OK else { return nil }
         let visibility = visibleApps(databasePath: dbPath)
-        let visibilityKey = visibility.keys.sorted().map { "\($0)=\(visibility[$0] == true)" }.joined(separator: ",")
+        let visKey = visibilityKey(for: visibility)
         let isDefaultDB = dbPath == databasePath
-        let fingerprint = (rows(db, "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM proxy_request_logs").first ?? []).joined(separator: "|")
-            + "|" + pricingFingerprint(db)
-            + "|" + String(Int(cal.startOfDay(for: now).timeIntervalSince1970)) + "|" + visibilityKey
+        let logFp = (rows(db, "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM proxy_request_logs").first ?? []).joined(separator: "|")
+        let pricingFp = pricingFingerprint(db)
+        // priceCache 使用与 modelPrices() 一致的 2 段指纹，避免命中失效。
+        let priceKey = logFp + "|" + pricingFp
+        let fingerprint = priceKey + "|" + String(Int(cal.startOfDay(for: now).timeIntervalSince1970)) + "|" + visKey
         if isDefaultDB {
             cacheLock.lock()
             if let c = cache[dashboard], c.key == fingerprint, now.timeIntervalSince(c.at) < 600 {
@@ -536,7 +550,7 @@ enum AIUsage {
         if isDefaultDB {
             cacheLock.lock()
             cache[dashboard] = (fingerprint, now, msg, proxiedTools, prices)
-            priceCache = (fingerprint, now, prices)
+            priceCache = (priceKey, now, prices)
             cacheLock.unlock()
         }
         return (msg, proxiedTools, visibility, prices)
@@ -706,6 +720,10 @@ enum AIUsage {
             }
         }
         return prices
+    }
+
+    private static func visibilityKey(for visibility: [String: Bool]) -> String {
+        visibility.keys.sorted().map { "\($0)=\(visibility[$0] == true)" }.joined(separator: ",")
     }
 
     private static func visibleApps(databasePath dbPath: String) -> [String: Bool] {
@@ -1396,28 +1414,105 @@ enum AIUsage {
         return nil
     }
 
-    private static func decompressZstd(path: String, zstdPath: String) -> Data? {
+    /// 64KB 分块流式按行读取，避免大日志文件整块载入内存。
+    private static func forEachLine(from handle: FileHandle, _ body: (Data) -> Void) -> Bool {
+        var pending = Data()
+        while true {
+            let chunk: Data
+            do {
+                guard let data = try handle.read(upToCount: 65536), !data.isEmpty else { break }
+                chunk = data
+            } catch { return false }
+            autoreleasepool {
+                var pos = chunk.startIndex
+                while let nl = chunk[pos...].firstIndex(of: 0x0A) {
+                    var line: Data
+                    if pending.isEmpty {
+                        line = Data(chunk[pos..<nl])
+                    } else {
+                        pending.append(chunk[pos..<nl])
+                        line = pending
+                        pending = Data()
+                    }
+                    if line.last == 0x0D { line.removeLast() }
+                    if !line.isEmpty { body(line) }
+                    pos = chunk.index(after: nl)
+                }
+                if pos < chunk.endIndex {
+                    pending.append(chunk[pos..<chunk.endIndex])
+                }
+            }
+        }
+        if !pending.isEmpty {
+            autoreleasepool {
+                if pending.last == 0x0D { pending.removeLast() }
+                if !pending.isEmpty { body(pending) }
+            }
+        }
+        return true
+    }
+
+    @discardableResult
+    private static func forEachLine(at url: URL, _ body: (Data) -> Void) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        return forEachLine(from: handle, body)
+    }
+
+    /// 流式解压 `.jsonl.zst/.zstd`，逐行回调；超时或解压异常返回 false，调用方丢弃半成品。
+    private static func streamZstdLines(at url: URL, zstdPath: String, _ onLine: (Data) -> Void) -> Bool {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: zstdPath)
-        proc.arguments = ["-dc", "--", path]
+        proc.arguments = ["-dc", "--", url.path]
         let outPipe = Pipe()
+        let errPipe = Pipe()
         proc.standardOutput = outPipe
-        proc.standardError = FileHandle.nullDevice
+        proc.standardError = errPipe
         do {
             try proc.run()
         } catch {
-            return nil
+            return false
         }
+        try? outPipe.fileHandleForWriting.close()
+        try? errPipe.fileHandleForWriting.close()
+
+        let timeoutLock = NSLock()
+        var timedOut = false
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         timer.schedule(deadline: .now() + 10)
         timer.setEventHandler {
-            if proc.isRunning { proc.terminate() }
+            timeoutLock.lock()
+            timedOut = true
+            timeoutLock.unlock()
+            if proc.isRunning {
+                proc.terminate()
+                let pid = proc.processIdentifier
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) {
+                    if proc.isRunning, pid > 0 { kill(pid, SIGKILL) }
+                }
+            }
         }
         timer.resume()
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+
+        let errGroup = DispatchGroup()
+        errGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            _ = try? errPipe.fileHandleForReading.readToEnd()
+            try? errPipe.fileHandleForReading.close()
+            errGroup.leave()
+        }
+
+        let complete = forEachLine(from: outPipe.fileHandleForReading, onLine)
+        try? outPipe.fileHandleForReading.close()
+
         proc.waitUntilExit()
         timer.cancel()
-        return proc.terminationStatus == 0 ? data : nil
+        _ = errGroup.wait(timeout: .now() + 1)
+
+        timeoutLock.lock()
+        let didTimeout = timedOut
+        timeoutLock.unlock()
+        return complete && !didTimeout && proc.terminationStatus == 0
     }
 
     private static func int64Any(_ dict: [String: Any], _ keys: [String]) -> Int64 {
@@ -1488,7 +1583,15 @@ enum AIUsage {
         }
 
         var visited = Set<String>()
-        func cachedOrParse(url: URL, wal: Bool = false, _ parse: () -> [RemoteAgentBucket]) -> [RemoteAgentBucket] {
+        // 读取出错时沿用上次完整结果，不更新签名，下次仍会重试。
+        func previousBuckets(_ path: String) -> [RemoteAgentBucket]? {
+            guard useCache else { return nil }
+            cacheLock.lock()
+            defer { cacheLock.unlock() }
+            return localFileCache[path]?.buckets
+        }
+
+        func cachedOrParse(url: URL, wal: Bool = false, _ parse: () -> [RemoteAgentBucket]?) -> [RemoteAgentBucket] {
             guard let s = sig(of: url, wal: wal) else { return [] }
             if useCache {
                 cacheLock.lock()
@@ -1499,7 +1602,7 @@ enum AIUsage {
                 }
                 cacheLock.unlock()
             }
-            let parsed = parse()
+            guard let parsed = parse() else { return previousBuckets(url.path) ?? [] }
             if useCache {
                 cacheLock.lock()
                 localFileCache[url.path] = (s, parsed)
@@ -1518,12 +1621,13 @@ enum AIUsage {
                 for dir in dirs {
                     let file = dir.appendingPathComponent(".system_generated/logs/transcript.jsonl")
                     out += cachedOrParse(url: file) {
-                        guard let data = try? Data(contentsOf: file) else { return [] }
                         var steps: [String: (hour: String, model: String, inT: Int64, outT: Int64, crT: Int64, cwT: Int64)] = [:]
-                        for (idxNo, line) in data.split(separator: 0x0A).enumerated() {
-                            guard let o = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                        var idxNo = 0
+                        guard forEachLine(at: file, { line in
+                            defer { idxNo += 1 }
+                            guard let o = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                                   (o["type"] as? String) == "PLANNER_RESPONSE",
-                                  let dt = parseISO(o["created_at"]), dt >= cutoff else { continue }
+                                  let dt = parseISO(o["created_at"]), dt >= cutoff else { return }
                             let key = (o["step_index"] as? Int).map(String.init) ?? "#\(idxNo)"
                             let model = (o["model"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                             steps[key] = (
@@ -1533,7 +1637,7 @@ enum AIUsage {
                                 (o["cache_read_tokens"] as? NSNumber)?.int64Value ?? 0,
                                 ((o["cache_write_tokens"] ?? o["cache_creation_tokens"]) as? NSNumber)?.int64Value ?? 0
                             )
-                        }
+                        }) else { return nil }
                         var map: [BKey: RemoteAgentBucket] = [:]
                         for s in steps.values {
                             let k = BKey(tool: "antigravity", hour: s.hour, model: s.model)
@@ -1554,16 +1658,17 @@ enum AIUsage {
                     guard let files = try? fm.contentsOfDirectory(at: proj, includingPropertiesForKeys: nil) else { continue }
                     for file in files where file.pathExtension == "jsonl" && !file.lastPathComponent.hasPrefix("agent-") {
                         out += cachedOrParse(url: file) {
-                            guard let data = try? Data(contentsOf: file) else { return [] }
                             var msgs: [String: (dt: Date, model: String, inT: Int64, outT: Int64, crT: Int64, cwT: Int64)] = [:]
-                            for (lineNo, line) in data.split(separator: 0x0A).enumerated() {
-                                guard let o = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                            var lineNo = 0
+                            guard forEachLine(at: file, { line in
+                                defer { lineNo += 1 }
+                                guard let o = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                                       (o["isSidechain"] as? Bool) != true,
                                       (o["type"] as? String) == "assistant",
                                       let msg = o["message"] as? [String: Any],
-                                      let dt = parseISO(o["timestamp"]) else { continue }
+                                      let dt = parseISO(o["timestamp"]) else { return }
                                 let model = (msg["model"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard model != "<synthetic>" else { continue }
+                                guard model != "<synthetic>" else { return }
                                 let u = msg["usage"] as? [String: Any] ?? [:]
                                 let mid = msg["id"] as? String ?? "__\(lineNo)"
                                 msgs[mid] = (
@@ -1573,7 +1678,7 @@ enum AIUsage {
                                     (u["cache_read_input_tokens"] as? NSNumber)?.int64Value ?? 0,
                                     (u["cache_creation_input_tokens"] as? NSNumber)?.int64Value ?? 0
                                 )
-                            }
+                            }) else { return nil }
                             var map: [BKey: RemoteAgentBucket] = [:]
                             for m in msgs.values where m.dt >= cutoff && (m.inT + m.outT + m.crT + m.cwT) > 0 {
                                 let hr = hourFmt.string(from: m.dt)
@@ -1601,7 +1706,7 @@ enum AIUsage {
                 guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
                 for file in files where file.pathExtension == "jsonl" && seenPaths.insert(file.path).inserted {
                     out += cachedOrParse(url: file) {
-                        guard let handle = try? FileHandle(forReadingFrom: file) else { return [] }
+                        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
                         defer { try? handle.close() }
                         var model = ""
                         var prev: (Int64, Int64, Int64) = (0, 0, 0)
@@ -1629,7 +1734,7 @@ enum AIUsage {
                             }
                         }
                         guard (try? handle.seek(toOffset: start)) != nil,
-                              let data = try? handle.readToEnd() else { return [] }
+                              let data = try? handle.readToEnd() else { return nil }
                         for line in data.split(separator: 0x0A) {
                             guard let o = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else { continue }
                             let t = o["type"] as? String ?? ""
@@ -1763,15 +1868,11 @@ enum AIUsage {
                                         }
                                         cacheLock.unlock()
                                     }
-                                    let rawData: Data? = compressed
-                                        ? zstdExe.flatMap { decompressZstd(path: file.path, zstdPath: $0) }
-                                        : (try? Data(contentsOf: file))
-                                    guard let rawData else { continue }
                                     var curModel = ""
                                     var map: [BKey: RemoteAgentBucket] = [:]
-                                    for line in rawData.split(separator: 0x0A) {
-                                        guard let o = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-                                              let t = o["type"] as? String else { continue }
+                                    let parseLine: (Data) -> Void = { line in
+                                        guard let o = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                                              let t = o["type"] as? String else { return }
                                         let d = o["data"] as? [String: Any]
                                         if t == "request/header" {
                                             if let cfg = (d?["header"] as? [String: Any])?["config"] as? [String: Any],
@@ -1791,7 +1892,7 @@ enum AIUsage {
                                             let outT = int64Any(u, ["outputTokens", "output_tokens"])
                                             let crT = int64Any(u, ["cacheReadTokens", "cache_read_tokens", "cache_read_input_tokens"])
                                             let cwT = int64Any(u, ["cacheWriteTokens", "cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens"])
-                                            guard (inT + outT + crT + cwT) > 0 else { continue }
+                                            guard (inT + outT + crT + cwT) > 0 else { return }
                                             let src = (d["message"] as? [String: Any])?["source"] as? [String: Any]
                                             let model = ((src?["model"] as? String) ?? (d["model"] as? String) ?? curModel)
                                                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1801,6 +1902,18 @@ enum AIUsage {
                                             b.calls += 1; b.inputTokens += inT; b.outputTokens += outT; b.cacheReadTokens += crT; b.cacheWriteTokens += cwT
                                             map[k] = b
                                         }
+                                    }
+                                    let ok: Bool
+                                    if compressed {
+                                        ok = zstdExe.map { streamZstdLines(at: file, zstdPath: $0, parseLine) } ?? false
+                                    } else {
+                                        ok = forEachLine(at: file, parseLine)
+                                    }
+                                    guard ok else {
+                                        guard let old = previousBuckets(file.path) else { continue }
+                                        out += old
+                                        parsedSessions.insert(sid)
+                                        break
                                     }
                                     let parsed = Array(map.values)
                                     if useCache {

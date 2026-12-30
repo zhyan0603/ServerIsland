@@ -73,28 +73,37 @@ public static partial class AIUsage
     const string Streamed = "l.latency_ms > l.first_token_ms AND l.first_token_ms > 0 AND l.output_tokens > 0";
 
     static readonly object ReadLock = new();
-    static (DateTime At, bool Detail, JsonObject? Value) _recent;
-    public static JsonObject? SharedSnapshot(bool dashboard, bool force = false)
+    static (DateTime At, bool Detail, JsonObject? Value, Dictionary<string, ModelPrice>? Prices) _recent;
+    public static JsonObject? SharedSnapshot(bool dashboard, bool force = false) =>
+        SharedSnapshotWithPrices(dashboard, force).Snapshot;
+
+    /// 一次获取共享快照与模型单价，避免相邻调用重复开库读取。
+    public static (JsonObject? Snapshot, Dictionary<string, ModelPrice> Prices) SharedSnapshotWithPrices(bool dashboard = false, bool force = false)
     {
         lock (ReadLock)
         {
             var now = DateTime.Now;
             if (!force && (_recent.Detail || !dashboard) && now.Date == _recent.At.Date &&
                 (now - _recent.At).TotalSeconds is >= 0 and < 30)
-                return _recent.Value?.DeepClone().AsObject();
-            var value = Snapshot(now, dashboard);
-            _recent = (now, dashboard, value?.DeepClone().AsObject());
-            return value;
+                return (_recent.Value?.DeepClone().AsObject(),
+                    _recent.Prices != null ? new Dictionary<string, ModelPrice>(_recent.Prices, StringComparer.Ordinal) : []);
+            var (value, prices) = SnapshotWithPrices(DatabasePath, AppPaths.Home, now, dashboard);
+            _recent = (now, dashboard, value?.DeepClone().AsObject(), new Dictionary<string, ModelPrice>(prices, StringComparer.Ordinal));
+            return (value, prices);
         }
     }
 
     public static JsonObject? Snapshot(DateTime? nowArg = null, bool dashboard = false) =>
         Snapshot(DatabasePath, AppPaths.Home, nowArg, dashboard);
 
-    public static JsonObject? Snapshot(string dbPath, string? localHome, DateTime? nowArg = null, bool dashboard = false)
+    public static JsonObject? Snapshot(string dbPath, string? localHome, DateTime? nowArg = null, bool dashboard = false) =>
+        SnapshotWithPrices(dbPath, localHome, nowArg, dashboard).Snapshot;
+
+    static (JsonObject? Snapshot, Dictionary<string, ModelPrice> Prices) SnapshotWithPrices(string dbPath, string? localHome, DateTime? nowArg = null, bool dashboard = false)
     {
         var now = nowArg ?? DateTime.Now;
         var cc = CcSwitchSnapshot(dbPath, now, dashboard);
+        var prices = cc?.Prices ?? (File.Exists(dbPath) ? ModelPrices(dbPath) : []);
         var excluded = new HashSet<string>(StringComparer.Ordinal);
         if (cc != null)
         {
@@ -102,13 +111,13 @@ public static partial class AIUsage
             foreach (var (k, v) in cc.Value.Visibility)
                 if (!v) excluded.Add(CanonicalTool(k));
         }
-        if (localHome == null) return cc?.Msg;
+        if (localHome == null) return (cc?.Msg, prices);
         var direct = CollectLocalAgentBuckets(localHome, excluded, now, useCache: localHome == AppPaths.Home);
-        if (direct.Count == 0) return cc?.Msg;
-        var directSnap = RemoteSnapshot(direct, now, prices: cc?.Prices);
+        if (direct.Count == 0) return (cc?.Msg, prices);
+        var directSnap = RemoteSnapshot(direct, now, prices: prices);
         var merged = MergedSnapshot(cc?.Msg, [directSnap]);
         if (cc == null && merged != null) FillLocalFallbackSummary(merged, direct, now);
-        return merged;
+        return (merged, prices);
     }
 
     public static Dictionary<string, ModelPrice> ModelPrices(string? dbPath = null)
@@ -345,10 +354,13 @@ public static partial class AIUsage
             // CC Switch 写入新请求时，模型表和总数仍需来自同一批记录。
             using var transaction = dashboard ? db.BeginTransaction(deferred: true) : null;
             var visibility = VisibleApps(dbPath);
-            var visibilityKey = string.Join(",", visibility.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value}"));
+            var visibilityKey = VisibilityKey(visibility);
             bool isDefault = dbPath == DatabasePath;
-            var fingerprint = string.Join("|", Rows(db, "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM proxy_request_logs").FirstOrDefault() ?? [])
-                + "|" + PricingFingerprint(db) + "|" + now.Date.Ticks + "|" + visibilityKey;
+            var logFp = string.Join("|", Rows(db, "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM proxy_request_logs").FirstOrDefault() ?? []);
+            var pricingFp = PricingFingerprint(db);
+            // _priceCache 使用与 ModelPrices() 一致的 2 段指纹，避免命中失效。
+            var priceKey = logFp + "|" + pricingFp;
+            var fingerprint = priceKey + "|" + now.Date.Ticks + "|" + visibilityKey;
             if (isDefault)
             {
                 lock (CacheLock)
@@ -538,7 +550,7 @@ public static partial class AIUsage
                 lock (CacheLock)
                 {
                     Cache[dashboard] = (fingerprint, now, (JsonObject)msg.DeepClone(), proxied, prices);
-                    _priceCache = (fingerprint, now, prices);
+                    _priceCache = (priceKey, now, new Dictionary<string, ModelPrice>(prices, StringComparer.Ordinal));
                 }
             return (msg, proxied, visibility, prices);
         }
@@ -548,6 +560,9 @@ public static partial class AIUsage
             return null;
         }
     }
+
+    static string VisibilityKey(Dictionary<string, bool> visibility) =>
+        string.Join(",", visibility.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value}"));
 
     static Dictionary<string, bool> VisibleApps(string dbPath)
     {
@@ -1375,7 +1390,8 @@ public static partial class AIUsage
         return null;
     }
 
-    static string? DecompressZstd(string path, string zstdPath)
+    /// 流式解压 `.jsonl.zst/.zstd`，逐行回调；超时或解压异常返回 false，调用方丢弃半成品。
+    static bool StreamZstdLines(string path, string zstdPath, Action<string> onLine)
     {
         try
         {
@@ -1389,18 +1405,32 @@ public static partial class AIUsage
             psi.ArgumentList.Add("--");
             psi.ArgumentList.Add(path);
             using var proc = Process.Start(psi);
-            if (proc == null) return null;
-            var outTask = proc.StandardOutput.ReadToEndAsync();
+            if (proc == null) return false;
             var errTask = proc.StandardError.ReadToEndAsync();
-            if (!proc.WaitForExit(10_000))
+            using var cts = new CancellationTokenSource(10_000);
+            int timedOut = 0;
+            using var reg = cts.Token.Register(() =>
             {
+                Interlocked.Exchange(ref timedOut, 1);
                 try { proc.Kill(entireProcessTree: true); } catch { }
-                return null;
+            });
+            try
+            {
+                while (proc.StandardOutput.ReadLine() is string line)
+                {
+                    if (Volatile.Read(ref timedOut) != 0) break;
+                    onLine(line);
+                }
             }
-            _ = errTask.GetAwaiter().GetResult();
-            return proc.ExitCode == 0 ? outTask.GetAwaiter().GetResult() : null;
+            catch
+            {
+                if (Volatile.Read(ref timedOut) == 0) return false;
+            }
+            bool exited = proc.WaitForExit(1000);
+            try { errTask.Wait(500); } catch { }
+            return Volatile.Read(ref timedOut) == 0 && exited && proc.ExitCode == 0;
         }
-        catch { return null; }
+        catch { return false; }
     }
 
     static long Int64Any(JsonElement obj, params string[] keys)
@@ -1471,6 +1501,13 @@ public static partial class AIUsage
         }
 
         var visited = new HashSet<string>();
+        // 读取出错时沿用上次完整结果，不更新签名，下次仍会重试。
+        List<RemoteAgentBucket>? PreviousBuckets(string path)
+        {
+            if (!useCache) return null;
+            lock (CacheLock) return LocalFileCache.GetValueOrDefault(path).Buckets;
+        }
+
         List<RemoteAgentBucket> CachedOrParse(string path, bool wal, Func<List<RemoteAgentBucket>> parse)
         {
             if (FileSig(path, wal) is not { } s) return [];
@@ -1480,7 +1517,12 @@ public static partial class AIUsage
                 lock (CacheLock)
                     if (LocalFileCache.TryGetValue(path, out var hit) && hit.Sig == s) return hit.Buckets;
             }
-            var parsed = parse();
+            List<RemoteAgentBucket> parsed;
+            try { parsed = parse(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                return PreviousBuckets(path) ?? [];
+            }
             if (useCache) lock (CacheLock) LocalFileCache[path] = (s, parsed);
             return parsed;
         }
@@ -1501,7 +1543,7 @@ public static partial class AIUsage
             {
                 var brain = Path.Combine(home, ".gemini", root, "brain");
                 if (!Directory.Exists(brain)) continue;
-                foreach (var dir in Directory.EnumerateDirectories(brain))
+                foreach (var dir in SafeEnumDirs(brain))
                 {
                     var file = Path.Combine(dir, ".system_generated", "logs", "transcript.jsonl");
                     collected.AddRange(CachedOrParse(file, false, () =>
@@ -1540,9 +1582,9 @@ public static partial class AIUsage
             var claudeRoot = Path.Combine(home, ".claude", "projects");
             if (Directory.Exists(claudeRoot))
             {
-                foreach (var proj in Directory.EnumerateDirectories(claudeRoot))
+                foreach (var proj in SafeEnumDirs(claudeRoot))
                 {
-                    foreach (var file in Directory.EnumerateFiles(proj, "*.jsonl"))
+                    foreach (var file in SafeEnumFiles(proj, "*.jsonl"))
                     {
                         if (Path.GetFileName(file).StartsWith("agent-", StringComparison.Ordinal)) continue;
                         collected.AddRange(CachedOrParse(file, false, () =>
@@ -1596,7 +1638,7 @@ public static partial class AIUsage
                     var dir = Path.Combine(codexRoot, d.ToString("yyyy", CultureInfo.InvariantCulture),
                         d.ToString("MM", CultureInfo.InvariantCulture), d.ToString("dd", CultureInfo.InvariantCulture));
                     if (!Directory.Exists(dir)) continue;
-                    foreach (var file in Directory.EnumerateFiles(dir, "*.jsonl"))
+                    foreach (var file in SafeEnumFiles(dir, "*.jsonl"))
                     {
                         if (!seen.Add(file)) continue;
                         collected.AddRange(CachedOrParse(file, false, () =>
@@ -1605,9 +1647,8 @@ public static partial class AIUsage
                             long prevI = 0, prevC = 0, prevO = 0;
                             var map = new Dictionary<(string, string), RemoteAgentBucket>();
                             // 只从完整行边界续读，文件截断、轮转时重新累计。
-                            try
+                            using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                             {
-                                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                                 int Edge(long offset)
                                 {
                                     int count = (int)Math.Min(offset, 256);
@@ -1673,8 +1714,6 @@ public static partial class AIUsage
                                 }
                                 return [.. map.Values];
                             }
-                            catch (IOException) { return []; }
-                            catch (UnauthorizedAccessException) { return []; }
                         }));
                     }
                 }
@@ -1760,12 +1799,12 @@ public static partial class AIUsage
                     var sessionsRoot = Path.Combine(dshRoot, "sessions");
                     if (Directory.Exists(sessionsRoot))
                     {
-                        foreach (var ws in Directory.EnumerateDirectories(sessionsRoot))
+                        foreach (var ws in SafeEnumDirs(sessionsRoot))
                         {
-                            foreach (var sessDir in Directory.EnumerateDirectories(ws))
+                            foreach (var sessDir in SafeEnumDirs(ws))
                             {
                                 var sid = Path.GetFileName(sessDir);
-                                var candidates = Directory.EnumerateFiles(sessDir)
+                                var candidates = SafeEnumFiles(sessDir)
                                     .Where(f =>
                                     {
                                         var n = Path.GetFileName(f);
@@ -1796,22 +1835,11 @@ public static partial class AIUsage
                                                 break;
                                             }
                                     }
-                                    IEnumerable<string>? lines = null;
-                                    if (compressed)
-                                    {
-                                        var text = DecompressZstd(file, zstdExe!);
-                                        if (text != null) lines = text.Split('\n');
-                                    }
-                                    else
-                                    {
-                                        try { lines = File.ReadLines(file); } catch { lines = null; }
-                                    }
-                                    if (lines == null) continue;
                                     string curModel = "";
                                     var map = new Dictionary<(string, string), RemoteAgentBucket>();
-                                    foreach (var raw in lines)
+                                    void ParseLine(string raw)
                                     {
-                                        if (string.IsNullOrWhiteSpace(raw)) continue;
+                                        if (string.IsNullOrWhiteSpace(raw)) return;
                                         try
                                         {
                                             using var doc = JsonDocument.Parse(raw);
@@ -1839,7 +1867,7 @@ public static partial class AIUsage
                                                 long outT = Int64Any(u, "outputTokens", "output_tokens");
                                                 long crT = Int64Any(u, "cacheReadTokens", "cache_read_tokens", "cache_read_input_tokens");
                                                 long cwT = Int64Any(u, "cacheWriteTokens", "cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens");
-                                                if (inT + outT + crT + cwT <= 0) continue;
+                                                if (inT + outT + crT + cwT <= 0) return;
                                                 string model = "";
                                                 if (d.TryGetProperty("message", out var msgObj) && msgObj.ValueKind == JsonValueKind.Object
                                                     && msgObj.TryGetProperty("source", out var srcObj) && srcObj.ValueKind == JsonValueKind.Object
@@ -1853,6 +1881,27 @@ public static partial class AIUsage
                                             }
                                         }
                                         catch { }
+                                    }
+                                    bool complete;
+                                    if (compressed) complete = StreamZstdLines(file, zstdExe!, ParseLine);
+                                    else
+                                    {
+                                        try
+                                        {
+                                            foreach (var raw in ReadLinesSafe(file)) ParseLine(raw);
+                                            complete = true;
+                                        }
+                                        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                                        {
+                                            complete = false;
+                                        }
+                                    }
+                                    if (!complete)
+                                    {
+                                        if (PreviousBuckets(file) is not { } old) continue;
+                                        collected.AddRange(old);
+                                        parsedSessions.Add(sid);
+                                        break;
                                     }
                                     var parsed = map.Values.ToList();
                                     if (useCache) lock (CacheLock) LocalFileCache[file] = (s, parsed);
@@ -1869,7 +1918,7 @@ public static partial class AIUsage
                     var projDir = Path.Combine(dshRoot, "storages", "session_projcache", "sessions");
                     if (Directory.Exists(projDir))
                     {
-                        foreach (var file in Directory.EnumerateFiles(projDir, "*.json"))
+                        foreach (var file in SafeEnumFiles(projDir, "*.json"))
                         {
                             var sid = Path.GetFileNameWithoutExtension(file);
                             if (parsedSessions.Contains(sid)) continue;
@@ -1944,9 +1993,58 @@ public static partial class AIUsage
         return [.. merged.Values];
     }
 
+    static IEnumerable<string> SafeEnumDirs(string path)
+    {
+        IEnumerator<string> en;
+        try { en = Directory.EnumerateDirectories(path).GetEnumerator(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or DirectoryNotFoundException or System.Security.SecurityException)
+        { yield break; }
+        using (en)
+        {
+            while (true)
+            {
+                string current;
+                try
+                {
+                    if (!en.MoveNext()) yield break;
+                    current = en.Current;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or DirectoryNotFoundException or System.Security.SecurityException)
+                { yield break; }
+                yield return current;
+            }
+        }
+    }
+
+    static IEnumerable<string> SafeEnumFiles(string path, string pattern = "*")
+    {
+        IEnumerator<string> en;
+        try { en = Directory.EnumerateFiles(path, pattern).GetEnumerator(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or DirectoryNotFoundException or System.Security.SecurityException)
+        { yield break; }
+        using (en)
+        {
+            while (true)
+            {
+                string current;
+                try
+                {
+                    if (!en.MoveNext()) yield break;
+                    current = en.Current;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or DirectoryNotFoundException or System.Security.SecurityException)
+                { yield break; }
+                yield return current;
+            }
+        }
+    }
+
+    // 保留共享读写，I/O 失败由调用方处理，避免把半份日志当成正常 EOF。
     static IEnumerable<string> ReadLinesSafe(string path)
     {
-        try { return File.ReadLines(path); } catch { return []; }
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var sr = new StreamReader(fs, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        while (sr.ReadLine() is string line) yield return line;
     }
 
     static void FillLocalFallbackSummary(JsonObject msg, List<RemoteAgentBucket> buckets, DateTime now)

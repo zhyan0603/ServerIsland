@@ -5,6 +5,19 @@ namespace ServerIsland.Core;
 
 public enum PetMood { Idle, Working, Waiting, Happy, Sad, Worried, Training, Sprint, Wave, Sparkle, Bubble, Sprout, Flower, Music, Coffee, Moon, LongTraining }
 
+[Flags]
+public enum EngineChange
+{
+    None = 0,
+    RefreshState = 1,
+    Data = 2,
+    Event = 4,
+    History = 8,
+    Agents = 16,
+    Config = 32,
+    All = ~0,
+}
+
 /// 负责按间隔轮询每台服务器、合并结果、识别"任务完成 / 失败 / 开始"等事件。
 /// 和 Swift 版一样只在界面线程上使用：异步操作 await 之后会回到界面线程（命令行模式下没有界面线程，也按顺序执行）。
 public sealed partial class MonitorEngine
@@ -28,12 +41,14 @@ public sealed partial class MonitorEngine
 
     /// 状态变化（快照、提示、登录中）。界面据此重绘。
     public event Action? Changed;
+    public event Action<EngineChange>? ChangedKind;
     /// 每条提醒（静音的除外）。界面据此发系统通知。
     public event Action<IslandEvent>? EventEmitted;
     /// 播放提示音：kind = success / failure / warning。
     public Action<string, double>? PlaySound;
 
     readonly Dictionary<Guid, CancellationTokenSource> _loops = [];
+    readonly Dictionary<Guid, int> _pollGeneration = [];
     readonly Dictionary<Guid, HostConfig> _runningConfig = [];
     readonly Dictionary<Guid, Parsers.CPUSample> _cpuSamples = [];
     readonly Dictionary<Guid, int> _failures = [];
@@ -121,14 +136,18 @@ public sealed partial class MonitorEngine
         Demo = demo;
         Ssh = ssh ?? SshCommon.Create(store.Settings.SshBackend);
         History = history ?? new HistoryStore(persist: !demo && store.Persist);
-        History.Changed += () => { HistoryVersion++; NotifyChanged(); };
+        History.Changed += () => { HistoryVersion++; NotifyChanged(EngineChange.History); };
         Costs = new CostLedger(persist: !demo && store.Persist);
         PhonePush = new PhonePush(store, demo);
         _context = SynchronizationContext.Current;
         Store.Changed += Sync;
     }
 
-    void NotifyChanged() => Changed?.Invoke();
+    void NotifyChanged(EngineChange kind = EngineChange.Data)
+    {
+        ChangedKind?.Invoke(kind);
+        Changed?.Invoke();
+    }
 
     /// SSH 实现改变后重建连接。
     public void SetSshBackend(SshBackend backend)
@@ -147,7 +166,16 @@ public sealed partial class MonitorEngine
     // MARK: - 生命周期
 
     System.Text.Json.Nodes.JsonObject? _cachedLocalAgentSnap;
+    bool _cachedLocalHasDashboard;
+    DateTime _cachedLocalUpdatedAt = DateTime.MinValue;
     Dictionary<string, AIUsage.ModelPrice>? _cachedModelPrices;
+    int _cachedPricesVersion;
+    (Task<(System.Text.Json.Nodes.JsonObject? Snapshot, Dictionary<string, AIUsage.ModelPrice> Prices)> Task, bool Dashboard, bool Forced)? _localUsageInFlight;
+    readonly Dictionary<Guid, int> _remoteBucketsVersion = [];
+    sealed record RemoteSnapCacheEntry(int BucketsVersion, int PricesVersion, long HourBucket, string TzId, System.Text.Json.Nodes.JsonObject Snapshot);
+    readonly Dictionary<Guid, RemoteSnapCacheEntry> _remoteSnapCache = [];
+    int _remoteSessionsVersion;
+    (int RemoteVer, int LocalSig, DateTime NextDecay, List<AgentSession> List)? _cachedAllSessions;
     CancellationTokenSource? _agentSummaryCts;
 
     public void Start()
@@ -202,49 +230,126 @@ public sealed partial class MonitorEngine
             _agentSummaryCts?.Cancel();
             _agentSummaryCts = null;
             _cachedLocalAgentSnap = null;
+            _cachedLocalHasDashboard = false;
+            _cachedLocalUpdatedAt = DateTime.MinValue;
+            _remoteSnapCache.Clear();
             _sessionSamples.Clear();
             if (CachedTodayAgentTokens != null)
             {
                 CachedTodayAgentTokens = null;
-                NotifyChanged();
+                NotifyChanged(EngineChange.Agents);
             }
             return;
         }
         if (Demo || NoNetwork || !Store.Persist || _agentSummaryCts != null) return;
         var cts = _agentSummaryCts = new CancellationTokenSource();
         var ct = cts.Token;
-        _ = Task.Run(async () =>
+        _ = LoopSummaryAsync();
+        async Task LoopSummaryAsync()
         {
             while (!ct.IsCancellationRequested)
             {
-                var (local, prices) = (AIUsage.SharedSnapshot(dashboard: false), AIUsage.ModelPrices());
-                void Apply()
+                try
                 {
-                    if (!ct.IsCancellationRequested && Store.Settings.AgentIslandEnabled)
-                        UpdateCachedTodayAgentTokens(local, prices);
+                    await RefreshLocalAgentUsageAsync(dashboard: false);
                 }
-                if (_context != null) _context.Post(_ => Apply(), null);
-                else Apply();
-                try { await Task.Delay(TimeSpan.FromSeconds(180), ct); }
+                catch (Exception e)
+                {
+                    DebugLog.Log("AI 用量：" + e.Message);
+                }
+                var now = DateTime.Now;
+                var remaining = (now.Date.AddDays(1) - now).TotalSeconds;
+                try { await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(remaining, 1, 180)), ct); }
                 catch (OperationCanceledException) { return; }
             }
-        }, ct);
+        }
+    }
+
+    public (System.Text.Json.Nodes.JsonObject? Snapshot, Dictionary<string, AIUsage.ModelPrice> Prices, bool HasDashboard, DateTime? UpdatedAt) CurrentLocalAgentUsage =>
+        _cachedLocalUpdatedAt.ToLocalTime().Date == DateTime.Today
+            ? (_cachedLocalAgentSnap, _cachedModelPrices ?? [], _cachedLocalHasDashboard, _cachedLocalUpdatedAt)
+            : (null, _cachedModelPrices ?? [], false, null);
+
+    static bool SamePrices(Dictionary<string, AIUsage.ModelPrice>? a, Dictionary<string, AIUsage.ModelPrice> b)
+    {
+        if (a == null || a.Count != b.Count) return false;
+        foreach (var (k, v) in b)
+            if (!a.TryGetValue(k, out var ov) || !ov.Equals(v)) return false;
+        return true;
+    }
+
+    /// 统一协调本机 AI 用量采样（后台摘要、AgentIsland 页面、副屏共用同一份缓存与进行中任务）。
+    public async Task<(System.Text.Json.Nodes.JsonObject? Snapshot, Dictionary<string, AIUsage.ModelPrice> Prices)> RefreshLocalAgentUsageAsync(bool dashboard, bool force = false)
+    {
+        if (Demo || NoNetwork) return (DemoData.AgentUsage, []);
+        var now = DateTime.UtcNow;
+        if (!force && CurrentLocalAgentUsage.Snapshot != null && (now - _cachedLocalUpdatedAt).TotalSeconds is >= 0 and < 175 && (!dashboard || _cachedLocalHasDashboard))
+            return (_cachedLocalAgentSnap, _cachedModelPrices ?? []);
+        if (_localUsageInFlight is { } inflight && (!dashboard || inflight.Dashboard) && (!force || inflight.Forced))
+            return await inflight.Task;
+
+        bool wantDash = dashboard || (DisplayLink?.IsConnected == true);
+        var task = Task.Run(() => AIUsage.SharedSnapshotWithPrices(dashboard: wantDash, force: force));
+        _localUsageInFlight = (task, wantDash, force);
+        try
+        {
+            var res = await task;
+            if (_localUsageInFlight?.Task != task) return res;
+            _cachedLocalAgentSnap = res.Snapshot;
+            _cachedLocalHasDashboard = wantDash;
+            _cachedLocalUpdatedAt = now;
+            if (!SamePrices(_cachedModelPrices, res.Prices))
+            {
+                _cachedModelPrices = res.Prices;
+                _cachedPricesVersion++;
+            }
+            if (Store.Settings.AgentIslandEnabled)
+                UpdateCachedTodayAgentTokens(res.Snapshot, res.Prices);
+            return (res.Snapshot, _cachedModelPrices ?? res.Prices);
+        }
+        finally
+        {
+            if (_localUsageInFlight?.Task == task) _localUsageInFlight = null;
+        }
+    }
+
+    /// 按主机缓存远端 AI 用量聚合结果（仅在 buckets、单价、小时或时区改变时重算）。
+    public System.Text.Json.Nodes.JsonObject CachedRemoteSnapshot(Guid hostId, IReadOnlyList<RemoteAgentBucket> buckets,
+        IReadOnlyDictionary<string, AIUsage.ModelPrice>? prices = null)
+    {
+        var usePrices = prices ?? _cachedModelPrices;
+        bool canCache = prices == null || ReferenceEquals(prices, _cachedModelPrices);
+        int bVer = _remoteBucketsVersion.GetValueOrDefault(hostId);
+        long hour = DateTime.Now.Ticks / TimeSpan.TicksPerHour;
+        var tz = TimeZoneInfo.Local.Id;
+        if (canCache && _remoteSnapCache.TryGetValue(hostId, out var c)
+            && c.BucketsVersion == bVer && c.PricesVersion == _cachedPricesVersion
+            && c.HourBucket == hour && c.TzId == tz)
+            return c.Snapshot;
+        var snap = AIUsage.RemoteSnapshot(buckets, prices: usePrices);
+        if (canCache)
+            _remoteSnapCache[hostId] = new RemoteSnapCacheEntry(bVer, _cachedPricesVersion, hour, tz, snap);
+        return snap;
     }
 
     public void UpdateCachedTodayAgentTokens(System.Text.Json.Nodes.JsonObject? local = null,
         Dictionary<string, AIUsage.ModelPrice>? prices = null, bool useStoredLocal = false)
     {
-        var resolvedLocal = useStoredLocal ? _cachedLocalAgentSnap : local;
+        var resolvedLocal = useStoredLocal ? CurrentLocalAgentUsage.Snapshot : local;
         if (!useStoredLocal) _cachedLocalAgentSnap = local;
-        if (prices != null) _cachedModelPrices = prices;
-        var remSnaps = RemoteAgentHosts.Select(r => AIUsage.RemoteSnapshot(r.Data.Buckets, prices: _cachedModelPrices)).ToList();
+        if (prices != null && !SamePrices(_cachedModelPrices, prices))
+        {
+            _cachedModelPrices = prices;
+            _cachedPricesVersion++;
+        }
+        var remSnaps = RemoteAgentHosts.Select(r => CachedRemoteSnapshot(r.Id, r.Data.Buckets)).ToList();
         var merged = AIUsage.MergedSnapshot(resolvedLocal, remSnaps);
         var next = merged?["today"]?["tokens"]?.GetValue<long>() ?? 0;
         if (!Demo && !NoNetwork) CheckUsageAlerts(merged);
         if (CachedTodayAgentTokens != next)
         {
             CachedTodayAgentTokens = next;
-            NotifyChanged();
+            NotifyChanged(EngineChange.Agents);
         }
     }
 
@@ -259,6 +364,7 @@ public sealed partial class MonitorEngine
             if ((now - last).TotalSeconds > 30)
             {
                 DebugLog.Log("系统已唤醒（时钟跳变）");
+                Ssh.DropAll();
                 // 网络恢复需要一点时间。
                 await Task.Delay(TimeSpan.FromSeconds(4));
                 foreach (var host in Store.Settings.Hosts.Where(h => h.Enabled && AutoPolls(h))) Restart(host, pollNow: true);
@@ -276,7 +382,8 @@ public sealed partial class MonitorEngine
         var cts = _syncDebounce = new CancellationTokenSource();
         try { await Task.Delay(_loops.Count == 0 ? 0 : 1200, cts.Token); }
         catch (OperationCanceledException) { return; }
-        SyncNow();
+        try { SyncNow(); }
+        catch (Exception e) { DebugLog.Log("Sync 异常：" + e.Message); }
     }
 
     bool? _lastAutoRefresh;
@@ -295,31 +402,37 @@ public sealed partial class MonitorEngine
     /// 运行中各机器的跳板机链（跳板机的连接设置变了，经它跳转的机器也要重连）。
     readonly Dictionary<Guid, string> _runningChain = [];
 
-    string ChainKey(HostConfig h)
-    {
-        var all = Store.Settings.Hosts.GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First());
-        return string.Join(";", Core.Ssh.SshHosts.Chain(h, all).Select(j =>
+    static string ChainKey(HostConfig h, Dictionary<Guid, HostConfig> all) =>
+        string.Join(";", Core.Ssh.SshHosts.Chain(h, all).Select(j =>
             string.Join("|", j.Id, j.Alias, j.HostName, j.User, j.Port, j.IdentityFile, j.JumpHostID, j.Auth)));
-    }
 
     public void SyncNow()
     {
+        var allHostsById = Store.Settings.Hosts.GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First());
         var hosts = Store.Settings.Hosts.Where(h => h.Enabled).ToList();
         var ids = hosts.Select(h => h.Id).ToHashSet();
         foreach (var id in _loops.Keys.Where(k => !ids.Contains(k)).ToList())
         {
             _loops[id].Cancel();
             _loops.Remove(id);
+            _pollGeneration.Remove(id);
             _runningConfig.Remove(id);
             Snapshots.Remove(id);
             _agentFileCache.Remove(id);
+            _remoteBucketsVersion.Remove(id);
+            _remoteSnapCache.Remove(id);
+            _remoteSessionsVersion++;
             _diskAlerted.Remove(id);
         }
         foreach (var id in _runningConfig.Keys.Where(k => !ids.Contains(k)).ToList())
         {
+            _pollGeneration.Remove(id);
             _runningConfig.Remove(id);
             Snapshots.Remove(id);
             _agentFileCache.Remove(id);
+            _remoteBucketsVersion.Remove(id);
+            _remoteSnapCache.Remove(id);
+            _remoteSessionsVersion++;
             _diskAlerted.Remove(id);
         }
         // 全局开关 / 默认间隔变化：重新安排所有机器（打开自动刷新时立刻刷一次）。
@@ -334,7 +447,7 @@ public sealed partial class MonitorEngine
             // 首次启动：暂停的机器完全不连接，直到用户手动刷新。
             if (!_runningConfig.TryGetValue(host.Id, out var old)) { Restart(host, pollNow: !host.Paused); continue; }
             // 只改了名称 / 静音 / 取消权限时不需要重新连接。
-            var chain = ChainKey(host);
+            var chain = ChainKey(host, allHostsById);
             bool chainChanged = _runningChain.TryGetValue(host.Id, out var oldChain) && oldChain != chain;
             _runningChain[host.Id] = chain;
             if (Normalized(old) != Normalized(host) || chainChanged) Restart(host, pollNow: !host.Paused);
@@ -342,7 +455,7 @@ public sealed partial class MonitorEngine
             else if (globalChanged) Restart(host, pollNow: turnedOn && !host.Paused);
             else _runningConfig[host.Id] = host.Clone();
         }
-        NotifyChanged();
+        NotifyChanged(EngineChange.Config);
     }
 
     /// 刷新全部（不包括已暂停的机器；暂停的机器只能在它自己的卡片上手动刷新）。
@@ -401,12 +514,19 @@ public sealed partial class MonitorEngine
     void Restart(HostConfig host, bool pollNow)
     {
         if (_loops.Remove(host.Id, out var old)) old.Cancel();
+        _pollGeneration[host.Id] = _pollGeneration.GetValueOrDefault(host.Id) + 1;
         var cfg = host.Clone();
         _runningConfig[host.Id] = cfg;
         _failures[host.Id] = 0;
         _diskCheckedAt.Remove(host.Id);
         if (!Snapshots.ContainsKey(host.Id)) Snapshots[host.Id] = new HostSnapshot();
         bool auto = AutoPolls(cfg);
+        // 暂停或延后下一轮时，旧轮询已失去清除刷新状态的权限。
+        if (!pollNow && Snapshots[host.Id].IsRefreshing)
+        {
+            Snapshots[host.Id].IsRefreshing = false;
+            NotifyChanged(EngineChange.RefreshState);
+        }
         if (!pollNow && !auto)
         {
             DebugLog.Log($"[{host.DisplayName}] " + (host.Paused ? "已暂停自动刷新" : "全局为仅手动刷新"));
@@ -423,7 +543,22 @@ public sealed partial class MonitorEngine
         bool first = true;
         while (!ct.IsCancellationRequested)
         {
-            if (!first || pollNow) await PollOnce(id, ct);
+            if (!first || pollNow)
+            {
+                try { await PollOnce(id, ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+                catch (Exception e)
+                {
+                    _failures[id] = _failures.GetValueOrDefault(id) + 1;
+                    if (Snapshots.TryGetValue(id, out var cur))
+                    {
+                        cur.IsRefreshing = false;
+                        cur.Health = HostHealth.Error(e.Message.Prefix(120));
+                        NotifyChanged();
+                    }
+                    DebugLog.Log($"[{_runningConfig.GetValueOrDefault(id)?.DisplayName ?? id.ToString()}] 轮询异常：{e.Message}");
+                }
+            }
             first = false;
             // 暂停 / 仅手动刷新：刷完这一次就停。
             if (!_runningConfig.TryGetValue(id, out var h) || !AutoPolls(h) || ct.IsCancellationRequested) return;
@@ -451,7 +586,13 @@ public sealed partial class MonitorEngine
         if (Demo && DemoData.IsDemoHost(host)) { ApplyDemo(host); return; }
         // 渲染预览图时不连接任何真实服务器（虚构的主机用 SetSnapshot 给定状态）。
         if (NoNetwork) return;
-        if (Snapshots.TryGetValue(id, out var cur)) { cur.IsRefreshing = true; NotifyChanged(); }
+        int gen = _pollGeneration.GetValueOrDefault(id) + 1;
+        _pollGeneration[id] = gen;
+        if (Snapshots.TryGetValue(id, out var cur) && !cur.IsRefreshing)
+        {
+            cur.IsRefreshing = true;
+            NotifyChanged(EngineChange.RefreshState);
+        }
         var rules = System.Text.Json.JsonSerializer.Serialize(ProgressRule.Active, Json.Options);
         if (rules != _appCacheRules) { _appCache.Clear(); _appCacheRules = rules; }
         var signatures = (_appCache.GetValueOrDefault(id) ?? []).Where(kv => kv.Value.Signature != null)
@@ -470,7 +611,11 @@ public sealed partial class MonitorEngine
         var result = await Run(host, RemoteScript.Build(scriptHost, signatures, withDisk, AllocQuery(host), agentSigs));
         if (ct.IsCancellationRequested)
         {
-            if (Snapshots.TryGetValue(id, out var s0)) { s0.IsRefreshing = false; NotifyChanged(); }
+            if (_pollGeneration.GetValueOrDefault(id) == gen && Snapshots.TryGetValue(id, out var s0) && s0.IsRefreshing)
+            {
+                s0.IsRefreshing = false;
+                NotifyChanged(EngineChange.RefreshState);
+            }
             return;
         }
 
@@ -524,6 +669,11 @@ public sealed partial class MonitorEngine
         snap.Latency = latency;
         snap.LastUpdate = DateTime.Now;
         snap.Health = HostHealth.Ok;
+        // 发布快照前同步更新版本，避免等待作业结算期间命中上一轮缓存。
+        bool bucketsChanged = !SameRemoteBuckets(snap.RemoteAgents?.Buckets, previous.RemoteAgents?.Buckets);
+        bool sessionsChanged = !SameRemoteSessions(snap.RemoteAgents?.Sessions, previous.RemoteAgents?.Sessions);
+        if (bucketsChanged) _remoteBucketsVersion[id] = _remoteBucketsVersion.GetValueOrDefault(id) + 1;
+        if (sessionsChanged) _remoteSessionsVersion++;
         Snapshots[id] = snap;
         NotifyChanged();
         DebugLog.Log($"[{host.DisplayName}] 轮询成功 {latency:0.00}s：运行 {snap.RunningCount} 排队 {snap.PendingCount}"
@@ -532,9 +682,9 @@ public sealed partial class MonitorEngine
         if (host.ReadRemoteAgents && Store.Settings.WantsRemoteAgents)
         {
             CheckRemoteAgents(host, previous, snap);
-            if (Store.Settings.AgentIslandEnabled)
+            if (Store.Settings.AgentIslandEnabled && (bucketsChanged || CachedTodayAgentTokens == null))
                 UpdateCachedTodayAgentTokens(useStoredLocal: true);
-            if (!SameRemoteSessions(snap.RemoteAgents?.Sessions, previous.RemoteAgents?.Sessions))
+            if (sessionsChanged)
                 DisplayLink?.SendAgents();
         }
         // 关注的任务结束后自动取消关注（在提醒发出之后；列表没读全时不动）
@@ -597,31 +747,35 @@ public sealed partial class MonitorEngine
     internal void RecordEndedWhileAway(HostConfig host, List<HistoryStore.ActiveJob> gone, Dictionary<string, SacctFinal> finals,
                                        Dictionary<string, JobAlloc>? allocs = null)
     {
-        foreach (var j in Enumerable.Reverse(gone))
+        using (History.BeginBatch())
+        using (Costs.BeginBatch())
         {
-            var f = finals.GetValueOrDefault(j.Id);
-            // 数组的主编号在 sacct 里没有单独一行，按元素统计
-            var elems = finals.Where(kv => kv.Key.StartsWith(j.Id + "_", StringComparison.Ordinal) && !kv.Key.Contains('['))
-                .Select(kv => kv.Value).ToList();
-            var state = f == null ? HistoryEntry.EndedUnknown : f.State.IsActive() ? HistoryEntry.EndedUnknown : f.Raw;
-            var note = L("ServerIsland 未运行时结束", "ended while ServerIsland wasn't running");
-            if (f == null && (j.ArrayTotal != null || elems.Count > 0))
+            foreach (var j in Enumerable.Reverse(gone))
             {
-                var c = ArrayCounts(elems.Select(e => e.State), j.ArrayTotal ?? 0);
-                // 旧记录没有总数时无法确认 sacct 是否漏了元素，不能仅凭返回的几条记录判成功。
-                bool accurate = (j.ArrayTotal ?? 0) > 0 && c.Unknown == 0;
-                state = ArrayOutcome(c.Failed, accurate).State;
-                note = L("数组 ", "array ") + $"{c.Done}✓ {c.Failed}✗ · "
-                    + (accurate ? "" : L("结果未确认 · ", "results unconfirmed · ")) + note;
+                var f = finals.GetValueOrDefault(j.Id);
+                // 数组的主编号在 sacct 里没有单独一行，按元素统计
+                var elems = finals.Where(kv => kv.Key.StartsWith(j.Id + "_", StringComparison.Ordinal) && !kv.Key.Contains('['))
+                    .Select(kv => kv.Value).ToList();
+                var state = f == null ? HistoryEntry.EndedUnknown : f.State.IsActive() ? HistoryEntry.EndedUnknown : f.Raw;
+                var note = L("ServerIsland 未运行时结束", "ended while ServerIsland wasn't running");
+                if (f == null && (j.ArrayTotal != null || elems.Count > 0))
+                {
+                    var c = ArrayCounts(elems.Select(e => e.State), j.ArrayTotal ?? 0);
+                    // 旧记录没有总数时无法确认 sacct 是否漏了元素，不能仅凭返回的几条记录判成功。
+                    bool accurate = (j.ArrayTotal ?? 0) > 0 && c.Unknown == 0;
+                    state = ArrayOutcome(c.Failed, accurate).State;
+                    note = L("数组 ", "array ") + $"{c.Done}✓ {c.Failed}✗ · "
+                        + (accurate ? "" : L("结果未确认 · ", "results unconfirmed · ")) + note;
+                }
+                History.Record(host.Id, new HistoryEntry
+                {
+                    Id = j.Id, Name = j.Name, State = state, Elapsed = f?.Elapsed ?? j.Elapsed, EndedAt = j.SeenAt,
+                    ExitCode = f?.Exit, Note = note, Dir = j.Dir,
+                });
+                // 数组只在运行时按元素记费用，这里不补
+                if (j.Slurm && j.ArrayTotal == null && elems.Count == 0)
+                    RecordCost(host, j.Id, j.Name, j.Partition, JobAlloc.Best(allocs?.GetValueOrDefault(j.Id), j.Alloc), j.Nodes, f?.Elapsed ?? j.Elapsed, endedAt: j.SeenAt);
             }
-            History.Record(host.Id, new HistoryEntry
-            {
-                Id = j.Id, Name = j.Name, State = state, Elapsed = f?.Elapsed ?? j.Elapsed, EndedAt = j.SeenAt,
-                ExitCode = f?.Exit, Note = note, Dir = j.Dir,
-            });
-            // 数组只在运行时按元素记费用，这里不补
-            if (j.Slurm && j.ArrayTotal == null && elems.Count == 0)
-                RecordCost(host, j.Id, j.Name, j.Partition, JobAlloc.Best(allocs?.GetValueOrDefault(j.Id), j.Alloc), j.Nodes, f?.Elapsed ?? j.Elapsed, endedAt: j.SeenAt);
         }
         DebugLog.Log($"[{host.DisplayName}] 补记 ServerIsland 未运行时结束的任务：{string.Join(" ", gone.Select(j => j.Id))}");
     }
@@ -971,6 +1125,19 @@ public sealed partial class MonitorEngine
                 }
             }
 
+            var pendingHistory = new List<HistoryEntry>();
+            var pendingFailures = new List<(string JobId, string? Dir)>();
+            var slurmCosts = new Dictionary<string, double?>();
+            using (Costs.BeginBatch())
+            {
+                foreach (var job in vanished.Where(j => j.Source == JobSource.Slurm))
+                {
+                    var f = finals.GetValueOrDefault(job.Id);
+                    var alloc = JobAlloc.Best(finalAllocs.GetValueOrDefault(job.Id), job.Alloc);
+                    slurmCosts[job.Id] = RecordCost(host, job.Id, job.Name, job.Partition, alloc, job.Nodes, f?.Elapsed ?? job.Elapsed);
+                }
+            }
+
             foreach (var job in vanished)
             {
                 switch (job.Source)
@@ -979,7 +1146,7 @@ public sealed partial class MonitorEngine
                     {
                         var f = finals.GetValueOrDefault(job.Id);
                         var alloc = JobAlloc.Best(finalAllocs.GetValueOrDefault(job.Id), job.Alloc);
-                        var cost = RecordCost(host, job.Id, job.Name, job.Partition, alloc, job.Nodes, f?.Elapsed ?? job.Elapsed);
+                        var cost = slurmCosts.GetValueOrDefault(job.Id);
                         var p = new PushInfo(job);
                         p.SetAlloc(alloc);
                         p.Cost = cost is { } cv ? Billing.Money(cv, Store.Settings.Currency) : null;
@@ -1005,13 +1172,13 @@ public sealed partial class MonitorEngine
                             var pos = final.Current is { } c ? AppProgress.Compact(c) : "?";
                             var tot = final.Total is { } tt ? AppProgress.Compact(tt) : "?";
                             var posText = final.Total == null ? $"{pos} {final.Unit}" : $"{pos}/{tot} {final.Unit}";
-                            History.Record(host.Id, new HistoryEntry
+                            pendingHistory.Add(new HistoryEntry
                             {
                                 Id = job.Id, Name = job.Name, State = done ? "COMPLETED" : canJudge ? "FAILED" : HistoryEntry.EndedUnknown, Result = final.ResultSummary, Speed = job.App?.SpeedLabel, Gpus = alloc?.Gpus, Elapsed = job.Elapsed, EndedAt = DateTime.Now,
                                 Note = L($"按 {final.Title} 输出判断：{posText}", $"from {final.Title} output: {posText}"),
                                 Dir = job.Workdir ?? final.Dir,
                             });
-                            if (!done && canJudge) AttachFailureTail(host, job.Id, job.Workdir ?? final.Dir);
+                            if (!done && canJudge) pendingFailures.Add((job.Id, job.Workdir ?? final.Dir));
                             p.App = final.ResultSummary;
                             if (!done) p.AppNote = AppStopNote(final);
                             p.Note = L($"集群没有作业记录，按 {final.Title} 的输出判断", $"no job accounting; judged from {final.Title} output");
@@ -1023,7 +1190,7 @@ public sealed partial class MonitorEngine
                         var outcome = SlurmOutcome(f);
                         string? note = f == null ? L("sacct 不可用，按离开队列记录", "no sacct; recorded when it left the queue")
                             : f.State.IsActive() ? L($"sacct 仍显示 {f.Raw}，结果未确认", $"sacct still shows {f.Raw}; result unconfirmed") : null;
-                        History.Record(host.Id, new HistoryEntry
+                        pendingHistory.Add(new HistoryEntry
                         {
                             Id = job.Id, Name = job.Name, State = outcome.State, Elapsed = f?.Elapsed ?? job.Elapsed, EndedAt = DateTime.Now,
                             ExitCode = f?.Exit, Note = note, Result = last?.ResultSummary, Speed = job.App?.SpeedLabel, Gpus = alloc?.Gpus, Dir = job.Workdir ?? job.App?.Dir,
@@ -1032,7 +1199,7 @@ public sealed partial class MonitorEngine
                         var elapsed = f?.Elapsed ?? job.Elapsed;
                         var time = elapsed is { } el ? L("用时 ", "took ") + Format.Duration(el) : "";
                         if (outcome.Kind == EventKind.Failed && job.App is { } fa) p.AppNote = AppStopNote(fa);
-                        if (outcome.Kind == EventKind.Failed) AttachFailureTail(host, job.Id, job.Workdir ?? job.App?.Dir);
+                        if (outcome.Kind == EventKind.Failed) pendingFailures.Add((job.Id, job.Workdir ?? job.App?.Dir));
                         if (outcome.Kind != EventKind.Failed) { p.State = null; p.ExitCode = null; }
                         switch (outcome.Kind)
                         {
@@ -1068,7 +1235,7 @@ public sealed partial class MonitorEngine
                             DebugLog.Log($"[{host.DisplayName}] {app.Title}结束时的最终状态：{(finalApp?.Current is { } c1 ? AppProgress.Compact(c1) : "?")}/{(finalApp?.Total is { } t1 ? AppProgress.Compact(t1) : "?")}");
                         }
                         var pp = new PushInfo(job);
-                        History.Record(host.Id, new HistoryEntry
+                        pendingHistory.Add(new HistoryEntry
                         {
                             Id = job.Id, Name = job.Name, State = verified && finalApp is { CanJudge: true, Current: not null }
                                 ? finalApp.Finished ? "COMPLETED" : "FAILED" : HistoryEntry.EndedUnknown, Elapsed = job.Elapsed, EndedAt = DateTime.Now,
@@ -1085,7 +1252,7 @@ public sealed partial class MonitorEngine
                             if (!done)
                             {
                                 pp.AppNote = AppStopNote(finalApp);
-                                AttachFailureTail(host, job.Id, job.Workdir ?? finalApp.Dir);
+                                pendingFailures.Add((job.Id, job.Workdir ?? finalApp.Dir));
                             }
                             batch.Add(new IslandEvent(done ? EventKind.Finished : EventKind.Failed,
                                 finalApp.Title + (done ? L("完成", " finished") : L("提前结束", " ended early")),
@@ -1101,6 +1268,12 @@ public sealed partial class MonitorEngine
                     }
                 }
             }
+            if (pendingHistory.Count > 0)
+            {
+                using (History.BeginBatch())
+                    foreach (var entry in pendingHistory) History.Record(host.Id, entry);
+            }
+            foreach (var (jobId, dir) in pendingFailures) AttachFailureTail(host, jobId, dir);
         }
         finally
         {
@@ -1138,9 +1311,12 @@ public sealed partial class MonitorEngine
                 finalAllocs = Parsers.SacctAllocs(sec.Lines);
             }
         }
-        foreach (var (bas, e) in elements)
-            RecordCost(host, e.Id, e.Name, e.Partition, JobAlloc.Best(finalAllocs.GetValueOrDefault(e.Id), e.Alloc), e.Nodes,
-                       finals.GetValueOrDefault(e.Id)?.Elapsed ?? e.Elapsed, arrayBase: bas);
+        using (Costs.BeginBatch())
+        {
+            foreach (var (bas, e) in elements)
+                RecordCost(host, e.Id, e.Name, e.Partition, JobAlloc.Best(finalAllocs.GetValueOrDefault(e.Id), e.Alloc), e.Nodes,
+                           finals.GetValueOrDefault(e.Id)?.Elapsed ?? e.Elapsed, arrayBase: bas);
+        }
         var finishedBases = finished.Where(j => j.Array != null).Select(j => j.Array!.BaseID).ToHashSet();
         foreach (var (bas, e) in elements.Where(x => !finishedBases.Contains(x.Base)))
         {
@@ -1167,49 +1343,52 @@ public sealed partial class MonitorEngine
         }
         RefreshTracks(host.Id);
 
-        foreach (var job in finished)
+        using (History.BeginBatch())
         {
-            if (job.Array is not { } a) continue;
-            var key = ArrayKey(host.Id, a.BaseID);
-            if (!ArrayTracks.TryGetValue(key, out var t)) t = new ArrayTrack();
-            t.Total = Math.Max(t.Total, a.Total);
-            var mineKV = finals.Where(kv => kv.Key.StartsWith(a.BaseID + "_") && !kv.Key.Contains('[')).ToList();
-            var mine = mineKV.Select(kv => kv.Value).ToList();
-            if (mine.Count > 0)
+            foreach (var job in finished)
             {
-                var c = ArrayCounts(mine.Select(f => f.State), t.Total);
-                t.Done = c.Done;
-                t.Failed = c.Failed;
-                t.Accurate = c.Unknown == 0;
+                if (job.Array is not { } a) continue;
+                var key = ArrayKey(host.Id, a.BaseID);
+                if (!ArrayTracks.TryGetValue(key, out var t)) t = new ArrayTrack();
+                t.Total = Math.Max(t.Total, a.Total);
+                var mineKV = finals.Where(kv => kv.Key.StartsWith(a.BaseID + "_") && !kv.Key.Contains('[')).ToList();
+                var mine = mineKV.Select(kv => kv.Value).ToList();
+                if (mine.Count > 0)
+                {
+                    var c = ArrayCounts(mine.Select(f => f.State), t.Total);
+                    t.Done = c.Done;
+                    t.Failed = c.Failed;
+                    t.Accurate = c.Unknown == 0;
+                }
+                else
+                {
+                    // 这次没查到 sacct：之前的计数可能来自 sacct，但最后这批元素的结果没确认
+                    t.Done += a.Running.Count;
+                    t.Accurate = false;
+                }
+                var total = Math.Max(t.Total, t.Done + t.Failed);
+                var outcome = ArrayOutcome(t.Failed, t.Accurate);
+                History.Record(host.Id, new HistoryEntry
+                {
+                    Id = a.BaseID, Name = job.Name, State = outcome.State, Elapsed = job.Elapsed, EndedAt = DateTime.Now,
+                    Note = L("数组 ", "array ") + $"{t.Done}✓ {t.Failed}✗",
+                    Dir = job.Workdir,
+                });
+                var unconfirmed = mine.Count == 0 ? L("（sacct 不可用，结果未确认）", " (no sacct; unconfirmed)")
+                                                  : L("（部分元素的结果还未确认）", " (some results unconfirmed)");
+                var result = L($"{t.Done} 个成功", $"{t.Done} done") + (t.Failed > 0 ? L($" · {t.Failed} 个失败", $" · {t.Failed} failed") : "")
+                        + L($" / 共 {total} 个", $" / {total} total");
+                var ap = new PushInfo(job) { Elapsed = null, Cpus = null, Gpus = null, Nodes = null, Array = result + (t.Accurate ? "" : unconfirmed) };
+                ap.FailedElements = mineKV.Where(kv => kv.Value.State is JobState.Failed or JobState.Timeout or JobState.Cancelled)
+                    .Select(kv => ElementLabel(kv.Key, a.BaseID))
+                    .OrderBy(x => int.TryParse(x[1..], out var n) ? n : 0).ToList();
+                ap.Cost = Costs.CostOf(host.Id, a.BaseID) is { } ac ? Billing.Money(ac, Store.Settings.Currency) : null;
+                batch.Add(new IslandEvent(outcome.Kind,
+                    L($"{job.Name} 数组已全部结束", $"{job.Name}: array finished"),
+                    result + (t.Accurate ? "" : unconfirmed),
+                    host.DisplayName, host.Id, a.BaseID, ap));
+                ArrayTracks.Remove(key);
             }
-            else
-            {
-                // 这次没查到 sacct：之前的计数可能来自 sacct，但最后这批元素的结果没确认
-                t.Done += a.Running.Count;
-                t.Accurate = false;
-            }
-            var total = Math.Max(t.Total, t.Done + t.Failed);
-            var outcome = ArrayOutcome(t.Failed, t.Accurate);
-            History.Record(host.Id, new HistoryEntry
-            {
-                Id = a.BaseID, Name = job.Name, State = outcome.State, Elapsed = job.Elapsed, EndedAt = DateTime.Now,
-                Note = L("数组 ", "array ") + $"{t.Done}✓ {t.Failed}✗",
-                Dir = job.Workdir,
-            });
-            var unconfirmed = mine.Count == 0 ? L("（sacct 不可用，结果未确认）", " (no sacct; unconfirmed)")
-                                              : L("（部分元素的结果还未确认）", " (some results unconfirmed)");
-            var result = L($"{t.Done} 个成功", $"{t.Done} done") + (t.Failed > 0 ? L($" · {t.Failed} 个失败", $" · {t.Failed} failed") : "")
-                    + L($" / 共 {total} 个", $" / {total} total");
-            var ap = new PushInfo(job) { Elapsed = null, Cpus = null, Gpus = null, Nodes = null, Array = result + (t.Accurate ? "" : unconfirmed) };
-            ap.FailedElements = mineKV.Where(kv => kv.Value.State is JobState.Failed or JobState.Timeout or JobState.Cancelled)
-                .Select(kv => ElementLabel(kv.Key, a.BaseID))
-                .OrderBy(x => int.TryParse(x[1..], out var n) ? n : 0).ToList();
-            ap.Cost = Costs.CostOf(host.Id, a.BaseID) is { } ac ? Billing.Money(ac, Store.Settings.Currency) : null;
-            batch.Add(new IslandEvent(outcome.Kind,
-                L($"{job.Name} 数组已全部结束", $"{job.Name}: array finished"),
-                result + (t.Accurate ? "" : unconfirmed),
-                host.DisplayName, host.Id, a.BaseID, ap));
-            ArrayTracks.Remove(key);
         }
     }
 
@@ -1335,27 +1514,31 @@ public sealed partial class MonitorEngine
 
     async void ShowNextEvent()
     {
-        if (_eventQueue.Count == 0) { CurrentEvent = null; NotifyChanged(); return; }
-        CurrentEvent = _eventQueue.Dequeue();
-        NotifyChanged();
-        _eventDismiss?.Cancel();
-        var cts = _eventDismiss = new CancellationTokenSource();
         try
         {
-            await Task.Delay(5000, cts.Token);
-            CurrentEvent = null;
-            NotifyChanged();
-            await Task.Delay(600, cts.Token);
+            if (_eventQueue.Count == 0) { CurrentEvent = null; NotifyChanged(EngineChange.Event); return; }
+            CurrentEvent = _eventQueue.Dequeue();
+            NotifyChanged(EngineChange.Event);
+            _eventDismiss?.Cancel();
+            var cts = _eventDismiss = new CancellationTokenSource();
+            try
+            {
+                await Task.Delay(5000, cts.Token);
+                CurrentEvent = null;
+                NotifyChanged(EngineChange.Event);
+                await Task.Delay(600, cts.Token);
+            }
+            catch (OperationCanceledException) { return; }
+            ShowNextEvent();
         }
-        catch (OperationCanceledException) { return; }
-        ShowNextEvent();
+        catch (Exception e) { DebugLog.Log("事件弹窗异常：" + e.Message); }
     }
 
     public void DismissEvent()
     {
         _eventDismiss?.Cancel();
         _eventQueue.Clear();
-        if (CurrentEvent != null) { CurrentEvent = null; NotifyChanged(); }
+        if (CurrentEvent != null) { CurrentEvent = null; NotifyChanged(EngineChange.Event); }
     }
 
     void CheckDisks(HostConfig host, HostSnapshot nw, List<IslandEvent> batch)
@@ -1455,18 +1638,31 @@ public sealed partial class MonitorEngine
         }
     }
 
-    public List<(HostConfig Host, HostSnapshot Snap)> CardHosts => OrderedHosts.Select(pair => {
-        if (!_completions.TryGetValue(pair.Host.Id, out var jobs)) return pair;
-        var card = pair.Snap.Copy();
-        foreach (var job in jobs.Where(j => !card.Jobs.Any(other => other.Id == j.Id))) {
-            var row = job.Clone();
-            row.State = JobState.Completed;
-            row.Eta = null;
-            row.Message = L("已完成", "Completed");
-            card.Jobs.Insert(0, row);
+    public List<(HostConfig Host, HostSnapshot Snap)> CardHosts
+    {
+        get
+        {
+            if (_completions.Count == 0) return OrderedHosts;
+            return OrderedHosts.Select(pair =>
+            {
+                if (!_completions.TryGetValue(pair.Host.Id, out var jobs) || jobs.Count == 0) return pair;
+                var card = pair.Snap.Copy();
+                var existing = card.Jobs.Select(j => j.Id).ToHashSet();
+                var prepended = new List<RemoteJob>();
+                foreach (var job in jobs)
+                {
+                    if (!existing.Add(job.Id)) continue;
+                    var row = job.Clone();
+                    row.State = JobState.Completed;
+                    row.Eta = null;
+                    row.Message = L("已完成", "Completed");
+                    prepended.Insert(0, row);
+                }
+                if (prepended.Count > 0) card.Jobs.InsertRange(0, prepended);
+                return (pair.Host, card);
+            }).ToList();
         }
-        return (pair.Host, card);
-    }).ToList();
+    }
 
     public sealed record FocusItem(HostConfig Host, RemoteJob? Job, string Text, DateTime? Finish = null);
     public List<FocusItem> FocusItems(bool timeline = false)
@@ -1511,12 +1707,28 @@ public sealed partial class MonitorEngine
         return History.CompletedCount(ids, window.Cutoff(now));
     }
 
-    public int CompletedToday => CompletedCount(StatusBarWindow.Today);
-
     /// 收起状态右侧显示的"主任务"：有真实进度的优先，否则取最接近完成的运行中作业。
-    public RemoteJob? LeadJob =>
-        Snapshots.Values.SelectMany(s => s.Jobs).Where(j => j.State == JobState.Running && j.Fraction != null)
-            .OrderBy(j => j.HasRealProgress ? 1 : 0).ThenBy(j => j.Fraction ?? 0).LastOrDefault();
+    public RemoteJob? LeadJob
+    {
+        get
+        {
+            RemoteJob? best = null;
+            foreach (var snap in Snapshots.Values)
+            {
+                foreach (var j in snap.Jobs)
+                {
+                    if (j.State != JobState.Running || j.Fraction == null) continue;
+                    if (best == null) { best = j; continue; }
+                    int curReal = best.HasRealProgress ? 1 : 0;
+                    int nextReal = j.HasRealProgress ? 1 : 0;
+                    // 与 OrderBy().ThenBy().LastOrDefault() 完全一致（相等时取后者）。
+                    if (nextReal > curReal || (nextReal == curReal && (j.Fraction ?? 0) >= (best.Fraction ?? 0)))
+                        best = j;
+                }
+            }
+            return best;
+        }
+    }
 
     /// 根据整体状态决定宠物心情。
     public PetMood PetMood
@@ -1594,12 +1806,60 @@ public sealed partial class MonitorEngine
     {
         get
         {
-            static int Rank(AgentState st) => st switch { AgentState.Attention => 0, AgentState.Working => 1, AgentState.Error => 2, _ => 3 };
+            var now = DateTime.Now;
             var local = Demo ? DemoData.AgentSessions : (DisplayLink?.AgentList ?? []);
-            return local.Concat(RemoteAgentSessions)
+            var hc = new HashCode();
+            hc.Add(DisplayLink?.AgentListVersion);
+            foreach (var h in Store.Settings.Hosts)
+            {
+                if (!h.Enabled || !h.ReadRemoteAgents) continue;
+                hc.Add(h.Id);
+                hc.Add(h.DisplayName);
+            }
+            hc.Add(Store.Settings.WantsRemoteAgents);
+            int localSig = hc.ToHashCode();
+            if (_cachedAllSessions is { } c && c.RemoteVer == _remoteSessionsVersion && c.LocalSig == localSig && now < c.NextDecay)
+                return c.List;
+
+            static int Rank(AgentState st) => st switch { AgentState.Attention => 0, AgentState.Working => 1, AgentState.Error => 2, _ => 3 };
+            var nextDecay = now.AddSeconds(60);
+            var remotes = new List<AgentSession>();
+            foreach (var (id, name, data) in RemoteAgentHosts)
+            {
+                foreach (var raw in data.Sessions)
+                {
+                    var age = (now - raw.ChangedAt).TotalSeconds;
+                    if (raw.State == "working" && age < 300)
+                    {
+                        var d = raw.ChangedAt.AddSeconds(300);
+                        if (d < nextDecay) nextDecay = d;
+                    }
+                    else if (raw.State == "attention" && age < 1800)
+                    {
+                        var d = raw.ChangedAt.AddSeconds(1800);
+                        if (d < nextDecay) nextDecay = d;
+                    }
+                    if (age < 7200)
+                    {
+                        var d = raw.ChangedAt.AddSeconds(7200);
+                        if (d < nextDecay) nextDecay = d;
+                    }
+                    if (DecayRemoteAgentSession(raw, now) is not { } s) continue;
+                    var st = Enum.TryParse<AgentState>(s.State, ignoreCase: true, out var p) ? p : AgentState.Done;
+                    remotes.Add(new AgentSession(s.Tool, s.Id, s.Cwd, s.Title, st, "", s.ChangedAt)
+                    {
+                        HostName = name, HostID = id, Model = s.Model, Tokens = s.Tokens,
+                    });
+                }
+            }
+            var minDeadline = now.AddMilliseconds(250);
+            if (nextDecay < minDeadline) nextDecay = minDeadline;
+            var sorted = local.Concat(remotes)
                 .OrderBy(s => Rank(s.State))
                 .ThenByDescending(s => s.ChangedAt)
                 .ToList();
+            _cachedAllSessions = (_remoteSessionsVersion, localSig, nextDecay, sorted);
+            return sorted;
         }
     }
 
@@ -1619,6 +1879,9 @@ public sealed partial class MonitorEngine
             return PetMood.Idle;
         }
     }
+
+    static bool SameRemoteBuckets(List<RemoteAgentBucket>? a, List<RemoteAgentBucket>? b) =>
+        a == null ? b == null || b.Count == 0 : b != null && a.SequenceEqual(b);
 
     static bool SameRemoteSessions(List<RemoteAgentSession>? a, List<RemoteAgentSession>? b) =>
         a == null ? b == null || b.Count == 0 : b != null && a.SequenceEqual(b);

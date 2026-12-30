@@ -245,7 +245,7 @@ public sealed partial class MonitorEngine
     public async Task<string?> Login(HostConfig host, ILoginPrompter prompter)
     {
         if (IsDemo(host)) return L("演示模式不会连接服务器", "Demo mode doesn't connect to servers");
-        LoggingIn.Add(host.Id);
+        if (!LoggingIn.Add(host.Id)) return null;
         NotifyChanged();
         try
         {
@@ -267,20 +267,24 @@ public sealed partial class MonitorEngine
     /// 后台用记住的密码重新登录（不弹窗）。同一台机器 10 分钟内最多试一次，避免密码错了被服务器锁定。
     public async void AutoRelogin(HostConfig host)
     {
-        if (IsDemo(host) || !host.Auth.CanRemember() || !host.RememberPassword || LoggingIn.Contains(host.Id)) return;
-        if (_lastAutoLogin.TryGetValue(host.Id, out var t) && DateTime.Now - t < TimeSpan.FromMinutes(10)) return;
-        _lastAutoLogin[host.Id] = DateTime.Now;
-        if (!await Task.Run(() => Core.Ssh.CredentialStore.Has(host.Id))) return;
-        // 连接还在（比如是经它跳转的机器出了问题）就不用重新登录
-        if (await Ssh.IsLoggedInAsync(host)) return;
-        LoggingIn.Add(host.Id);
         try
         {
-            var err = await Ssh.AutoLoginAsync(host);
-            DebugLog.Log($"[{host.DisplayName}] 自动重新登录：{err ?? "成功"}");
-            if (err == null) RefreshAfterLogin(host.Id);
+            if (IsDemo(host) || !host.Auth.CanRemember() || !host.RememberPassword || LoggingIn.Contains(host.Id)) return;
+            if (_lastAutoLogin.TryGetValue(host.Id, out var t) && DateTime.Now - t < TimeSpan.FromMinutes(10)) return;
+            _lastAutoLogin[host.Id] = DateTime.Now;
+            if (!await Task.Run(() => Core.Ssh.CredentialStore.Has(host.Id))) return;
+            // 连接还在（比如是经它跳转的机器出了问题）就不用重新登录
+            if (await Ssh.IsLoggedInAsync(host)) return;
+            if (!LoggingIn.Add(host.Id)) return;
+            try
+            {
+                var err = await Ssh.AutoLoginAsync(host);
+                DebugLog.Log($"[{host.DisplayName}] 自动重新登录：{err ?? "成功"}");
+                if (err == null) RefreshAfterLogin(host.Id);
+            }
+            finally { LoggingIn.Remove(host.Id); }
         }
-        finally { LoggingIn.Remove(host.Id); }
+        catch (Exception e) { DebugLog.Log($"[{host.DisplayName}] 自动重新登录异常：{e.Message}"); }
     }
 
     /// 登录成功：刷新它，以及经它跳转、正处于异常状态的机器。

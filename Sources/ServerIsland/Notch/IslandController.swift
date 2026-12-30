@@ -34,6 +34,7 @@ final class IslandController {
     private var collapseWork: DispatchWorkItem?
     private var cancellables: Set<AnyCancellable> = []
     private var menuTracking = false
+    private var appliedMode: DisplayMode?
     /// 状态栏模式下因异常临时弹出灵动岛面板。
     private var statusBarPopupActive = false
     private var knownProblemHosts: Set<UUID> = []
@@ -117,6 +118,9 @@ final class IslandController {
         store.$settings.map(\.petEdgeDock).removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.updatePetDocking(animated: true) }
         }.store(in: &cancellables)
+        store.$settings.map(\.petStyle).removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] style in
+            MainActor.assumeIsolated { self?.petMotion.is2DStyle = (style != .voxel3d) }
+        }.store(in: &cancellables)
         // 事件提示出现时，刘海区域变大，也要能悬停展开；状态栏模式下异常事件可自动弹出；桌宠模式弹出极简像素气泡。
         engine.$currentEvent.sink { [weak self] event in
             DispatchQueue.main.async {
@@ -160,10 +164,11 @@ final class IslandController {
     }
 
     private func handleStatusBarProblems() {
+        guard store.settings.displayMode == .statusBar else { return }
         let now = currentProblemHosts()
         let added = now.subtracting(knownProblemHosts)
         knownProblemHosts = now
-        guard !added.isEmpty, store.settings.displayMode == .statusBar, store.settings.statusBarPopupOnError else { return }
+        guard !added.isEmpty, store.settings.statusBarPopupOnError else { return }
         statusBarPopupActive = true
         reposition()
         panel?.orderFrontRegardless()
@@ -172,6 +177,8 @@ final class IslandController {
     }
 
     private func applyDisplayMode(_ mode: DisplayMode) {
+        guard mode != appliedMode else { return }
+        appliedMode = mode
         setHovering(false)
         vm.statusBarMode = mode == .statusBar
         statusBarPopupActive = false
@@ -189,6 +196,7 @@ final class IslandController {
         panel?.level = vm.floating ? .floating : .statusBar + 8
         if vm.floating {
             if pet == nil { makePet() }
+            petMotion.is2DStyle = (store.settings.petStyle != .voxel3d)
             petMotion.start()
             placePet()
             updatePetDocking(animated: false)
@@ -452,9 +460,10 @@ final class IslandController {
     /// 当前形状在屏幕上的矩形。
     private func shapeRect(for mode: IslandMode) -> NSRect {
         let g = vm.geometry
-        let spec = IslandLayout.spec(mode: mode, geometry: g,
-                                     contentHeight: vm.contentHeight(engine.cardHosts, fold: store.settings.foldIdleHosts,
-                                                                     agentEnabled: store.settings.agentIslandEnabled))
+        let contentHeight: CGFloat = mode == .expanded
+            ? vm.contentHeight(engine.cardHosts, fold: store.settings.foldIdleHosts, agentEnabled: store.settings.agentIslandEnabled)
+            : 0
+        let spec = IslandLayout.spec(mode: mode, geometry: g, contentHeight: contentHeight)
         if vm.floating, let frame = panel?.frame {
             return NSRect(x: frame.midX - spec.size.width / 2,
                           y: vm.anchorBottom ? frame.minY : frame.maxY - spec.size.height,
@@ -496,6 +505,12 @@ final class IslandController {
                 DispatchQueue.main.asyncAfter(deadline: .now() + (vm.page == .list ? 0.25 : 0.7), execute: work)
             }
         } else if !vm.floating {
+            // 鼠标不在屏幕顶部附近时直接短路，避免全屏移动鼠标时高频重算会话与布局。
+            let maxTriggerHeight = max(vm.geometry.notchHeight, 38) + IslandLayout.toastBody + 28
+            guard p.y >= vm.geometry.screenFrame.maxY - maxTriggerHeight else {
+                expandWork?.cancel(); expandWork = nil
+                return
+            }
             let mode = IslandLayout.mode(hovering: false, engine: engine,
                                          style: vm.statusBarMode ? .never : store.settings.collapsedStyle,
                                          agentMode: IslandLayout.prefersAgentMode(engine: engine, settings: store.settings))
@@ -564,7 +579,10 @@ final class IslandController {
             vm.isAgentMode = false
         }
         vm.hovering = on
-        if !on { vm.page = .list; vm.agentTab = .usage; vm.pinned = false; vm.showIdle = false }
+        if !on {
+            vm.page = .list; vm.agentTab = .usage; vm.pinned = false; vm.showIdle = false
+            if panel?.isKeyWindow == true { panel?.resignKey() }
+        }
         panel?.ignoresMouseEvents = !on || (vm.floating && !shapeRect(for: .expanded).contains(NSEvent.mouseLocation))
         if on {
             engine.dismissEvent()

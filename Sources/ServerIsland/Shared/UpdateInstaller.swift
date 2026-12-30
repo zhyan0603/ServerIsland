@@ -112,8 +112,9 @@ enum UpdateInstaller {
         CUR=\(q(current.path)); NEW=\(q(staged.path)); OLD=\(q(old.path)); WORK=\(q(staged.deletingLastPathComponent().path))
         i=0
         while kill -0 \(pid) 2>/dev/null && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+        if kill -0 \(pid) 2>/dev/null; then rm -rf "$WORK"; exit 1; fi
         if mv "$CUR" "$OLD"; then
-          if mv "$NEW" "$CUR"; then rm -rf "$OLD"; else mv "$OLD" "$CUR"; fi
+          if mv "$NEW" "$CUR"; then rm -rf "$OLD"; else rm -rf "$CUR" && mv "$OLD" "$CUR"; fi
         fi
         \(relaunch) "$CUR"
         rm -rf "$WORK"

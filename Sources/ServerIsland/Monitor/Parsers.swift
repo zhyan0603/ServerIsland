@@ -127,10 +127,10 @@ enum Parsers {
     // MARK: - Slurm
 
     /// `%i|%j|%T|%M|%l|%D|%R|%P|%F|%K`（后两列是数组主编号和元素序号；老格式没有也能解析）。
-    /// 作业名里可能含 `|`，所以除名称外的列从两端按位置取。
+    /// 作业名和排队原因里都可能含 `|`。
     static func squeue(_ lines: [String]) -> [RemoteJob] {
         lines.compactMap { line in
-            let f = line.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+            var f = line.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
             guard f.count >= 3, !f[0].isEmpty else { return nil }
             // 新格式在名称后面还有 8 列，老格式 6 列；用倒数第二列是否为纯数字（%F）来判断。
             let tail: Int = {
@@ -138,6 +138,16 @@ enum Parsers {
                 if f.count >= 8 { return 6 }
                 return max(0, f.count - 2)
             }()
+            // 从右数若状态列错位，用状态、已用时间和节点数定位 %R，保留名称里的分隔符。
+            let expectedState = f.count - tail
+            if expectedState > 2, JobState(slurm: f[expectedState]) == .other,
+               let state = (2..<expectedState).last(where: {
+                   JobState(slurm: f[$0]) != .other && slurmDuration(f[$0 + 1]) != nil && Int(f[$0 + 3]) != nil
+               }) {
+                let reason = (state + 4)..<(expectedState + 5)
+                let value = f[reason].joined(separator: "|")
+                f.replaceSubrange(reason, with: [value])
+            }
             let nameEnd = f.count - tail
             let name = f[1..<max(nameEnd, 2)].joined(separator: "|")
             let rest = Array(f[max(nameEnd, 2)...])
@@ -456,8 +466,8 @@ enum Parsers {
             if let v = number(obj["progress"]) { p = v > 1 ? v / 100 : v }
             else if let cur = number(obj["current"]), let tot = number(obj["total"]), tot > 0 { p = cur / tot }
             let status = (obj["status"] as? String)?.lowercased() ?? ""
-            let updated = number(obj["updated"]).map { Date(timeIntervalSince1970: $0) }
-            let jobID = (obj["jobid"] as? String) ?? number(obj["jobid"]).map { String(Int($0)) }
+            let updated = number(obj["updated"]).flatMap(safeUnixDate)
+            let jobID = (obj["jobid"] as? String) ?? number(obj["jobid"]).flatMap(safeInt).map(String.init)
             entries.append(ProgressEntry(
                 id: fileName,
                 name: (obj["name"] as? String) ?? fileName,
@@ -510,17 +520,17 @@ enum Parsers {
                 )
                 data.buckets.append(b)
                 if !data.files.isEmpty { data.files[data.files.count - 1].buckets.append(b) }
-            } else if kind == "S", f.count >= 9, let epoch = Double(f[4]) {
+            } else if kind == "S", f.count >= 9, let epoch = Double(f[4]), let at = safeUnixDate(epoch) {
                 let s = RemoteAgentSession(
-                    id: f[2], tool: f[1], state: f[3], changedAt: Date(timeIntervalSince1970: epoch),
+                    id: f[2], tool: f[1], state: f[3], changedAt: at,
                     cwd: f[5], model: f[6], tokens: Int64(f[7]) ?? 0, title: f[8]
                 )
                 data.sessions.append(s)
                 if !data.files.isEmpty { data.files[data.files.count - 1].sessions.append(s) }
-            } else if kind == "S", f.count >= 5, let epoch = Double(f[3]) {
+            } else if kind == "S", f.count >= 5, let epoch = Double(f[3]), let at = safeUnixDate(epoch) {
                 let s = RemoteAgentSession(
                     id: f[1], tool: "antigravity", state: f[2],
-                    changedAt: Date(timeIntervalSince1970: epoch), title: f[4]
+                    changedAt: at, title: f[4]
                 )
                 data.sessions.append(s)
                 if !data.files.isEmpty { data.files[data.files.count - 1].sessions.append(s) }
@@ -543,10 +553,24 @@ enum Parsers {
         return cleaned.suffix(maxLines).joined(separator: "\n")
     }
 
+    /// 安全把浮点秒（或 > 1e11 的毫秒）转为 Date，过滤非有限值与越界时间戳。
+    static func safeUnixDate(_ v: Double) -> Date? {
+        guard v.isFinite else { return nil }
+        let secs = v > 1e11 ? v / 1000 : v
+        guard secs >= 0, secs <= 253_402_300_799 else { return nil }
+        return Date(timeIntervalSince1970: secs)
+    }
+
+    /// 安全把 Double 转为 Int，防止 nan / inf / 越界触发 Swift fatal trap。
+    static func safeInt(_ v: Double) -> Int? {
+        guard v.isFinite, v >= Double(Int.min), v < Double(Int.max) else { return nil }
+        return Int(v)
+    }
+
     private static func number(_ v: Any?) -> Double? {
-        if let d = v as? Double { return d }
+        if let d = v as? Double { return d.isFinite ? d : nil }
         if let i = v as? Int { return Double(i) }
-        if let s = v as? String { return Double(s) }
+        if let s = v as? String, let d = Double(s), d.isFinite { return d }
         return nil
     }
 }

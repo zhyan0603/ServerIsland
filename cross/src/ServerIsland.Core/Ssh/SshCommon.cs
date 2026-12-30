@@ -32,6 +32,8 @@ public interface ISshTransport
     Task<string?> AutoLoginAsync(HostConfig host);
     /// 登录过程中用户在弹窗里勾选 / 取消"记住密码"的机器（含跳板机），取出后清空。
     Dictionary<Guid, bool> TakeRememberChoices();
+    /// 丢弃所有已缓存的连接（切换配置、系统唤醒或退出时调用）。
+    void DropAll() { }
 }
 
 public static class SshCommon

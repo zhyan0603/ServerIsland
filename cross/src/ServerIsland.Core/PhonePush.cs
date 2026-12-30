@@ -31,8 +31,10 @@ public sealed class PhonePush
     readonly bool _demo;
     string? _key;
     bool _keyLoaded;
+    bool _hasKey;
     readonly List<Item> _pending = [];
     bool _flushScheduled;
+    bool _isFlushing;
     readonly List<DateTime> _sentAt = [];
 
     /// 状态变了（发送结果、key 被拒绝）：设置页刷新。
@@ -40,7 +42,17 @@ public sealed class PhonePush
     public PushStatus? Status { get; private set; }
     /// key 被企业微信拒绝（93000）：暂停推送，直到改 key 或测试成功。
     public bool KeyRejected { get; private set; }
-    public bool HasKey { get; private set; }
+    /// 懒加载凭据：未开启推送时不触发系统凭据库子进程，避免阻塞启动。
+    public bool HasKey
+    {
+        get
+        {
+            if (!_keyLoaded && (!_demo || DemoPush) && _store.Persist)
+                _hasKey = Key != null;
+            return _hasKey;
+        }
+        private set => _hasKey = value;
+    }
     public WeChatBotPush WeChatBot { get; }
 
     /// 演示模式默认不推送；`SERVERISLAND_PUSH_DEMO=1` 时用凭据库里的 key 推送演示事件（开发时试效果）。
@@ -50,7 +62,6 @@ public sealed class PhonePush
     {
         _store = store;
         _demo = demo;
-        HasKey = (!demo || DemoPush) && store.Persist && Key != null;
         WeChatBot = new WeChatBotPush(store, demo);
         WeChatBot.Changed += () => Changed?.Invoke();
     }
@@ -112,7 +123,7 @@ public sealed class PhonePush
         HasKey = false;
         KeyRejected = false;
         Status = null;
-        _pending.Clear();
+        lock (_pending) _pending.Clear();
         DebugLog.Log("手机推送：已删除 key");
         Changed?.Invoke();
     }
@@ -186,44 +197,106 @@ public sealed class PhonePush
 
     void Enqueue(Item item)
     {
-        _pending.Add(item);
+        bool schedule = false;
+        lock (_pending)
+        {
+            _pending.Add(item);
+            if (!_flushScheduled && !_isFlushing)
+            {
+                _flushScheduled = true;
+                schedule = true;
+            }
+        }
         DebugLog.Log("手机推送：待发送 " + item.Line);
-        if (_flushScheduled) return;
-        _flushScheduled = true;
-        _ = FlushLater(Window);
+        if (schedule) _ = FlushLater(Window);
     }
 
     async Task FlushLater(TimeSpan delay)
     {
         await Task.Delay(delay);
-        _flushScheduled = false;
+        lock (_pending) _flushScheduled = false;
         await Flush();
     }
 
     async Task Flush()
     {
-        if (_pending.Count == 0) return;
-        // 限速：这一分钟发满了，就等下一分钟合并发送。
-        var now = DateTime.Now;
-        _sentAt.RemoveAll(d => (now - d).TotalSeconds > 60);
-        var room = PerMinute - _sentAt.Count;
-        if (room <= 0)
+        List<Item> items;
+        int room;
+        bool rescheduleForLimit = false;
+        lock (_pending)
         {
-            DebugLog.Log($"手机推送：一分钟内已发 {_sentAt.Count} 条，稍后合并发送");
-            if (!_flushScheduled) { _flushScheduled = true; _ = FlushLater(TimeSpan.FromSeconds(30)); }
+            // 防止重试等待期间第二个 Flush 并发重入撞限流。
+            if (_isFlushing || _pending.Count == 0) return;
+            var now = DateTime.Now;
+            lock (_sentAt)
+            {
+                _sentAt.RemoveAll(d => (now - d).TotalSeconds > 60);
+                room = PerMinute - _sentAt.Count;
+            }
+            if (room <= 0)
+            {
+                if (!_flushScheduled) { _flushScheduled = true; rescheduleForLimit = true; }
+                items = [];
+            }
+            else
+            {
+                _isFlushing = true;
+                items = _pending.ToList();
+                _pending.Clear();
+            }
+        }
+        if (items.Count == 0)
+        {
+            if (rescheduleForLimit)
+            {
+                int sentCount;
+                lock (_sentAt) sentCount = _sentAt.Count;
+                DebugLog.Log($"手机推送：一分钟内已发 {sentCount} 条，稍后合并发送");
+                _ = FlushLater(TimeSpan.FromSeconds(30));
+            }
             return;
         }
-        var items = _pending.ToList();
-        _pending.Clear();
-        var messages = items.Count <= 2 && room >= items.Count ? items.Select(i => i.Text).ToList() : [Merged(items, _store.Settings.Hosts)];
-        foreach (var m in messages)
+        try
         {
-            if (WeComActive) await Send(m, retry: true);
-            if (WeChatActive)
+            var messages = items.Count <= 2 && room >= items.Count ? items.Select(i => i.Text).ToList() : [Merged(items, _store.Settings.Hosts)];
+            bool sendWeCom = WeComActive;
+            bool sendWeChat = WeChatActive;
+            // 两条通道并发发送，避免企业微信限流/网络重试等待阻塞微信龙虾 Bot。
+            async Task SendWeComAsync()
             {
-                if (!WeComActive) _sentAt.Add(DateTime.Now);
-                await WeChatBot.Send(m, retry: true);
+                foreach (var m in messages)
+                {
+                    if (!WeComActive) break;
+                    await Send(m, retry: true);
+                }
             }
+            async Task SendWeChatAsync()
+            {
+                foreach (var m in messages)
+                {
+                    if (!WeChatActive) break;
+                    if (!sendWeCom) lock (_sentAt) _sentAt.Add(DateTime.Now);
+                    await WeChatBot.Send(m, retry: true);
+                }
+            }
+            var tasks = new List<Task>();
+            if (sendWeCom) tasks.Add(SendWeComAsync());
+            if (sendWeChat) tasks.Add(SendWeChatAsync());
+            if (tasks.Count > 0) await Task.WhenAll(tasks);
+        }
+        finally
+        {
+            bool scheduleNext = false;
+            lock (_pending)
+            {
+                _isFlushing = false;
+                if (_pending.Count > 0 && !_flushScheduled)
+                {
+                    _flushScheduled = true;
+                    scheduleNext = true;
+                }
+            }
+            if (scheduleNext) _ = FlushLater(Window);
         }
     }
 
@@ -235,7 +308,7 @@ public sealed class PhonePush
     async Task Send(string text, bool retry, bool test = false)
     {
         if (Key is not { } key) return;
-        _sentAt.Add(DateTime.Now);
+        lock (_sentAt) _sentAt.Add(DateTime.Now);
         var content = Truncate(text);
         var title = content.Split('\n')[0];
         var body = new JsonObject { ["msgtype"] = "text", ["text"] = new JsonObject { ["content"] = content } };
@@ -267,7 +340,7 @@ public sealed class PhonePush
             if (code == 45009 && retry)
             {
                 await Task.Delay(TimeSpan.FromSeconds(60));
-                await Send(text, retry: false);
+                if (test || WeComActive) await Send(text, retry: false, test: test);
             }
         }
         catch (Exception e)
@@ -279,7 +352,7 @@ public sealed class PhonePush
             if (retry)
             {
                 await Task.Delay(TimeSpan.FromSeconds(30));
-                await Send(text, retry: false);
+                if (test || WeComActive) await Send(text, retry: false, test: test);
             }
         }
     }

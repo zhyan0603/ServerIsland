@@ -17,6 +17,10 @@ enum DebugLog {
         f.locale = Locale(identifier: "en_US_POSIX")
         return f
     }()
+    private static var buffer: [String] = []
+    private static var flushWork: DispatchWorkItem?
+    private static let flushDelay: TimeInterval = 0.2
+    private static let maxBuffered = 64
 
     static var rotatedURL: URL { url.deletingPathExtension().appendingPathExtension("1.log") }
 
@@ -25,6 +29,7 @@ enum DebugLog {
         guard days > 0 else { return }
         let cutoff = now.addingTimeInterval(-Double(days) * 86400)
         queue.async {
+            flushLocked()
             for file in [rotatedURL, url] {
                 guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
                 let kept = pruneText(text, cutoff: cutoff, now: now)
@@ -37,17 +42,18 @@ enum DebugLog {
 
     /// 只保留 cutoff 之后的行。旧版本的时间戳没有年份（"MM-dd HH:mm:ss"），按今年算，晚于现在就算去年。
     static func pruneText(_ text: String, cutoff: Date, now: Date = Date()) -> String {
-        let old = DateFormatter()
-        old.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        old.locale = Locale(identifier: "en_US_POSIX")
+        // 局部 DateFormatter，避免跨线程共用静态实例引发竞争。
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        fmt.locale = Locale(identifier: "en_US_POSIX")
         let year = Calendar.current.component(.year, from: now)
         var keep = true
         var out: [Substring] = []
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.count >= 19, let d = formatter.date(from: String(line.prefix(19))) {
+            if line.count >= 19, let d = fmt.date(from: String(line.prefix(19))) {
                 keep = d >= cutoff
-            } else if line.count >= 14, line.dropFirst(14).hasPrefix("  "), var d = old.date(from: "\(year)-" + line.prefix(14)) {
-                if d > now.addingTimeInterval(86400) { d = old.date(from: "\(year - 1)-" + line.prefix(14)) ?? d }
+            } else if line.count >= 14, line.dropFirst(14).hasPrefix("  "), var d = fmt.date(from: "\(year)-" + line.prefix(14)) {
+                if d > now.addingTimeInterval(86400) { d = fmt.date(from: "\(year - 1)-" + line.prefix(14)) ?? d }
                 keep = d >= cutoff
             }
             if keep { out.append(line) }
@@ -57,9 +63,15 @@ enum DebugLog {
         return s
     }
 
+    /// 立即把缓冲里的日志同步落盘。
+    static func flush() {
+        queue.sync { flushLocked() }
+    }
+
     /// 清空全部诊断日志。
     static func clear(completion: (() -> Void)? = nil) {
         queue.async {
+            flushLocked()
             try? FileManager.default.removeItem(at: rotatedURL)
             try? FileManager.default.removeItem(at: url)
             if let completion { DispatchQueue.main.async(execute: completion) }
@@ -68,25 +80,45 @@ enum DebugLog {
 
     /// 两个日志文件加起来的大小（字节）。
     static var size: Int {
-        [url, rotatedURL].compactMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.size] as? Int }.reduce(0, +)
+        queue.sync {
+            flushLocked()
+            return [url, rotatedURL].compactMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.size] as? Int }.reduce(0, +)
+        }
     }
 
     static func log(_ message: String) {
-        let line = "\(formatter.string(from: Date()))  \(message)\n"
+        let now = Date()
         queue.async {
-            let fm = FileManager.default
-            if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, size > 512_000 {
-                let old = rotatedURL
-                try? fm.removeItem(at: old)
-                try? fm.moveItem(at: url, to: old)
+            buffer.append("\(formatter.string(from: now))  \(message)\n")
+            if buffer.count >= maxBuffered {
+                flushLocked()
+            } else if flushWork == nil {
+                // 短批延迟合并落盘，减少高频日志导致的重复 open/write/close。
+                let work = DispatchWorkItem { flushLocked() }
+                flushWork = work
+                queue.asyncAfter(deadline: .now() + flushDelay, execute: work)
             }
-            if let h = try? FileHandle(forWritingTo: url) {
-                h.seekToEndOfFile()
-                h.write(Data(line.utf8))
-                try? h.close()
-            } else {
-                try? Data(line.utf8).write(to: url)
-            }
+        }
+    }
+
+    private static func flushLocked() {
+        flushWork?.cancel()
+        flushWork = nil
+        guard !buffer.isEmpty else { return }
+        let chunk = Data(buffer.joined().utf8)
+        buffer.removeAll(keepingCapacity: true)
+        let fm = FileManager.default
+        if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, size > 512_000 {
+            let old = rotatedURL
+            try? fm.removeItem(at: old)
+            try? fm.moveItem(at: url, to: old)
+        }
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile()
+            h.write(chunk)
+            try? h.close()
+        } else {
+            try? chunk.write(to: url)
         }
     }
 }

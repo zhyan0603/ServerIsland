@@ -255,6 +255,7 @@ extension MonitorEngine {
 
     /// 弹出原生密码框登录（经跳板机时每一跳分别弹窗），成功后立即刷新。
     func login(_ host: HostConfig) async -> String? {
+        guard !loggingIn.contains(host.id) else { return nil }
         loggingIn.insert(host.id)
         defer { loggingIn.remove(host.id) }
         let outcome = await SSHRunner.loginWithPrompt(host: host)

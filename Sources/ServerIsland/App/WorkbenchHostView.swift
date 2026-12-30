@@ -67,8 +67,8 @@ struct WorkbenchHostView: View {
                 }
                 if let updated = snap.lastUpdate {
                     if snap.latency != nil { Text("·").foregroundStyle(Theme.tertiary) }
-                    TimelineView(.periodic(from: .now, by: 10)) { time in
-                        Text((host.paused || snap.health.isProblem ? L("上次数据 ", "Last sample ") : L("更新于 ", "Updated ")) + Format.relative(updated, now: time.date))
+                    LiveClock(interval: 10) { now in
+                        Text((host.paused || snap.health.isProblem ? L("上次数据 ", "Last sample ") : L("更新于 ", "Updated ")) + Format.relative(updated, now: now))
                             .foregroundStyle(Theme.secondary)
                     }
                 }
@@ -437,22 +437,20 @@ struct WorkbenchHostView: View {
                 }
                 .frame(maxWidth: .infinity).padding(.vertical, 32)
             } else {
-                TimelineView(.periodic(from: .now, by: 1)) { time in
-                    LazyVStack(spacing: 0) {
-                        ForEach(rows) { job in
-                            Rectangle().fill(Theme.hairline).frame(height: 1)
-                            JobRowButton(job: job, kind: host.kind, now: time.date,
-                                         sampledAt: stale ? nil : snap.lastUpdate,
-                                         starred: starredSet.contains(job.id),
-                                         onStar: { engine.toggleStar(hostID: host.id, job: job) },
-                                         workbench: true) {
-                                vm.pinnedJob = job
-                                vm.returnPage = nil
-                                vm.page = .job(host: host.id, job: job.id)
-                            }
-                            .frame(height: 50)
-                            .opacity(stale ? 0.55 : 1)
+                LazyVStack(spacing: 0) {
+                    ForEach(rows) { job in
+                        Rectangle().fill(Theme.hairline).frame(height: 1)
+                        JobRowButton(job: job, kind: host.kind,
+                                     sampledAt: stale ? nil : snap.lastUpdate,
+                                     starred: starredSet.contains(job.id),
+                                     onStar: { engine.toggleStar(hostID: host.id, job: job) },
+                                     workbench: true) {
+                            vm.pinnedJob = job
+                            vm.returnPage = nil
+                            vm.page = .job(host: host.id, job: job.id)
                         }
+                        .frame(height: 50)
+                        .opacity(stale ? 0.55 : 1)
                     }
                 }
             }

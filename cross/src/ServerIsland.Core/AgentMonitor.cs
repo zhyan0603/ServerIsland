@@ -142,6 +142,9 @@ public sealed class AgentMonitor
     public Action? OnChange;
 
     long _offset;
+    readonly record struct FileStat(long Size, long MtimeTicks, long CreationTicks);
+    FileStat? _eventsStat;
+    readonly Dictionary<string, FileStat> _codexStats = [];
     readonly Dictionary<string, long> _codexOffsets = [];
     readonly Dictionary<string, bool> _codexUserSessions = [];
     readonly Dictionary<string, string> _codexDirectories = [];
@@ -150,6 +153,22 @@ public sealed class AgentMonitor
     readonly Dictionary<string, string> _codexTurns = [];
     sealed record Question(HashSet<int> Unanswered, bool Asynchronous, string Message, List<string> Questions);
     readonly Dictionary<string, Dictionary<string, Question>> _codexQuestions = [];
+
+    static FileStat? StatFile(string path)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists) return null;
+            return new FileStat(fi.Length, fi.LastWriteTimeUtc.Ticks, fi.CreationTimeUtc.Ticks);
+        }
+        catch { return null; }
+    }
+
+    /// 识别文件是否被轮转/替换；Linux 上缺少 birthtime 时避免把正常追加误判为替换。
+    static bool FileReplaced(FileStat prev, FileStat cur) =>
+        cur.CreationTicks != prev.CreationTicks
+        && (!OperatingSystem.IsLinux() || cur.CreationTicks != cur.MtimeTicks || prev.CreationTicks != prev.MtimeTicks);
 
     static bool IsXmlTagBlock(string text)
     {
@@ -183,11 +202,12 @@ public sealed class AgentMonitor
 
     public void Poll()
     {
-        var before = Snapshot();
+        var onChange = OnChange;
+        var before = onChange != null ? Snapshot() : null;
         ReadEvents(true);
         ScanCodex(true);
         Prune();
-        if (!Snapshot().SequenceEqual(before)) OnChange?.Invoke();
+        if (onChange != null && !Snapshot().SequenceEqual(before!)) onChange();
     }
 
     List<AgentSession> Snapshot() => _sessions.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Value).ToList();
@@ -204,6 +224,12 @@ public sealed class AgentMonitor
 
     void ReadEvents(bool alert)
     {
+        if (StatFile(_eventsPath) is not { } st) return;
+        if (_eventsStat is { } prev)
+        {
+            if (FileReplaced(prev, st) || st.Size < _offset) _offset = 0;
+            else if (st.Size == _offset && st.MtimeTicks == prev.MtimeTicks) return;
+        }
         byte[] data;
         try
         {
@@ -215,6 +241,7 @@ public sealed class AgentMonitor
             data = ms.ToArray();
         }
         catch { return; }
+        _eventsStat = StatFile(_eventsPath) ?? st;
         // 只处理完整的行，剩下半行下次再读。
         var last = Array.LastIndexOf(data, (byte)'\n');
         if (last < 0) return;
@@ -257,7 +284,8 @@ public sealed class AgentMonitor
                 return;
             case ("claude", "UserPromptSubmit" or "PostToolUse" or "PostToolUseFailure" or "SessionStart" or "ElicitationResult")
                 or ("dsh" or "kimi" or "workbuddy", "UserPromptSubmit")
-                or ("antigravity", "PreInvocation") or ("opencode", "question.replied" or "question.rejected" or "permission.replied"):
+                or ("antigravity", "PreInvocation")
+                or ("opencode", "session.execution.started" or "question.replied" or "question.rejected" or "permission.replied" or "form.replied" or "form.cancelled"):
                 s = s with { State = ev == "SessionStart" ? AgentState.Done : AgentState.Working, Message = "" };
                 break;
             case ("opencode", "session.status"):
@@ -270,7 +298,7 @@ public sealed class AgentMonitor
                 if (toolName is not ("AskUserQuestion" or "ExitPlanMode")) return;
                 s = s with { State = AgentState.Attention, Message = message ?? L("有问题等你回答", "Waiting for your answer") };
                 break;
-            case ("claude", "Elicitation") or ("opencode", "question.asked"):
+            case ("claude", "Elicitation") or ("opencode", "question.asked" or "form.created"):
                 s = s with { State = AgentState.Attention, Message = message ?? L("有问题等你回答", "Waiting for your answer") };
                 break;
             case ("claude", "PermissionRequest") or ("opencode", "permission.asked"):
@@ -285,11 +313,12 @@ public sealed class AgentMonitor
                 else if (kind == "idle_prompt")
                     s = s with { State = AgentState.Done, Message = "" };
                 break;
-            case ("claude", "Stop") or ("opencode", "session.idle") or ("antigravity", "Stop" or "Stopped")
+            case ("claude", "Stop") or ("opencode", "session.idle" or "session.execution.succeeded" or "session.execution.interrupted")
+                or ("antigravity", "Stop" or "Stopped")
                 or ("dsh" or "kimi" or "workbuddy", "Stop") or ("kimi" or "workbuddy", "Stopped"):
                 s = s with { State = AgentState.Done, Message = "" };
                 break;
-            case ("claude", "StopFailure") or ("opencode", "session.error") or ("antigravity", "StopFailure")
+            case ("claude", "StopFailure") or ("opencode", "session.error" or "session.execution.failed") or ("antigravity", "StopFailure")
                 or ("kimi" or "workbuddy", "StopFailure"):
                 s = s with { State = AgentState.Error, Message = L("出错了", "Error") };
                 break;
@@ -299,8 +328,9 @@ public sealed class AgentMonitor
         if (s.State != old || !known) s = s with { ChangedAt = at };
         _sessions[key] = s;
         _activity[key] = _activity.GetValueOrDefault(key) > at ? _activity[key] : at;
-        // 提醒：变成"需要你确认"，或者从"工作中"变成"完成 / 出错"。
-        if (alert && ev != "Stopped" && s.State != old && (s.State == AgentState.Attention || (old == AgentState.Working && s.State is AgentState.Done or AgentState.Error)))
+        // 提醒：变成"需要你确认"，或者从"工作中"变成"完成 / 出错"（手动中断不报完成）。
+        if (alert && ev is not ("Stopped" or "session.execution.interrupted") && s.State != old
+            && (s.State == AgentState.Attention || (old == AgentState.Working && s.State is AgentState.Done or AgentState.Error)))
             OnAlert?.Invoke(s);
     }
 
@@ -315,40 +345,108 @@ public sealed class AgentMonitor
     /// Codex：读最近 6 小时有改动的用户会话，按 turn_id 匹配开始和结束。
     void ScanCodex(bool alert)
     {
+        var now = DateTime.Now;
+        var didDiscovery = now - _lastDiscovery >= TimeSpan.FromMinutes(10);
+        if (didDiscovery) _lastDiscovery = now;
         var root = _codexRoot;
-        if (!Directory.Exists(root)) return;
-        var cutoff = DateTime.Now.AddHours(-6);
-        // 旧会话可能仍在使用：每 10 分钟发现一次，其余轮询只检查已知文件和最近三天。
-        if (DateTime.Now - _lastDiscovery >= TimeSpan.FromMinutes(10))
+        if (Directory.Exists(root))
         {
-            _lastDiscovery = DateTime.Now;
-            try
+            var cutoffUtcTicks = now.ToUniversalTime().AddHours(-6).Ticks;
+            // 旧会话可能仍在使用：每 10 分钟发现一次，其余轮询只检查已知文件和最近三天。
+            if (didDiscovery)
             {
-                foreach (var f in Directory.EnumerateFiles(root, "*.jsonl", SearchOption.AllDirectories))
-                    if (File.GetLastWriteTime(f) > cutoff) _codexFiles.Add(f);
+                try
+                {
+                    foreach (var f in Directory.EnumerateFiles(root, "*.jsonl", SearchOption.AllDirectories))
+                        if (File.GetLastWriteTimeUtc(f).Ticks > cutoffUtcTicks) _codexFiles.Add(f);
+                }
+                catch { }
             }
-            catch { }
+            for (var back = 0; back <= 2; back++)
+            {
+                var dir = Path.Combine(root, now.AddDays(-back).ToString("yyyy/MM/dd", CultureInfo.InvariantCulture).Replace('/', Path.DirectorySeparatorChar));
+                IEnumerable<string> files;
+                try { files = Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*.jsonl").ToList() : []; } catch { continue; }
+                _codexFiles.UnionWith(files);
+            }
+            foreach (var f in _codexFiles.ToArray())
+            {
+                if (StatFile(f) is not { } st || st.MtimeTicks <= cutoffUtcTicks) { _codexFiles.Remove(f); continue; }
+                ReadCodex(f, alert, st);
+            }
         }
-        for (var back = 0; back <= 2; back++)
+        if (didDiscovery) CleanupStaleState(now);
+    }
+
+    /// 仅清理已从磁盘消失的 Codex 文件缓存与 24 小时无活动的非在跑会话辅助键，避免续跑丢模型或重复提醒。
+    void CleanupStaleState(DateTime now)
+    {
+        var trackedPaths = new HashSet<string>(_codexOffsets.Keys, StringComparer.Ordinal);
+        trackedPaths.UnionWith(_codexUserSessions.Keys);
+        trackedPaths.UnionWith(_codexDirectories.Keys);
+        trackedPaths.UnionWith(_codexModels.Keys);
+        trackedPaths.UnionWith(_codexTokens.Keys);
+        trackedPaths.UnionWith(_codexStats.Keys);
+        foreach (var path in trackedPaths)
         {
-            var dir = Path.Combine(root, DateTime.Now.AddDays(-back).ToString("yyyy/MM/dd", CultureInfo.InvariantCulture).Replace('/', Path.DirectorySeparatorChar));
-            IEnumerable<string> files;
-            try { files = Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*.jsonl").ToList() : []; } catch { continue; }
-            _codexFiles.UnionWith(files);
+            if (File.Exists(path)) continue;
+            _codexOffsets.Remove(path);
+            _codexUserSessions.Remove(path);
+            _codexDirectories.Remove(path);
+            _codexModels.Remove(path);
+            _codexTokens.Remove(path);
+            _codexStats.Remove(path);
         }
-        foreach (var f in _codexFiles.ToArray())
+        var staleCutoff = now.AddHours(-24);
+        foreach (var (key, at) in _activity.ToList())
         {
-            try { if (File.GetLastWriteTime(f) <= cutoff) { _codexFiles.Remove(f); continue; } }
-            catch { _codexFiles.Remove(f); continue; }
-            ReadCodex(f, alert);
+            if (_sessions.ContainsKey(key) || at >= staleCutoff) continue;
+            _activity.Remove(key);
+            _codexTurns.Remove(key);
+            _codexQuestions.Remove(key);
         }
+        foreach (var key in _codexTurns.Keys.ToList())
+            if (!_sessions.ContainsKey(key) && _activity.GetValueOrDefault(key, DateTime.MinValue) < staleCutoff)
+                _codexTurns.Remove(key);
+        foreach (var key in _codexQuestions.Keys.ToList())
+            if (!_sessions.ContainsKey(key) && _activity.GetValueOrDefault(key, DateTime.MinValue) < staleCutoff)
+                _codexQuestions.Remove(key);
     }
 
     static readonly string[] CodexMarkers = ["\"session_meta\"", "\"turn_context\"", "\"token_count\"", "\"task_started\"", "\"task_complete\"", "\"turn_aborted\"", "\"user_message\"",
                                              "\"function_call\"", "\"function_call_output\""];
 
-    public void ReadCodex(string path, bool alert)
+    public void ReadCodex(string path, bool alert) => ReadCodex(path, alert, null);
+
+    void ReadCodex(string path, bool alert, FileStat? preStat)
     {
+        if ((preStat ?? StatFile(path)) is not { } st) return;
+        if (_codexStats.TryGetValue(path, out var prev) && _codexUserSessions.TryGetValue(path, out var isUser))
+        {
+            if (FileReplaced(prev, st))
+            {
+                _codexOffsets.Remove(path);
+                _codexUserSessions.Remove(path);
+                _codexDirectories.Remove(path);
+                _codexModels.Remove(path);
+                _codexTokens.Remove(path);
+            }
+            else if (!isUser)
+            {
+                if (st.Size >= prev.Size)
+                {
+                    if (st.Size != prev.Size || st.MtimeTicks != prev.MtimeTicks) _codexStats[path] = st;
+                    return;
+                }
+                _codexUserSessions.Remove(path);
+                _codexOffsets.Remove(path);
+            }
+            else if (_codexOffsets.TryGetValue(path, out var cachedOff))
+            {
+                if (st.Size < cachedOff) _codexOffsets[path] = 0;
+                else if (st.Size == cachedOff && st.MtimeTicks == prev.MtimeTicks) return;
+            }
+        }
         FileStream h;
         try { h = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); } catch { return; }
         using var _ = h;
@@ -365,7 +463,11 @@ public sealed class AgentMonitor
             _codexUserSessions[path] = IsCodexUserSession(metadata);
             if (AgentEvents.Str(metadata, "cwd") is { } cwd) _codexDirectories[path] = cwd;
         }
-        if (_codexUserSessions[path] != true) return;
+        if (_codexUserSessions[path] != true)
+        {
+            _codexStats[path] = st;
+            return;
+        }
         var end = h.Length;
         var start = _codexOffsets.TryGetValue(path, out var o0) ? o0 : (end > 400_000 ? end - 400_000 : 0);
         if (end < start) start = 0;
@@ -373,6 +475,7 @@ public sealed class AgentMonitor
         var data = new byte[end - start];
         var read = 0;
         while (read < data.Length) { var r = h.Read(data, read, data.Length - read); if (r <= 0) break; read += r; }
+        _codexStats[path] = StatFile(path) ?? st;
         var last = Array.LastIndexOf(data, (byte)'\n', Math.Max(0, read - 1));
         if (read == 0 || last < 0) return;
         _codexOffsets[path] = start + last + 1;
@@ -814,46 +917,107 @@ public static class AgentHooks
     }
 
     public static bool OpenCodeInstalled => File.Exists(OpenCodePlugin);
-    public static bool OpenCodeCurrent
+    public static bool IsOpenCodeCurrent(string? path = null, string? exe = null)
     {
-        get
+        try
         {
-            try
-            {
-                var js = File.ReadAllText(OpenCodePlugin);
-                return js.Contains("ServerIsland hooks v2") && js.Contains(new JsonArray(Executable).ToJsonString());
-            }
-            catch { return false; }
+            var js = File.ReadAllText(path ?? OpenCodePlugin);
+            return js.Contains("ServerIsland hooks v3") && js.Contains(new JsonArray(exe ?? Executable).ToJsonString());
         }
+        catch { return false; }
     }
+    public static bool OpenCodeCurrent => IsOpenCodeCurrent();
 
-    public static string? SetOpenCode(bool installed, string? exe = null)
+    public static string? SetOpenCode(bool installed, string? exe = null, string? path = null)
     {
+        var target = path ?? OpenCodePlugin;
         if (!installed)
         {
-            try { File.Delete(OpenCodePlugin); } catch { }
+            try { File.Delete(target); } catch { }
             return null;
         }
         // 插件把关心的事件原样交给 ServerIsland（参数里的 JSON），出错也不影响 OpenCode。
+        // 兼容 OpenCode v1（默认导出函数）与 v2（默认导出 { id, setup }，通过 @opencode/plugin 识别）。
         var exeJson = new JsonArray(exe ?? Executable).ToJsonString();
         var js = $$"""
-            // ServerIsland hooks v2：只通知状态，不回答问题、不批准权限。
+            // ServerIsland hooks v3：只通知状态，不回答问题、不批准权限（兼容 OpenCode v1 / v2）。
+            import { execFile } from "node:child_process"
             const EXE = {{exeJson}}[0]
-            const WATCH = new Set(["session.idle", "session.status", "session.error", "session.deleted", "permission.asked", "permission.replied", "question.asked", "question.replied", "question.rejected"])
-            export const ServerIsland = async ({ $, directory }) => ({
-              event: async ({ event }) => {
-                if (!WATCH.has(event.type)) return
-                const p = event.properties ?? {}
-                const payload = JSON.stringify({ type: event.type, sessionID: p.sessionID ?? p.info?.id ?? "", directory,
-                  status: p.status?.type, message: p.questions?.[0]?.question ?? p.questions?.[0]?.header })
-                try { await $`${EXE} --agent-event opencode ${payload}`.quiet() } catch {}
-              },
-            })
+            const WATCH_V1 = new Set(["session.idle", "session.status", "session.error", "session.deleted", "permission.asked", "permission.replied", "question.asked", "question.replied", "question.rejected"])
+            const WATCH_V2 = ["session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.deleted", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled"]
+            const send = (payload) => {
+              try { execFile(EXE, ["--agent-event", "opencode", JSON.stringify(payload)], { windowsHide: true }, () => {}) } catch {}
+            }
+            async function server({ directory }) {
+              return {
+                event: async ({ event }) => {
+                  if (!WATCH_V1.has(event?.type)) return
+                  const p = event.properties ?? {}
+                  send({ type: event.type, sessionID: p.sessionID ?? p.info?.id ?? "", directory,
+                    status: p.status?.type, message: p.questions?.[0]?.question ?? p.questions?.[0]?.header })
+                },
+              }
+            }
+            function setup(ctx) {
+              if (!ctx?.event?.subscribe) return
+              const controller = new AbortController()
+              const map = {
+                "session.execution.started": { type: "session.status", status: "busy" },
+                "session.execution.succeeded": { type: "session.idle" },
+                "session.execution.failed": { type: "session.error" },
+                "session.execution.interrupted": { type: "session.execution.interrupted" },
+                "session.deleted": { type: "session.deleted" },
+                "permission.asked": { type: "permission.asked" },
+                "permission.replied": { type: "permission.replied" },
+                "form.created": { type: "question.asked" },
+                "form.replied": { type: "question.replied" },
+                "form.cancelled": { type: "question.rejected" },
+              }
+              ;(async () => {
+                try {
+                  for await (const event of ctx.event.subscribe({ types: WATCH_V2, signal: controller.signal })) {
+                    try {
+                      const base = map[event?.type]
+                      if (!base) continue
+                      const d = event.data ?? {}
+                      const sessionID = d.sessionID ?? d.form?.sessionID ?? d.info?.id ?? ""
+                      if (!sessionID) continue
+                      let directory = event.location?.directory || ctx.location?.directory || ""
+                      let prompt
+                      if (event.type !== "session.deleted" && ctx.session?.get) {
+                        try {
+                          const info = await ctx.session.get({ sessionID })
+                          if (info?.parentID) continue
+                          if (info?.location?.directory) directory = info.location.directory
+                          if (typeof info?.title === "string" && info.title) prompt = info.title
+                        } catch {}
+                      }
+                      if (ctx.location?.directory && directory && directory !== ctx.location.directory) continue
+                      send({
+                        ...base,
+                        sessionID,
+                        directory,
+                        prompt,
+                        tool_name: event.type === "permission.asked" ? d.action : undefined,
+                        message: event.type === "form.created" ? (d.form?.title ?? d.form?.fields?.[0]?.title) : d.message,
+                      })
+                    } catch {}
+                  }
+                } catch {}
+              })()
+              return () => controller.abort()
+            }
+            let plugin = server
+            try {
+              await import("@opencode/plugin")
+              plugin = { id: "serverisland", setup }
+            } catch {}
+            export default plugin
             """;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(OpenCodePlugin)!);
-            File.WriteAllText(OpenCodePlugin, js.Replace("\r\n", "\n") + "\n");
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, js.Replace("\r\n", "\n") + "\n");
         }
         catch (Exception e) { return e.Message; }
         return null;

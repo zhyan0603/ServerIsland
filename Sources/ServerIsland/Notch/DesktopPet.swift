@@ -65,6 +65,13 @@ final class DesktopPetMotion: ObservableObject {
     private var runningFast = false
     private var lastTickStep: Date = .distantPast
     var restYaw: Double = -0.16
+    var is2DStyle = false
+
+    private func setIfChanged(_ prop: ReferenceWritableKeyPath<DesktopPetMotion, Double>, _ next: Double, eps: Double = 1e-5) {
+        if abs(self[keyPath: prop] - next) > eps {
+            self[keyPath: prop] = next
+        }
+    }
 
     func setPeek(edge: PetPeekEdge, active: Bool, animated: Bool = true) {
         let nextTarget = (edge != .none && active) ? 1.0 : 0.0
@@ -151,16 +158,17 @@ final class DesktopPetMotion: ObservableObject {
         let now = Date()
         if let b = bubble, now >= b.expiresAt { bubble = nil }
 
-        if now.timeIntervalSince(lastTickStep) >= 0.38 {
+        let needsTick = !is2DStyle || runningFast || bubble != nil
+        if needsTick && now.timeIntervalSince(lastTickStep) >= 0.38 {
             lastTickStep = now
             tick &+= 1
         }
 
         if !runningFast {
-            yaw = targetYaw
-            pitch = targetPitch
-            roll = 0
-            squash = 0
+            setIfChanged(\.yaw, targetYaw)
+            setIfChanged(\.pitch, targetPitch)
+            setIfChanged(\.roll, 0)
+            setIfChanged(\.squash, 0)
             return
         }
 
@@ -271,6 +279,7 @@ struct DesktopPetView: View {
     }
 
     var body: some View {
+        let sessions = store.settings.agentIslandEnabled ? AgentIslandPage.sessions(for: engine) : []
         let isAgent = agentOverride ?? IslandLayout.prefersAgentMode(engine: engine, settings: store.settings)
         let role: PetRole = isAgent ? .agent : .server
         let baseMood = isAgent ? engine.agentPetMood : engine.petMood
@@ -322,7 +331,6 @@ struct DesktopPetView: View {
 
             // 任务 / 会话数量微徽章（深色磨砂胶囊 + 语义状态光点，浅/深桌面都高级利落）
             if isAgent {
-                let sessions = AgentIslandPage.sessions(for: engine)
                 let waiting = sessions.filter { $0.state == .attention }.count
                 let working = sessions.filter { $0.state == .working }.count
                 let errors = sessions.filter { $0.state == .error }.count

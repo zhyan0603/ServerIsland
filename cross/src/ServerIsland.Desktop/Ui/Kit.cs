@@ -28,6 +28,22 @@ public sealed class LiveScope
     }
 }
 
+/// 一次界面构建期间登记的"刷新状态"更新器（仅切换旋转/加载圈，避免轮询开始与取消时整窗重建）。
+public sealed class RefreshScope
+{
+    [ThreadStatic] static RefreshScope? _current;
+    public readonly List<Action> Updaters = [];
+
+    public static RefreshScope Begin() => _current = new RefreshScope();
+    public static void End() => _current = null;
+    public static void Register(Action a) => _current?.Updaters.Add(a);
+
+    public void Update()
+    {
+        foreach (var u in Updaters) { try { u(); } catch { } }
+    }
+}
+
 /// 刘海里的小控件（深色）。尺寸、颜色、字号与 SwiftUI 版对应。
 public static class Kit
 {
@@ -250,13 +266,23 @@ public static class Kit
     }
 
     /// 小号圆形图标按钮（刷新 / 设置）。
-    public static Clickable IconButton(string icon, string help, Action action, bool active = false, bool spinning = false, Color? activeTint = null)
+    public static Clickable IconButton(string icon, string help, Action action, bool active = false, bool spinning = false, Color? activeTint = null, Func<bool>? spinningLive = null)
     {
         var tint = activeTint ?? Hue.Mint;
         var textColor = Hue.Text;
         var secColor = Hue.Secondary;
         var ic = new Icon(icon, 12, (active ? tint : secColor).B(), 2.5);
-        Control inner = spinning ? new Spinning(ic) : ic;
+        Control inner;
+        if (spinningLive != null)
+        {
+            var sp = new Spinning(ic, spinningLive());
+            RefreshScope.Register(() => sp.Active = spinningLive());
+            inner = sp;
+        }
+        else
+        {
+            inner = spinning ? new Spinning(ic) : ic;
+        }
         var b = new Clickable(action)
         {
             Width = 24, Height = 24,
@@ -525,76 +551,117 @@ public sealed class ArrayBar : Control
                                "\nOnly elements seen finishing while ServerIsland was running are counted (no sacct), so this may be low."));
 }
 
-/// 让子控件匀速旋转（刷新中）。
-public sealed class Spinning : Decorator
+/// 将动画时钟的订阅限制在控件已挂载、窗口可见且未最小化期间。
+static class AnimationVisibility
 {
-    readonly RotateTransform _rot = new();
-    DispatcherTimer? _timer;
-
-    public Spinning(Control child)
+    public static void Watch(Control control, Action<bool> update)
     {
-        Child = child;
-        child.RenderTransform = _rot;
-        child.RenderTransformOrigin = RelativePoint.Center;
-    }
-
-    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
-    {
-        base.OnAttachedToVisualTree(e);
-        if (Preview.PreviewRenderer.Active) return;
-        _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, (_, _) => _rot.Angle = (_rot.Angle + 12) % 360);
-        _timer.Start();
-    }
-
-    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
-    {
-        base.OnDetachedFromVisualTree(e);
-        _timer?.Stop();
-        _timer = null;
+        Window? window = null;
+        void Sync() => update(control.IsVisible && window is { IsVisible: true, WindowState: not WindowState.Minimized });
+        void WindowChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+        {
+            if (e.Property == Visual.IsVisibleProperty || e.Property == Window.WindowStateProperty) Sync();
+        }
+        control.AttachedToVisualTree += (_, _) =>
+        {
+            window = TopLevel.GetTopLevel(control) as Window;
+            if (window != null) window.PropertyChanged += WindowChanged;
+            Sync();
+        };
+        control.DetachedFromVisualTree += (_, _) =>
+        {
+            if (window != null) window.PropertyChanged -= WindowChanged;
+            window = null;
+            update(false);
+        };
+        control.PropertyChanged += (_, e) => { if (e.Property == Visual.IsVisibleProperty) Sync(); };
     }
 }
 
-/// 小号的"加载中"圈。
-public sealed class MiniSpinner : Control
+/// 所有可见刷新图标共享一次计时，只旋转子控件，保留已绘制的图形。
+public class Spinning : Decorator
 {
-    readonly bool _light = Hue.IsLight;
-    readonly double _size;
-    DispatcherTimer? _timer;
-    double _angle;
+    static readonly HashSet<Spinning> Running = [];
+    static DispatcherTimer? Clock;
+    readonly RotateTransform _rot = new();
+    protected int PeriodMs { get; init; } = 1000;
+    bool _active, _visible;
 
-    public MiniSpinner(double size = 10) { _size = size; Width = size; Height = size; VerticalAlignment = VerticalAlignment.Center; }
-
-    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    public bool Active
     {
-        base.OnAttachedToVisualTree(e);
-        if (Preview.PreviewRenderer.Active) return;
-        _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(40), DispatcherPriority.Render, (_, _) => { _angle = (_angle + 18) % 360; InvalidateVisual(); });
-        _timer.Start();
-    }
-
-    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
-    {
-        base.OnDetachedFromVisualTree(e);
-        _timer?.Stop();
-    }
-
-    public override void Render(DrawingContext ctx)
-    {
-        using (Hue.Scope(_light))
+        get => _active;
+        set
         {
-            var r = _size / 2 - 1;
-            var c = new Point(_size / 2, _size / 2);
-            ctx.DrawEllipse(null, new Pen(Hue.W(0.15).B(), 1.6), c, r, r);
-            var a0 = _angle * Math.PI / 180;
-            var a1 = a0 + Math.PI * 0.6;
-            var g = new StreamGeometry();
-            using (var gc = g.Open())
+            if (_active == value) return;
+            _active = value;
+            SyncTimer();
+        }
+    }
+
+    public Spinning(Control child, bool active = true)
+    {
+        _active = active;
+        Child = child;
+        child.RenderTransform = _rot;
+        child.RenderTransformOrigin = RelativePoint.Center;
+        if (!Preview.PreviewRenderer.Active)
+            AnimationVisibility.Watch(this, visible => { _visible = visible; SyncTimer(); });
+    }
+
+    void SyncTimer()
+    {
+        if (_visible && _active)
+        {
+            Running.Add(this);
+            Clock ??= new DispatcherTimer(TimeSpan.FromMilliseconds(40), DispatcherPriority.Render, (_, _) =>
             {
-                gc.BeginFigure(new Point(c.X + r * Math.Cos(a0), c.Y + r * Math.Sin(a0)), false);
-                gc.ArcTo(new Point(c.X + r * Math.Cos(a1), c.Y + r * Math.Sin(a1)), new Size(r, r), 0, false, SweepDirection.Clockwise);
-                gc.EndFigure(false);
+                long now = Environment.TickCount64;
+                foreach (var spin in Running)
+                    if (spin.IsEffectivelyVisible)
+                        spin._rot.Angle = now % spin.PeriodMs * 360.0 / spin.PeriodMs;
+            });
+            if (!Clock.IsEnabled) Clock.Start();
+        }
+        else
+        {
+            if (Running.Remove(this) && Running.Count == 0) Clock?.Stop();
+            if (!_active) _rot.Angle = 0;
+        }
+    }
+}
+
+/// 小号的加载圈。圆弧只绘制一次，不在每一帧重建路径和画笔。
+public sealed class MiniSpinner : Spinning
+{
+    public MiniSpinner(double size = 10) : base(new Ring())
+    {
+        PeriodMs = 800;
+        Width = size;
+        Height = size;
+        VerticalAlignment = VerticalAlignment.Center;
+    }
+
+    sealed class Ring : Control
+    {
+        readonly bool _light = Hue.IsLight;
+
+        public override void Render(DrawingContext ctx)
+        {
+            using (Hue.Scope(_light))
+            {
+                var c = new Point(Bounds.Width / 2, Bounds.Height / 2);
+                var r = Math.Max(0, Math.Min(c.X, c.Y) - 1);
+                ctx.DrawEllipse(null, new Pen(Hue.W(0.15).B(), 1.6), c, r, r);
+                var end = Math.PI * 0.6;
+                var g = new StreamGeometry();
+                using (var gc = g.Open())
+                {
+                    gc.BeginFigure(new Point(c.X + r, c.Y), false);
+                    gc.ArcTo(new Point(c.X + r * Math.Cos(end), c.Y + r * Math.Sin(end)), new Size(r, r), 0, false, SweepDirection.Clockwise);
+                    gc.EndFigure(false);
+                }
+                ctx.DrawGeometry(null, new Pen(Hue.W(0.75).B(), 1.6, lineCap: PenLineCap.Round), g);
             }
-            ctx.DrawGeometry(null, new Pen(Hue.W(0.75).B(), 1.6, lineCap: PenLineCap.Round), g);
         }
     }
 }

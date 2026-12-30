@@ -112,39 +112,62 @@ enum SSHRunner {
                     return
                 }
 
-                // 分别在后台线程读取 stdout / stderr，避免管道缓冲区写满导致死锁。
+                // 分别在后台线程读取 stdout / stderr，避免管道缓冲区写满导致死锁；readToEnd 可把 I/O 异常转为 Swift Error。
                 let outBox = DataBox(), errBox = DataBox()
                 let group = DispatchGroup()
                 group.enter()
                 DispatchQueue.global(qos: .utility).async {
-                    outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile(); group.leave()
+                    outBox.data = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
+                    group.leave()
                 }
                 group.enter()
                 DispatchQueue.global(qos: .utility).async {
-                    errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile(); group.leave()
+                    errBox.data = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
+                    group.leave()
                 }
+
+                // 先启动超时定时器，再在后台写入 stdin：防止脚本较大且握手卡住时阻塞在 write 上导致超时永不触发。
+                let stateLock = NSLock()
+                var timedOut = false
+                var killWork: DispatchWorkItem?
+                let timer = DispatchWorkItem {
+                    guard process.isRunning else { return }
+                    stateLock.lock()
+                    timedOut = true
+                    let kw = DispatchWorkItem {
+                        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                    }
+                    killWork = kw
+                    stateLock.unlock()
+                    process.terminate()
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1, execute: kw)
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timer)
 
                 if let stdin, let data = stdin.data(using: .utf8) {
-                    try? inPipe.fileHandleForWriting.write(contentsOf: data)
+                    DispatchQueue.global(qos: .utility).async {
+                        try? inPipe.fileHandleForWriting.write(contentsOf: data)
+                        try? inPipe.fileHandleForWriting.close()
+                    }
+                } else {
+                    try? inPipe.fileHandleForWriting.close()
                 }
-                try? inPipe.fileHandleForWriting.close()
-
-                var timedOut = false
-                let timer = DispatchWorkItem {
-                    if process.isRunning { timedOut = true; process.terminate() }
-                }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
 
                 process.waitUntilExit()
                 timer.cancel()
-                group.wait()
+                stateLock.lock()
+                killWork?.cancel()
+                let didTimeout = timedOut
+                stateLock.unlock()
+                // 限制等待读线程的时长，防止孙进程继承管道句柄导致永久挂死。
+                _ = group.wait(timeout: .now() + 2)
 
                 continuation.resume(returning: SSHResult(
                     stdout: String(decoding: outBox.data, as: UTF8.self),
                     stderr: String(decoding: errBox.data, as: UTF8.self),
-                    status: process.terminationStatus,
+                    status: didTimeout ? -1 : process.terminationStatus,
                     duration: Date().timeIntervalSince(start),
-                    timedOut: timedOut))
+                    timedOut: didTimeout))
             }
         }
     }
@@ -343,7 +366,13 @@ enum SSHRunner {
     }
 }
 
-/// 在线程间传递读取结果（由 DispatchGroup 保证先写后读）。
+/// 在线程间安全传递读取结果（超时返回时后台读线程可能尚未结束）。
 private final class DataBox: @unchecked Sendable {
-    var data = Data()
+    private let lock = NSLock()
+    private var storage = Data()
+
+    var data: Data {
+        get { lock.lock(); defer { lock.unlock() }; return storage }
+        set { lock.lock(); defer { lock.unlock() }; storage = newValue }
+    }
 }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -1324,6 +1325,67 @@ public static partial class AIUsage
         return null;
     }
 
+    static List<string> DshHomes(string home)
+    {
+        var candidates = new List<string>();
+        if (home == AppPaths.Home && Environment.GetEnvironmentVariable("DSH_HOME") is { Length: > 0 } env)
+            candidates.Add(env);
+        candidates.Add(Path.Combine(home, ".dsh"));
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>();
+        foreach (var path in candidates)
+        {
+            if (!Directory.Exists(path)) continue;
+            var resolved = Path.GetFullPath(path);
+            if (seen.Add(resolved)) result.Add(path);
+        }
+        return result;
+    }
+
+    static string? FindZstdExecutable()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            foreach (var p in new[] { "/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd", "/opt/local/bin/zstd" })
+                if (File.Exists(p)) return p;
+        }
+        var names = OperatingSystem.IsWindows() ? new[] { "zstd.exe", "zstd" } : new[] { "zstd" };
+        if (Environment.GetEnvironmentVariable("PATH") is { Length: > 0 } envPath)
+        {
+            foreach (var dir in envPath.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+                foreach (var n in names)
+                {
+                    var candidate = Path.Combine(dir, n);
+                    if (File.Exists(candidate)) return candidate;
+                }
+        }
+        return null;
+    }
+
+    static string? DecompressZstd(string path, string zstdPath)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(zstdPath)
+            {
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                UseShellExecute = false, CreateNoWindow = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+            };
+            psi.ArgumentList.Add("-dc");
+            psi.ArgumentList.Add("--");
+            psi.ArgumentList.Add(path);
+            using var proc = Process.Start(psi);
+            if (proc == null) return null;
+            var errTask = proc.StandardError.ReadToEndAsync();
+            var output = proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit();
+            _ = errTask.Result;
+            return proc.ExitCode == 0 ? output : null;
+        }
+        catch { return null; }
+    }
+
     static bool HasLocalAgentLogs(string home)
     {
         string[] dirs =
@@ -1334,7 +1396,10 @@ public static partial class AIUsage
             Path.Combine(home, ".claude", "projects"),
             Path.Combine(home, ".codex", "sessions"),
         ];
-        return dirs.Any(Directory.Exists) || OpenCodeDbPath(home) != null;
+        if (dirs.Any(Directory.Exists) || OpenCodeDbPath(home) != null) return true;
+        return DshHomes(home).Any(root =>
+            Directory.Exists(Path.Combine(root, "sessions")) ||
+            Directory.Exists(Path.Combine(root, "storages", "session_projcache", "sessions")));
     }
 
     sealed record CodexCursor(long Offset, int Edge, string Model, long Input, long Cached, long Output);
@@ -1655,6 +1720,171 @@ public static partial class AIUsage
                 catch { }
                 return [.. map.Values];
             }));
+        }
+
+        if (!excluding.Contains("dsh"))
+        {
+            var roots = DshHomes(home);
+            if (roots.Count > 0)
+            {
+                var zstdExe = FindZstdExecutable();
+                foreach (var dshRoot in roots)
+                {
+                    var parsedSessions = new HashSet<string>(StringComparer.Ordinal);
+                    var sessionsRoot = Path.Combine(dshRoot, "sessions");
+                    if (Directory.Exists(sessionsRoot))
+                    {
+                        foreach (var ws in Directory.EnumerateDirectories(sessionsRoot))
+                        {
+                            foreach (var sessDir in Directory.EnumerateDirectories(ws))
+                            {
+                                var sid = Path.GetFileName(sessDir);
+                                foreach (var file in Directory.EnumerateFiles(sessDir).OrderBy(Path.GetFileName, StringComparer.Ordinal))
+                                {
+                                    var name = Path.GetFileName(file);
+                                    if (!name.StartsWith("session", StringComparison.Ordinal)) continue;
+                                    bool compressed = name.EndsWith(".jsonl.zstd", StringComparison.Ordinal) || name.EndsWith(".jsonl.zst", StringComparison.Ordinal);
+                                    bool plain = name.EndsWith(".jsonl", StringComparison.Ordinal);
+                                    if (!compressed && !plain) continue;
+                                    if (compressed && zstdExe == null) continue;
+                                    if (FileSig(file) is not { } s)
+                                    {
+                                        if (File.Exists(file)) parsedSessions.Add(sid);
+                                        continue;
+                                    }
+                                    if (useCache)
+                                    {
+                                        visited.Add(file);
+                                        lock (CacheLock)
+                                            if (LocalFileCache.TryGetValue(file, out var hit) && hit.Sig == s)
+                                            {
+                                                collected.AddRange(hit.Buckets);
+                                                parsedSessions.Add(sid);
+                                                continue;
+                                            }
+                                    }
+                                    IEnumerable<string>? lines = null;
+                                    if (compressed)
+                                    {
+                                        var text = DecompressZstd(file, zstdExe!);
+                                        if (text != null) lines = text.Split('\n');
+                                    }
+                                    else
+                                    {
+                                        try { lines = File.ReadLines(file); } catch { lines = null; }
+                                    }
+                                    if (lines == null) continue;
+                                    string curModel = "";
+                                    var map = new Dictionary<(string, string), RemoteAgentBucket>();
+                                    foreach (var raw in lines)
+                                    {
+                                        if (string.IsNullOrWhiteSpace(raw)) continue;
+                                        try
+                                        {
+                                            using var doc = JsonDocument.Parse(raw);
+                                            var o = doc.RootElement;
+                                            var t = o.TryGetProperty("type", out var tv) ? tv.GetString() ?? "" : "";
+                                            bool hasD = o.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object;
+                                            if (t == "request/header" && hasD
+                                                && d.TryGetProperty("header", out var hdr) && hdr.ValueKind == JsonValueKind.Object
+                                                && hdr.TryGetProperty("config", out var cfg) && cfg.ValueKind == JsonValueKind.Object
+                                                && cfg.TryGetProperty("model", out var hm) && hm.GetString() is { Length: > 0 } hms)
+                                            {
+                                                curModel = hms.Trim();
+                                            }
+                                            else if (t == "request/context" && hasD
+                                                && d.TryGetProperty("model", out var cm) && cm.GetString() is { Length: > 0 } cms)
+                                            {
+                                                curModel = cms.Trim();
+                                            }
+                                            else if (t == "assistant/message" && hasD
+                                                && d.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object
+                                                && (ParseObjTs(o, "time") ?? ParseObjTs(o, "timestamp")) is { } dt
+                                                && dt >= cutoffUtc)
+                                            {
+                                                long inT = u.TryGetProperty("inputTokens", out _) ? Int64Prop(u, "inputTokens") : Int64Prop(u, "uncachedInputTokens");
+                                                long outT = Int64Prop(u, "outputTokens");
+                                                long crT = Int64Prop(u, "cacheReadTokens");
+                                                long cwT = Int64Prop(u, "cacheWriteTokens");
+                                                if (inT + outT + crT + cwT <= 0) continue;
+                                                string model = "";
+                                                if (d.TryGetProperty("message", out var msgObj) && msgObj.ValueKind == JsonValueKind.Object
+                                                    && msgObj.TryGetProperty("source", out var srcObj) && srcObj.ValueKind == JsonValueKind.Object
+                                                    && srcObj.TryGetProperty("model", out var sm) && sm.GetString() is { Length: > 0 } sms)
+                                                    model = sms.Trim();
+                                                else if (d.TryGetProperty("model", out var dm) && dm.GetString() is { Length: > 0 } dms)
+                                                    model = dms.Trim();
+                                                else
+                                                    model = curModel;
+                                                AddB(map, "dsh", dt.ToString("yyyy-MM-dd'T'HH", CultureInfo.InvariantCulture), model, 1, inT, outT, crT, cwT);
+                                            }
+                                        }
+                                        catch { }
+                                    }
+                                    var parsed = map.Values.ToList();
+                                    if (useCache) lock (CacheLock) LocalFileCache[file] = (s, parsed);
+                                    collected.AddRange(parsed);
+                                    parsedSessions.Add(sid);
+                                }
+                            }
+                        }
+                    }
+
+                    // 当机器未安装 zstd 或没有 jsonl 日志时，回退读明文 session_projcache 汇总缓存。
+                    var projDir = Path.Combine(dshRoot, "storages", "session_projcache", "sessions");
+                    if (Directory.Exists(projDir))
+                    {
+                        foreach (var file in Directory.EnumerateFiles(projDir, "*.json"))
+                        {
+                            var sid = Path.GetFileNameWithoutExtension(file);
+                            if (parsedSessions.Contains(sid)) continue;
+                            collected.AddRange(CachedOrParse(file, false, () =>
+                            {
+                                try
+                                {
+                                    using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                                    var o = doc.RootElement;
+                                    if (!o.TryGetProperty("record", out var rec) || rec.ValueKind != JsonValueKind.Object) return [];
+                                    if (!rec.TryGetProperty("rows", out var rows) || rows.ValueKind != JsonValueKind.Object) return [];
+                                    if (!rows.TryGetProperty("tokenUsage", out var tu) || tu.ValueKind != JsonValueKind.Object
+                                        || !tu.TryGetProperty("val", out var tuVal) || tuVal.ValueKind != JsonValueKind.Object
+                                        || !tuVal.TryGetProperty("totals", out var totals) || totals.ValueKind != JsonValueKind.Object)
+                                        return [];
+                                    long inT = totals.TryGetProperty("uncachedInputTokens", out _) ? Int64Prop(totals, "uncachedInputTokens") : Int64Prop(totals, "inputTokens");
+                                    long outT = Int64Prop(totals, "outputTokens");
+                                    long crT = Int64Prop(totals, "cacheReadTokens");
+                                    long cwT = Int64Prop(totals, "cacheWriteTokens");
+                                    if (inT + outT + crT + cwT <= 0) return [];
+                                    DateTime? dt = null;
+                                    if (rows.TryGetProperty("sessionListMetadata", out var meta) && meta.ValueKind == JsonValueKind.Object
+                                        && meta.TryGetProperty("val", out var metaVal) && metaVal.ValueKind == JsonValueKind.Object)
+                                        dt = ParseObjTs(metaVal, "lastPromptAt");
+                                    if (dt == null && rec.TryGetProperty("identity", out var ident) && ident.ValueKind == JsonValueKind.Object)
+                                        dt = ParseObjTs(ident, "createdAt");
+                                    dt ??= new FileInfo(file).LastWriteTimeUtc;
+                                    if (dt < cutoffUtc) return [];
+                                    int calls = 1;
+                                    if (rows.TryGetProperty("sessionStats", out var st) && st.ValueKind == JsonValueKind.Object
+                                        && st.TryGetProperty("val", out var stVal) && stVal.ValueKind == JsonValueKind.Object)
+                                    {
+                                        int steps = (int)Int64Prop(stVal, "steps");
+                                        int turns = (int)Int64Prop(stVal, "turns");
+                                        calls = Math.Max(1, steps > 0 ? steps : turns);
+                                    }
+                                    string model = "";
+                                    if (rows.TryGetProperty("modelSelection", out var ms) && ms.ValueKind == JsonValueKind.Object
+                                        && ms.TryGetProperty("val", out var msVal) && msVal.ValueKind == JsonValueKind.Object
+                                        && msVal.TryGetProperty("lastUsed", out var lu) && lu.ValueKind == JsonValueKind.Object
+                                        && lu.TryGetProperty("model", out var lm) && lm.GetString() is { Length: > 0 } lms)
+                                        model = lms.Trim();
+                                    return [new RemoteAgentBucket("dsh", dt.Value.ToString("yyyy-MM-dd'T'HH", CultureInfo.InvariantCulture), model, calls, inT, outT, crT, cwT)];
+                                }
+                                catch { return []; }
+                            }));
+                        }
+                    }
+                }
+            }
         }
 
         if (useCache) lock (CacheLock)

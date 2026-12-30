@@ -1362,6 +1362,56 @@ enum AIUsage {
         return candidates.first { fm.isReadableFile(atPath: $0) }
     }
 
+    private static func dshHomes(home: String) -> [String] {
+        let fm = FileManager.default
+        var candidates: [String] = []
+        if home == NSHomeDirectory(),
+           let env = ProcessInfo.processInfo.environment["DSH_HOME"], !env.isEmpty {
+            candidates.append(env)
+        }
+        candidates.append(home + "/.dsh")
+        var seen: Set<String> = []
+        var result: [String] = []
+        for path in candidates {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            if seen.insert(resolved).inserted { result.append(path) }
+        }
+        return result
+    }
+
+    private static func findZstdExecutable() -> String? {
+        let fm = FileManager.default
+        for path in ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd", "/opt/local/bin/zstd"] {
+            if fm.isExecutableFile(atPath: path) { return path }
+        }
+        if let envPath = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in envPath.split(separator: ":") {
+                let candidate = String(dir) + "/zstd"
+                if fm.isExecutableFile(atPath: candidate) { return candidate }
+            }
+        }
+        return nil
+    }
+
+    private static func decompressZstd(path: String, zstdPath: String) -> Data? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: zstdPath)
+        proc.arguments = ["-dc", "--", path]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        return proc.terminationStatus == 0 ? data : nil
+    }
+
     private static func hasLocalAgentLogs(home: String) -> Bool {
         let fm = FileManager.default
         let dirs = [
@@ -1372,7 +1422,10 @@ enum AIUsage {
             home + "/.codex/sessions",
         ]
         if dirs.contains(where: { fm.fileExists(atPath: $0) }) { return true }
-        return openCodeDbPath(home: home) != nil
+        if openCodeDbPath(home: home) != nil { return true }
+        return dshHomes(home: home).contains { root in
+            fm.fileExists(atPath: root + "/sessions") || fm.fileExists(atPath: root + "/storages/session_projcache/sessions")
+        }
     }
 
     // Codex 的 token_count 是累计值。只在完整行边界保存偏移，轮转、截断或边界内容变化时重读。
@@ -1650,6 +1703,134 @@ enum AIUsage {
                     map[k] = b
                 }
                 return Array(map.values)
+            }
+        }
+
+        if !excluding.contains("dsh") {
+            let roots = dshHomes(home: home)
+            if !roots.isEmpty {
+                let zstdExe = findZstdExecutable()
+                for dshRoot in roots {
+                    var parsedSessions: Set<String> = []
+                    let sessionsRoot = URL(fileURLWithPath: dshRoot + "/sessions")
+                    if let workspaces = try? fm.contentsOfDirectory(at: sessionsRoot, includingPropertiesForKeys: nil) {
+                        for ws in workspaces {
+                            guard let sessDirs = try? fm.contentsOfDirectory(at: ws, includingPropertiesForKeys: nil) else { continue }
+                            for sessDir in sessDirs {
+                                let sid = sessDir.lastPathComponent
+                                guard let files = try? fm.contentsOfDirectory(at: sessDir, includingPropertiesForKeys: nil) else { continue }
+                                for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                                    let name = file.lastPathComponent
+                                    guard name.hasPrefix("session") else { continue }
+                                    let compressed = name.hasSuffix(".jsonl.zstd") || name.hasSuffix(".jsonl.zst")
+                                    let plain = name.hasSuffix(".jsonl")
+                                    guard compressed || plain else { continue }
+                                    if compressed && zstdExe == nil { continue }
+                                    guard let s = sig(of: file) else {
+                                        // 文件早于近 8 天窗口，说明该会话无需再用 projcache 兜底。
+                                        if fm.fileExists(atPath: file.path) { parsedSessions.insert(sid) }
+                                        continue
+                                    }
+                                    if useCache {
+                                        cacheLock.lock()
+                                        visited.insert(file.path)
+                                        if let hit = localFileCache[file.path], hit.sig == s {
+                                            cacheLock.unlock()
+                                            out += hit.buckets
+                                            parsedSessions.insert(sid)
+                                            continue
+                                        }
+                                        cacheLock.unlock()
+                                    }
+                                    let rawData: Data? = compressed
+                                        ? zstdExe.flatMap { decompressZstd(path: file.path, zstdPath: $0) }
+                                        : (try? Data(contentsOf: file))
+                                    guard let rawData else { continue }
+                                    var curModel = ""
+                                    var map: [BKey: RemoteAgentBucket] = [:]
+                                    for line in rawData.split(separator: 0x0A) {
+                                        guard let o = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                                              let t = o["type"] as? String else { continue }
+                                        let d = o["data"] as? [String: Any]
+                                        if t == "request/header" {
+                                            if let cfg = (d?["header"] as? [String: Any])?["config"] as? [String: Any],
+                                               let m = cfg["model"] as? String, !m.isEmpty {
+                                                curModel = m.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            }
+                                        } else if t == "request/context" {
+                                            if let m = d?["model"] as? String, !m.isEmpty {
+                                                curModel = m.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            }
+                                        } else if t == "assistant/message",
+                                                  let d,
+                                                  let u = d["usage"] as? [String: Any],
+                                                  let dt = parseISO(o["time"] ?? o["timestamp"]),
+                                                  dt >= cutoff {
+                                            let inT = ((u["inputTokens"] ?? u["uncachedInputTokens"]) as? NSNumber)?.int64Value ?? 0
+                                            let outT = (u["outputTokens"] as? NSNumber)?.int64Value ?? 0
+                                            let crT = (u["cacheReadTokens"] as? NSNumber)?.int64Value ?? 0
+                                            let cwT = (u["cacheWriteTokens"] as? NSNumber)?.int64Value ?? 0
+                                            guard (inT + outT + crT + cwT) > 0 else { continue }
+                                            let src = (d["message"] as? [String: Any])?["source"] as? [String: Any]
+                                            let model = ((src?["model"] as? String) ?? (d["model"] as? String) ?? curModel)
+                                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                                            let hr = hourFmt.string(from: dt)
+                                            let k = BKey(tool: "dsh", hour: hr, model: model)
+                                            var b = map[k] ?? RemoteAgentBucket(tool: "dsh", hourUTC: hr, model: model, calls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0)
+                                            b.calls += 1; b.inputTokens += inT; b.outputTokens += outT; b.cacheReadTokens += crT; b.cacheWriteTokens += cwT
+                                            map[k] = b
+                                        }
+                                    }
+                                    let parsed = Array(map.values)
+                                    if useCache {
+                                        cacheLock.lock()
+                                        localFileCache[file.path] = (s, parsed)
+                                        cacheLock.unlock()
+                                    }
+                                    out += parsed
+                                    parsedSessions.insert(sid)
+                                }
+                            }
+                        }
+                    }
+
+                    // 当机器未安装 zstd 或没有 jsonl 日志时，回退读明文 session_projcache 汇总缓存。
+                    let projDir = URL(fileURLWithPath: dshRoot + "/storages/session_projcache/sessions")
+                    if let projFiles = try? fm.contentsOfDirectory(at: projDir, includingPropertiesForKeys: nil) {
+                        for file in projFiles where file.pathExtension == "json" {
+                            let sid = file.deletingPathExtension().lastPathComponent
+                            if parsedSessions.contains(sid) { continue }
+                            out += cachedOrParse(url: file) {
+                                guard let data = try? Data(contentsOf: file),
+                                      let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                                      let record = o["record"] as? [String: Any],
+                                      let rows = record["rows"] as? [String: Any],
+                                      let tuVal = (rows["tokenUsage"] as? [String: Any])?["val"] as? [String: Any],
+                                      let totals = tuVal["totals"] as? [String: Any] else { return [] }
+                                let inT = ((totals["uncachedInputTokens"] ?? totals["inputTokens"]) as? NSNumber)?.int64Value ?? 0
+                                let outT = (totals["outputTokens"] as? NSNumber)?.int64Value ?? 0
+                                let crT = (totals["cacheReadTokens"] as? NSNumber)?.int64Value ?? 0
+                                let cwT = (totals["cacheWriteTokens"] as? NSNumber)?.int64Value ?? 0
+                                guard (inT + outT + crT + cwT) > 0 else { return [] }
+                                let metaVal = (rows["sessionListMetadata"] as? [String: Any])?["val"] as? [String: Any]
+                                let ident = record["identity"] as? [String: Any]
+                                let mtime = (try? fm.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
+                                guard let dt = parseISO(metaVal?["lastPromptAt"]) ?? parseISO(ident?["createdAt"]) ?? mtime,
+                                      dt >= cutoff else { return [] }
+                                let statsVal = (rows["sessionStats"] as? [String: Any])?["val"] as? [String: Any]
+                                let steps = (statsVal?["steps"] as? NSNumber)?.intValue ?? 0
+                                let turns = (statsVal?["turns"] as? NSNumber)?.intValue ?? 0
+                                let calls = max(1, steps > 0 ? steps : turns)
+                                let modVal = (rows["modelSelection"] as? [String: Any])?["val"] as? [String: Any]
+                                let lastUsed = modVal?["lastUsed"] as? [String: Any]
+                                let model = (lastUsed?["model"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                let hr = hourFmt.string(from: dt)
+                                return [RemoteAgentBucket(tool: "dsh", hourUTC: hr, model: model, calls: calls,
+                                                          inputTokens: inT, outputTokens: outT, cacheReadTokens: crT, cacheWriteTokens: cwT)]
+                            }
+                        }
+                    }
+                }
             }
         }
 

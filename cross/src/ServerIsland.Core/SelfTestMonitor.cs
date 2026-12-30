@@ -881,6 +881,54 @@ public static class SelfTestMonitor
                               && v2Parsed.Sessions.FirstOrDefault(s => s.Id == "v2b")?.Model == "step-5"
                               && (long?)v2Local?["today"]?["tokens"] == 520,
                               "OpenCode v2：session_v2 / session_message、model.id 与本地兜底统计");
+
+                        var dshHome = Path.Combine(Path.GetTempPath(), "si-dsh-" + Guid.NewGuid().ToString("N"));
+                        try
+                        {
+                            var dshSessDir = Path.Combine(dshHome, ".dsh", "sessions", "ws-demo", "session-a1");
+                            var dshProjDir = Path.Combine(dshHome, ".dsh", "storages", "session_projcache", "sessions");
+                            Directory.CreateDirectory(dshSessDir);
+                            Directory.CreateDirectory(dshProjDir);
+                            var tsStr = newTsMs.ToString(CultureInfo.InvariantCulture);
+                            File.WriteAllLines(Path.Combine(dshSessDir, "session.v4.jsonl"), [
+                                $$"""{"type":"session","id":"session-a1","cwd":"/home/demo/dsh","createdAt":{{tsStr}}}""",
+                                $$"""{"type":"session/title","time":{{tsStr}},"data":{"title":"DSH Test Task"}}""",
+                                $$"""{"type":"turn/start","time":{{tsStr}},"data":{"turn":1}}""",
+                                $$"""{"type":"assistant/message","time":{{tsStr}},"data":{"message":{"role":"assistant","source":{"kind":"model","model":"deepseek-flash"}},"usage":{"inputTokens":200,"outputTokens":50,"cacheReadTokens":1000,"cacheWriteTokens":0,"totalTokens":1250}}}""",
+                            ]);
+                            File.WriteAllText(Path.Combine(dshProjDir, "session-a1.json"),
+                                $$"""{"version":7,"record":{"identity":{"createdAt":{{tsStr}},"cwd":"/home/demo/dsh"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":200,"outputTokens":50,"cacheReadTokens":1000,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-flash"}}},"sessionStats":{"val":{"steps":1,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":{{tsStr}}}}}}}""");
+                            File.WriteAllText(Path.Combine(dshProjDir, "session-b2.json"),
+                                $$"""{"version":7,"record":{"identity":{"createdAt":{{tsStr}},"cwd":"/home/demo/dsh2"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":300,"outputTokens":100,"cacheReadTokens":600,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-reasoner"}}},"sessionStats":{"val":{"steps":2,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":{{tsStr}}}},"title":{"val":"ProjCache Fallback"}}}}""");
+
+                            var bodyDsh = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.RemoteAgentsScript(null) + "\nprintf '@@SI:RC 0\\n@@SI:END\\n'";
+                            var psiDsh = new ProcessStartInfo(SelfTest.BashPath!)
+                            {
+                                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+                                StandardInputEncoding = utf8NoBom2, StandardOutputEncoding = utf8NoBom2, StandardErrorEncoding = utf8NoBom2,
+                            };
+                            psiDsh.Environment["HOME"] = dshHome;
+                            psiDsh.Environment["USERPROFILE"] = dshHome;
+                            psiDsh.Environment.Remove("DSH_HOME");
+                            psiDsh.Environment["PYTHONIOENCODING"] = "utf-8";
+                            psiDsh.ArgumentList.Add("-s");
+                            using var pDsh = Process.Start(psiDsh)!;
+                            var outDsh = pDsh.StandardOutput.ReadToEndAsync();
+                            var errDsh = pDsh.StandardError.ReadToEndAsync();
+                            pDsh.StandardInput.Write(bodyDsh.Replace("\r\n", "\n"));
+                            pDsh.StandardInput.Close();
+                            pDsh.WaitForExit();
+                            var dshParsed = Parsers.RemoteAgents(RemoteScript.Parse(outDsh.Result + errDsh.Result).Sections.GetValueOrDefault("agents")?.Lines ?? []);
+                            var dshRemTok = dshParsed.Buckets.Sum(b => b.InputTokens + b.OutputTokens + b.CacheReadTokens + b.CacheWriteTokens);
+                            var dshLocal = AIUsage.Snapshot(Path.Combine(dshHome, "none.db"), dshHome, now.UtcDateTime, dashboard: true);
+                            check(dshParsed.Buckets.All(b => b.Tool == "dsh")
+                                  && dshRemTok == 2250
+                                  && dshParsed.Sessions.FirstOrDefault(s => s.Id == "session-a1")?.State == "working"
+                                  && dshParsed.Sessions.FirstOrDefault(s => s.Id == "session-b2")?.State == "done"
+                                  && (long?)dshLocal?["today"]?["tokens"] == 2250,
+                                  "DeepSeek Harness (dsh)：jsonl 事件解析、projcache 兜底去重与远端采集");
+                        }
+                        finally { try { Directory.Delete(dshHome, true); } catch { } }
                     }
                     finally { try { Directory.Delete(v2Home, true); } catch { } }
                 }

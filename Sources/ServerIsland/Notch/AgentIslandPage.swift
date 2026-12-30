@@ -1175,6 +1175,7 @@ struct AgentIslandPage: View {
         case "antigravity": return Theme.mint
         case "claude", "claude-desktop": return Theme.violet
         case "opencode": return Theme.amber
+        case "dsh": return Theme.blue
         default: return Theme.cyan
         }
     }

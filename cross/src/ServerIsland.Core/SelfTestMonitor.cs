@@ -892,16 +892,17 @@ public static class SelfTestMonitor
                             Directory.CreateDirectory(dshSessDir);
                             Directory.CreateDirectory(dshProjDir);
                             var tsStr = newTsMs.ToString(CultureInfo.InvariantCulture);
+                            string DshTs(string s) => s.Replace("__TS__", tsStr);
                             File.WriteAllLines(Path.Combine(dshSessDir, "session.v4.jsonl"), [
-                                $$"""{"type":"session","id":"session-a1","cwd":"/home/demo/dsh","createdAt":{{tsStr}}}""",
-                                $$"""{"type":"session/title","time":{{tsStr}},"data":{"title":"DSH Test Task"}}""",
-                                $$"""{"type":"turn/start","time":{{tsStr}},"data":{"turn":1}}""",
-                                $$"""{"type":"assistant/message","time":{{tsStr}},"data":{"message":{"role":"assistant","source":{"kind":"model","model":"deepseek-flash"}},"usage":{"inputTokens":200,"outputTokens":50,"cacheReadTokens":1000,"cacheWriteTokens":0,"totalTokens":1250}}}""",
+                                DshTs("""{"type":"session","id":"session-a1","cwd":"/home/demo/dsh","createdAt":__TS__}"""),
+                                DshTs("""{"type":"session/title","time":__TS__,"data":{"title":"DSH Test Task"}}"""),
+                                DshTs("""{"type":"turn/start","time":__TS__,"data":{"turn":1}}"""),
+                                DshTs("""{"type":"assistant/message","time":__TS__,"data":{"message":{"role":"assistant","source":{"kind":"model","model":"deepseek-flash"}},"usage":{"inputTokens":200,"outputTokens":50,"cacheReadTokens":1000,"cacheWriteTokens":0,"totalTokens":1250}}}"""),
                             ]);
                             File.WriteAllText(Path.Combine(dshProjDir, "session-a1.json"),
-                                $$"""{"version":7,"record":{"identity":{"createdAt":{{tsStr}},"cwd":"/home/demo/dsh"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":200,"outputTokens":50,"cacheReadTokens":1000,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-flash"}}},"sessionStats":{"val":{"steps":1,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":{{tsStr}}}}}}}""");
+                                DshTs("""{"version":7,"record":{"identity":{"createdAt":__TS__,"cwd":"/home/demo/dsh"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":200,"outputTokens":50,"cacheReadTokens":1000,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-flash"}}},"sessionStats":{"val":{"steps":1,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":__TS__}}}}}"""));
                             File.WriteAllText(Path.Combine(dshProjDir, "session-b2.json"),
-                                $$"""{"version":7,"record":{"identity":{"createdAt":{{tsStr}},"cwd":"/home/demo/dsh2"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":300,"outputTokens":100,"cacheReadTokens":600,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-reasoner"}}},"sessionStats":{"val":{"steps":2,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":{{tsStr}}}},"title":{"val":"ProjCache Fallback"}}}}""");
+                                DshTs("""{"version":7,"record":{"identity":{"createdAt":__TS__,"cwd":"/home/demo/dsh2"},"rows":{"tokenUsage":{"val":{"totals":{"uncachedInputTokens":300,"outputTokens":100,"cacheReadTokens":600,"cacheWriteTokens":0}}},"modelSelection":{"val":{"lastUsed":{"model":"deepseek-reasoner"}}},"sessionStats":{"val":{"steps":2,"turns":1}},"sessionListMetadata":{"val":{"lastPromptAt":__TS__}},"title":{"val":"ProjCache Fallback"}}}}"""));
 
                             var bodyDsh = "printf '@@SI:BEGIN\\n@@SI:SEC agents\\n'\n" + RemoteScript.RemoteAgentsScript(null) + "\nprintf '@@SI:RC 0\\n@@SI:END\\n'";
                             var psiDsh = new ProcessStartInfo(SelfTest.BashPath!)

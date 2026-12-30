@@ -166,7 +166,7 @@ public static class SelfTestMonitor
 
             var hs = new HistoryStore(persist: false);
             var h1 = Guid.NewGuid();
-            var now = new DateTime(2026, 12, 23, 15, 0, 0);
+            var now = DateTime.Today.AddHours(15);
             hs.Record(h1, new HistoryEntry { Id = "1", Name = "a", State = "COMPLETED", EndedAt = now.AddMinutes(-30) });
             hs.Record(h1, new HistoryEntry { Id = "2", Name = "b", State = "COMPLETED", EndedAt = now.AddHours(-2) });
             hs.Record(h1, new HistoryEntry { Id = "3", Name = "c", State = "FAILED", EndedAt = now.AddMinutes(-10) });
@@ -827,7 +827,7 @@ public static class SelfTestMonitor
                         var v2Dir = Path.Combine(v2Home, ".local", "share", "opencode");
                         Directory.CreateDirectory(v2Dir);
                         var v2Db = Path.Combine(v2Dir, "opencode.db");
-                        var oldTsMs = now.AddHours(-1).ToUnixTimeMilliseconds();
+                        var oldTsMs = now.AddSeconds(-60).ToUnixTimeMilliseconds();
                         var newTsMs = now.AddSeconds(-10).ToUnixTimeMilliseconds();
                         using (var s2 = Process.Start(new ProcessStartInfo("python3")
                         {
@@ -881,7 +881,7 @@ public static class SelfTestMonitor
                               && v2Parsed.Sessions.FirstOrDefault(s => s.Id == "v2a")?.State == "working"
                               && v2Parsed.Sessions.FirstOrDefault(s => s.Id == "v2b")?.State == "error"
                               && v2Parsed.Sessions.FirstOrDefault(s => s.Id == "v2b")?.Model == "step-5"
-                              && (long?)v2Local?["today"]?["tokens"] == 520,
+                              && (long?)v2Local?["week"]?["tokens"] == 520,
                               "OpenCode v2：session_v2 / session_message、model.id 与本地兜底统计");
 
                         var dshHome = Path.Combine(Path.GetTempPath(), "si-dsh-" + Guid.NewGuid().ToString("N"));
@@ -928,7 +928,7 @@ public static class SelfTestMonitor
                                   && dshRemTok == 2250
                                   && dshParsed.Sessions.FirstOrDefault(s => s.Id == "session-a1")?.State == "working"
                                   && dshParsed.Sessions.FirstOrDefault(s => s.Id == "session-b2")?.State == "done"
-                                  && (long?)dshLocal?["today"]?["tokens"] == 2250,
+                                  && (long?)dshLocal?["week"]?["tokens"] == 2250,
                                   "DeepSeek Harness (dsh)：jsonl 事件解析、projcache 兜底去重与远端采集");
                         }
                         finally { try { Directory.Delete(dshHome, true); } catch { } }

@@ -852,7 +852,7 @@ enum SelfTestMonitor {
                 let v2Db = v2Dir.appendingPathComponent("opencode.db").path
                 let seedV2 = Process()
                 seedV2.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-                let oldTsMs = Int64(now.addingTimeInterval(-3600).timeIntervalSince1970 * 1000)
+                let oldTsMs = Int64(now.addingTimeInterval(-60).timeIntervalSince1970 * 1000)
                 let newTsMs = Int64(now.addingTimeInterval(-10).timeIntervalSince1970 * 1000)
                 seedV2.arguments = ["python3", "-c", """
                 import sqlite3, json, sys
@@ -894,7 +894,7 @@ enum SelfTestMonitor {
                       && v2Parsed.sessions.first { $0.id == "v2a" }?.state == "working"
                       && v2Parsed.sessions.first { $0.id == "v2b" }?.state == "error"
                       && v2Parsed.sessions.first { $0.id == "v2b" }?.model == "step-5"
-                      && (v2Local?["today"] as? [String: Any])?["tokens"] as? Int64 == 520,
+                      && (v2Local?["week"] as? [String: Any])?["tokens"] as? Int64 == 520,
                       "OpenCode v2：session_v2 / session_message、model.id 与本地兜底统计")
 
                 // DeepSeek Harness (dsh)：jsonl 精确事件优先（不与 projcache 重复计），无 jsonl 时走 projcache 兜底。
@@ -938,7 +938,7 @@ enum SelfTestMonitor {
                       && dshRemTok == 2250
                       && dshParsed.sessions.first { $0.id == "session-a1" }?.state == "working"
                       && dshParsed.sessions.first { $0.id == "session-b2" }?.state == "done"
-                      && (dshLocal?["today"] as? [String: Any])?["tokens"] as? Int64 == 2250,
+                      && (dshLocal?["week"] as? [String: Any])?["tokens"] as? Int64 == 2250,
                       "DeepSeek Harness (dsh)：jsonl 事件解析、projcache 兜底去重与远端采集")
             }
         } catch {
